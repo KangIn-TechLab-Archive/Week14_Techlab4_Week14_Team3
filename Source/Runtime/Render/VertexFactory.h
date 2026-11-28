@@ -14,9 +14,10 @@ inline constexpr uint32 BoneMatrixBufferSlot = 14; // GpuSkinCommon.hlsli의 t14
 inline constexpr uint32 SkinDeformBufferSlot = 15; // 정점 변형 델타 버퍼 슬롯
 
 inline constexpr uint32 LandscapeHeightmapSlot = 19;	// VF_Landscape.hlsli의 t19
+inline constexpr uint32 LandscapeNormalMapSlot = 20;	// VF_Landscape.hlsli의 t20
 inline constexpr uint32 LandscapeParamsSlot = 6;		// VF_Landscape.hlsli의 b6
 
-inline constexpr uint32 LandscapeWeightmapSlot = 20;	// VF_Landscape.hlsli의 t20~t21 (픽셀). 웨이트맵 텍스처 최대 2장
+inline constexpr uint32 LandscapeWeightmapSlot = 21;	// VF_Landscape.hlsli의 t21~t22 (픽셀). 웨이트맵 텍스처 최대 2장 (t20은 노멀맵)
 inline constexpr int32 LandscapeMaxWeightmaps = 2;
 inline constexpr int32 LandscapeMaxComponentLayers = LandscapeMaxWeightmaps * 4; // 컴포넌트당 칠할 수 있는 레이어 수
 inline constexpr int32 LandscapeMaxGraphLayers = 8; // 머티리얼 그래프 하나가 이름으로 참조할 수 있는 레이어 수
@@ -155,11 +156,12 @@ private:
 class FLandscapeVertexFactory : public FVertexFactory
 {
 public:
-	void Init(FVertexBuffer* VB, FIndexBuffer* IB, UTexture2D* InHeightmap, const TArray<UTexture2D*>& InWeightmaps, FConstantBuffer* InParams)
+	void Init(FVertexBuffer* VB, FIndexBuffer* IB, UTexture2D* InHeightmap, UTexture2D* InNormalMap, const TArray<UTexture2D*>& InWeightmaps, FConstantBuffer* InParams)
 	{
 		VertexBuffer = VB;
 		IndexBuffer = IB;
 		Heightmap = InHeightmap;
+		NormalMap = InNormalMap;
 		for (int32 i = 0; i < LandscapeMaxWeightmaps; ++i)
 		{
 			Weightmaps[i] = InWeightmaps.IsValidIndex(i) ? InWeightmaps[i] : nullptr;
@@ -172,6 +174,7 @@ public:
 
 private:
 	UTexture2D* Heightmap = nullptr;
+	UTexture2D* NormalMap = nullptr;
 	UTexture2D* Weightmaps[LandscapeMaxWeightmaps]{}; // 컴포넌트 소유
 	FConstantBuffer* Params = nullptr;
 };

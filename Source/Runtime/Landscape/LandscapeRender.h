@@ -17,12 +17,14 @@ class FLandscapeSceneProxy;
 
 namespace LandscapeRender
 {
-	// 전체 지형 높이 배열(SizeX × SizeY)에서 한 섹션(정점 SubsectionSizeVerts², 경계 중복)을 RGBA8 하이트맵으로 만든다.
-	// R,G = 16bit 높이 상위·하위 바이트 / B,A = 노멀 XY.
-	// 노멀은 전체 배열 기준 중앙차분이라 이웃 섹션과 경계가 일치한다.
-	UTexture2D* CreateHeightmapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts);
+	// 전체 높이 배열을 R16_UNorm 텍스처로 올린다.
+	UTexture2D* CreateHeightmapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY);
 
-	void UpdateHeightmapTexture(UTexture2D* Texture, const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts);
+	// 같은 배열에서 노멀 XY를 R8G8_UNorm 텍스처로 올린다.
+	UTexture2D* CreateNormalMapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY);
+
+	// 전체 높이 배열 중 정점 사각형 [Min, Max]만 하이트맵·노멀맵 텍스처에 다시 올린다 (스컬프트). 범위는 텍스처 안으로 자른다
+	void UpdateHeightmapRegion(UTexture2D* Heightmap, UTexture2D* NormalMap, const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, FIntPoint Min, FIntPoint Max);
 
 	struct FSplatAutoSettings
 	{

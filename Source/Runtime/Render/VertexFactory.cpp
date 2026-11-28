@@ -108,6 +108,7 @@ void FLandscapeVertexFactory::Bind() const
 {
 	FVertexFactory::Bind();
 	RenderCommand::BindShaderResource(LandscapeHeightmapSlot, Heightmap, EShaderBindFlagBits::Vertex);
+	RenderCommand::BindShaderResource(LandscapeNormalMapSlot, NormalMap, EShaderBindFlagBits::Vertex);
 	for (int32 i = 0; i < LandscapeMaxWeightmaps; ++i)
 	{
 		if (Weightmaps[i])

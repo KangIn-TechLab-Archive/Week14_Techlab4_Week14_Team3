@@ -87,15 +87,7 @@ namespace
 
 ULandscapeComponent::~ULandscapeComponent()
 {
-	// 하이트맵·웨이트맵 GPU 텍스처 해제 확인용: 레벨 전환 한 번에 섹션 수만큼(테스트 맵 1024) 늘어야 한다
-	static int32 GReleasedCount = 0;
-	if (HeightmapTexture && (++GReleasedCount % 256) == 0)
-	{
-		KRS_LOG(Info, "[Landscape] Components released (with textures): {}", GReleasedCount);
-	}
-
-	delete HeightmapTexture;
-	HeightmapTexture = nullptr;
+	// 하이트맵은 ALandscapeProxy가 전체를 하나로 갖는다. 컴포넌트는 웨이트맵만 해제한다
 	ReleaseWeightmaps();
 }
 
@@ -112,7 +104,7 @@ ALandscapeProxy* ULandscapeComponent::GetLandscapeProxy() const
 
 FPrimitiveSceneProxy* ULandscapeComponent::CreateSceneProxy()
 {
-	if (!HeightmapTexture || ComponentSizeQuads <= 0)
+	if (!GetLandscapeProxy() || !GetLandscapeProxy()->GetHeightMap() || ComponentSizeQuads <= 0)
 	{
 		return UPrimitiveComponent::CreateSceneProxy();
 	}
@@ -158,11 +150,13 @@ void ULandscapeComponent::Serialize(FStructuredArchive::FRecord Record)
 		}
 	}
 
-	if (Ar.IsLoading() && bHeightsChanged && HeightmapTexture && HasValidHeightData())
+	// 하이트맵이 이미 만들어진 뒤에 높이를 다시 읽었다 = Undo/Redo. 씬 파일 로드 때는 아직 없어서 BuildDerivedData가 만든다
+	ALandscapeProxy* OwnerProxy = GetLandscapeProxy();
+	if (Ar.IsLoading() && bHeightsChanged && HasValidHeightData() && (!OwnerProxy || OwnerProxy->GetHeightMap()))
 	{
-		if (ALandscapeProxy* Proxy = GetLandscapeProxy())
+		if (OwnerProxy)
 		{
-			Proxy->OnComponentHeightsChanged(this);
+			OwnerProxy->OnComponentHeightsChanged(this);
 		}
 		else
 		{
@@ -406,14 +400,6 @@ void ULandscapeComponent::UpdateCachedLocalBox()
 	if (CollisionComponentRef)
 	{
 		CollisionComponentRef->CachedLocalBox = CachedLocalBox;
-	}
-}
-
-void ULandscapeComponent::UpdateHeightmapTexture(const TArray<uint16>& Grid, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY)
-{
-	if (HeightmapTexture)
-	{
-		LandscapeRender::UpdateHeightmapTexture(HeightmapTexture, Grid, SizeX, SizeY, BaseX, BaseY, ComponentSizeQuads + 1);
 	}
 }
 

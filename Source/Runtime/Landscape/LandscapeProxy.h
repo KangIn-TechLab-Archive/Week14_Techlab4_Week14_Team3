@@ -42,6 +42,8 @@ public:
 	FBodyInstance BodyInstance;
 	bool bGenerateOverlapEvents = false;
 
+	~ALandscapeProxy() override;
+
 	UPROPERTY(VisibleAnywhere)
 	int32 ComponentSizeQuads = 64; // 2^n
 	UPROPERTY(VisibleAnywhere)
@@ -103,6 +105,13 @@ public:
 
 	// 높이 데이터로 컴포넌트, 텍스처, 콜리전 데이터를 생성
 	void Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, const TArray<uint16>& HeightData);
+	
+	UTexture2D* GetHeightMap() const { return HeightmapTexture; }
+	UTexture2D* GetNormalMap() const { return NormalMapTexture; }
+	FIntPoint GetHeightmapOrigin() const { return HeightmapOrigin; }
+	FIntPoint GetHeightmapSize() const { return HeightmapSize; }
+
+	void ReleaseDerivedData();
 
 	using Super::Serialize;
 	virtual void Serialize(FStructuredArchive::FRecord Record) override;
@@ -165,4 +174,14 @@ private:
 
 	// 다음 BuildDerivedData에서 가중치가 없는 컴포넌트를 Auto/PNG로 채운다 (굽기, 하이트맵 임포트, 가중치가 없는 옛 씬)
 	bool bBakeSplatPending = false;
+
+	// 랜드스케이프 전체를 덮는 하이트맵 하나 (R16 높이 + R8G8 노멀). 섹션은 HeightmapOrigin 기준 오프셋으로 자기 영역을 읽는다
+	UPROPERTY(VisibleAnywhere, Transient)
+	UTexture2D* HeightmapTexture = nullptr;
+	UPROPERTY(VisibleAnywhere, Transient)
+	UTexture2D* NormalMapTexture = nullptr;
+	FIntPoint HeightmapOrigin;
+	FIntPoint HeightmapSize;
+	// 하이트맵 텍스처의 CPU 사본 (HeightmapSize.X × HeightmapSize.Y). 스컬프트 때 바뀐 영역만 다시 올리는 데 쓴다
+	TArray<uint16> HeightmapData;
 };

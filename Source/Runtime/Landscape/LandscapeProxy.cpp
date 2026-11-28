@@ -110,6 +110,11 @@ ALandscapeProxy::ALandscapeProxy()
 	BodyInstance.SetCollisionProfile(ECollisionProfile::BlockAll);
 }
 
+ALandscapeProxy::~ALandscapeProxy()
+{
+	ReleaseDerivedData();
+}
+
 ULandscapeInfo* ALandscapeProxy::CreateLandscapeInfo()
 {
 	if (LandscapeInfo)
@@ -198,6 +203,19 @@ void ALandscapeProxy::Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, con
 	RegisterAllComponents();
 }
 
+void ALandscapeProxy::ReleaseDerivedData()
+{
+	delete HeightmapTexture;
+	HeightmapTexture = nullptr;
+
+	delete NormalMapTexture;
+	NormalMapTexture = nullptr;
+
+	HeightmapOrigin = FIntPoint{ 0, 0 };
+	HeightmapSize = FIntPoint{ 0, 0 };
+	HeightmapData.Empty();
+}
+
 void ALandscapeProxy::Serialize(FStructuredArchive::FRecord Record)
 {
 	FArchive& Ar = Record.GetUnderlyingArchive();
@@ -231,6 +249,7 @@ void ALandscapeProxy::RegisterAllComponents()
 void ALandscapeProxy::UnregisterAllComponents()
 {
 	Super::UnregisterAllComponents();
+	ReleaseDerivedData();
 	DestroyLandscapeInfo();
 }
 
@@ -362,9 +381,10 @@ void ALandscapeProxy::BuildDerivedData()
 		GridMax.X = FMath::Max(GridMax.X, Render->SectionBaseX + Render->ComponentSizeQuads);
 		GridMax.Y = FMath::Max(GridMax.Y, Render->SectionBaseY + Render->ComponentSizeQuads);
 
-		bNeedsHeightmap |= !Render->GetHeightmap();
 		bNeedsWeightmap |= (!Render->HasWeightmaps() && Render->LayerWeights.IsEmpty());
 	}
+	// 하이트맵은 랜드스케이프 전체에 하나 (UnregisterAllComponents에서 ReleaseDerivedData로 비운다)
+	bNeedsHeightmap = GridMin.X <= GridMax.X && GridMin.Y <= GridMax.Y && !HeightmapTexture;
 	// 굽기를 요청했을 때만 Auto/PNG로 가중치를 만든다. 그 밖에는 저장된(칠한) 가중치가 원본이다
 	const bool bBakeNow = bBakeSplatPending;
 	bBakeSplatPending = false;
@@ -434,14 +454,6 @@ void ALandscapeProxy::BuildDerivedData()
 			continue;
 		}
 
-		if (!Render->GetHeightmap() && !GridHeights.IsEmpty())
-		{
-			Render->SetHeightmapTexture(LandscapeRender::CreateHeightmapTexture(
-				GridHeights, GridSizeX, GridSizeY,
-				Render->SectionBaseX - GridMin.X, Render->SectionBaseY - GridMin.Y,
-				Render->ComponentSizeQuads + 1));
-		}
-
 		if (!Render->HasWeightmaps())
 		{
 			if (!Render->LayerWeights.IsEmpty())
@@ -473,6 +485,15 @@ void ALandscapeProxy::BuildDerivedData()
 	if (NumReusedComponents > 0)
 	{
 		KRS_LOG(Info, "[Landscape] Reused saved layer weights: {} components", NumReusedComponents);
+	}
+
+	if (bNeedsHeightmap)
+	{
+		HeightmapOrigin = GridMin;
+		HeightmapSize = FIntPoint{ GridSizeX, GridSizeY };
+		HeightmapData = GridHeights;
+		HeightmapTexture = LandscapeRender::CreateHeightmapTexture(GridHeights, GridSizeX, GridSizeY);
+		NormalMapTexture = LandscapeRender::CreateNormalMapTexture(GridHeights, GridSizeX, GridSizeY);
 	}
 }
 
@@ -1103,47 +1124,29 @@ void ALandscapeProxy::RefreshHeightDerivedData(const FIntPoint& DirtyMin, const 
 		Component->MarkBoundsDirty();
 	}
 
-	FIntPoint ExtMin, ExtMax;
-	if (!LandscapeInfo || !GetVertexExtent(ExtMin, ExtMax))
+	if (!LandscapeInfo || !HeightmapTexture || !NormalMapTexture || HeightmapData.Num() != HeightmapSize.X * HeightmapSize.Y)
 	{
 		return;
 	}
 
-	// 노멀은 ±1칸 이웃을 읽는다 → 바뀐 정점에서 1칸 안에 걸친 컴포넌트는 원본이 그대로여도 텍스처를 다시 만든다
-	const FIntPoint TexMin{ DirtyMin.X - 1, DirtyMin.Y - 1 };
-	const FIntPoint TexMax{ DirtyMax.X + 1, DirtyMax.Y + 1 };
-	TArray<uint16> Grid;
-	for (ULandscapeComponent* Component : LandscapeComponents)
+	// 원본 → 하이트맵 CPU 사본 (전체 그리드 좌표). 바뀐 사각형만 다시 읽는다
+	const FIntPoint GridMin{ std::max(DirtyMin.X - HeightmapOrigin.X, 0), std::max(DirtyMin.Y - HeightmapOrigin.Y, 0) };
+	const FIntPoint GridMax{ std::min(DirtyMax.X - HeightmapOrigin.X, HeightmapSize.X - 1), std::min(DirtyMax.Y - HeightmapOrigin.Y, HeightmapSize.Y - 1) };
+	if (GridMin.X > GridMax.X || GridMin.Y > GridMax.Y)
 	{
-		if (!Component || !Component->GetHeightmap() || !Component->HasValidHeightData())
-		{
-			continue;
-		}
-		const int32 CSQ = Component->ComponentSizeQuads;
-		const int32 BaseX = Component->SectionBaseX;
-		const int32 BaseY = Component->SectionBaseY;
-		if (BaseX > TexMax.X || BaseX + CSQ < TexMin.X || BaseY > TexMax.Y || BaseY + CSQ < TexMin.Y)
-		{
-			continue;
-		}
-
-		// 컴포넌트 + 1칸 테두리를 랜드스케이프 범위 안에서만 모은다.
-		// 범위 밖을 채우지 않아야 가장자리 노멀이 임포트 때(전체 그리드) 만든 것과 똑같이 한쪽 차분이 된다
-		const FIntPoint GridMin{ std::max(ExtMin.X, BaseX - 1), std::max(ExtMin.Y, BaseY - 1) };
-		const FIntPoint GridMax{ std::min(ExtMax.X, BaseX + CSQ + 1), std::min(ExtMax.Y, BaseY + CSQ + 1) };
-		const int32 W = GridMax.X - GridMin.X + 1;
-		const int32 H = GridMax.Y - GridMin.Y + 1;
-		Grid.SetNum(W * H);
-		std::ranges::fill(Grid, static_cast<uint16>(LandscapeDataAccess::MidValue)); // 컴포넌트가 빠진 칸: 임포트 그리드와 같은 기본값
-		for (int32 Y = GridMin.Y; Y <= GridMax.Y; ++Y)
-		{
-			for (int32 X = GridMin.X; X <= GridMax.X; ++X)
-			{
-				GetVertexHeight(X, Y, Grid[(Y - GridMin.Y) * W + (X - GridMin.X)]);
-			}
-		}
-		Component->UpdateHeightmapTexture(Grid, W, H, BaseX - GridMin.X, BaseY - GridMin.Y);
+		return;
 	}
+	for (int32 Y = GridMin.Y; Y <= GridMax.Y; ++Y)
+	{
+		for (int32 X = GridMin.X; X <= GridMax.X; ++X)
+		{
+			GetVertexHeight(X + HeightmapOrigin.X, Y + HeightmapOrigin.Y, HeightmapData[Y * HeightmapSize.X + X]);
+		}
+	}
+
+	// 노멀은 ±1칸 이웃을 읽는다 → 바뀐 사각형보다 1칸 넓게 다시 올린다
+	LandscapeRender::UpdateHeightmapRegion(HeightmapTexture, NormalMapTexture, HeightmapData, HeightmapSize.X, HeightmapSize.Y,
+		FIntPoint{ GridMin.X - 1, GridMin.Y - 1 }, FIntPoint{ GridMax.X + 1, GridMax.Y + 1 });
 }
 
 bool ALandscapeProxy::GetVertexHeight(int32 X, int32 Y, uint16& OutHeight) const

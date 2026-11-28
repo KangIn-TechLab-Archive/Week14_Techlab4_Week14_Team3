@@ -5,17 +5,19 @@ struct FVertexFactoryInput
     uint4 Packed : POSITION; // x, y: 이 LOD 격자 좌표, z: LOD 번호, w: 미사용
 };
 
-Texture2D<float4> LandscapeHeightmap : register(t19);
+// 랜드스케이프 전체 하이트맵 하나 (t19: R16 높이, t20: R8G8 노멀 XY). 섹션은 LandscapeHeightmapOffset으로 자기 영역을 찾는다
+Texture2D<float> LandscapeHeightmap : register(t19);
+Texture2D<float2> LandscapeNormalMap : register(t20);
 // UE WeightmapTextures: 컴포넌트에 칠해진 레이어를 4개씩 RGBA에 담은 텍스처 (최대 2장)
-Texture2D<float4> LandscapeWeightmap0 : register(t20);
-Texture2D<float4> LandscapeWeightmap1 : register(t21);
+Texture2D<float4> LandscapeWeightmap0 : register(t21);
+Texture2D<float4> LandscapeWeightmap1 : register(t22);
 SamplerState LandscapeWeightSampler : register(s1);
 
 // FLandscapeShaderParams(LandscapeRender.h)와 레이아웃이 같아야 한다
 cbuffer LandscapeParams : register(b6)
 {
     float4 LandscapeSectionParams; // x: 섹션 쿼드 수(64, 2^n), y: LOD0 한 변 정점 수(65), z: 섹션 LOD(소수, 이웃 차이 ≤1로 보정됨), w: LOD 디버그 색 on/off
-    int4 LandscapeHeightmapOffset; // xy: 하이트맵 안에서 이 섹션의 시작 텍셀, z: Splat(레이어 사용) 디버그 on/off, w: 웨이트맵 텍스처 수 (0~2)
+    int4 LandscapeHeightmapOffset; // xy: 전체 하이트맵 안에서 이 섹션의 시작 텍셀, z: Splat(레이어 사용) 디버그 on/off, w: 웨이트맵 텍스처 수 (0~2)
     float4 LandscapeNeighborLODs; // x: -X, y: +X, z: -Y, w: +Y 이웃 섹션 LOD (이웃이 없으면 자기 LOD)
     float4 LandscapeLayerParams; // x: 기본 레이어 타일 크기(쿼드), y: 미사용, zw: 섹션 시작 쿼드 (SectionBase)
     float4 LandscapeLayerMapping; // x: cos(회전), y: sin(회전), z: PanU, w: PanV (액터 기본 매핑)
@@ -103,29 +105,29 @@ float2 LandscapeGraphLayerCoords(float3 WorldPosition, float4 Mapping)
 }
 
 // LandscapeDataAccess::GetLocalHeight와 같은 식이어야 CPU 질의·PhysX와 높이가 일치한다
-float LandscapeDecodeHeight(float4 Texel)
+float LandscapeDecodeHeight(float T)
 {
-    const uint High = (uint) round(Texel.r * 255.0f);
-    const uint Low = (uint) round(Texel.g * 255.0f);
-    const float Raw = (float) ((High << 8) | Low);
+    const float Raw = round(T * 65535.0f);
     return (Raw - 32768.0f) * (1.0f / 128.0f);
 }
 
-float3 LandscapeDecodeNormal(float4 Texel)
+float3 LandscapeDecodeNormal(float2 T)
 {
-    const float2 XY = Texel.ba * 2.0f - 1.0f;
+    const float2 XY = T * 2.0f - 1.0f;
     return float3(XY, sqrt(saturate(1.0f - dot(XY, XY))));
 }
 
 // 메시 LOD(MeshLOD)로 그린 정점 Grid가 더 거친 LOD L에서 겹쳐지는 정점의 위치와 텍셀 (L >= MeshLOD)
 // Grid >> 1 = 다음 LOD 정점이라, 모핑이 끝나면(alpha=1) LOD k 메시가 LOD k+1 메시와 정확히 같아진다
 // 섹션 쿼드 수가 2^n이라 LOD L 정점 G는 LOD0 정점 (G << L)과 같은 자리다 → mip0 텍셀을 그대로 읽는다
-void LandscapeSampleAtLOD(uint2 Grid, uint MeshLOD, uint L, out float2 LocalXY, out float4 Texel)
+void LandscapeSampleAtLOD(uint2 Grid, uint MeshLOD, uint L, out float2 LocalXY, out float Height, out float3 Normal)
 {
     const uint2 G0 = (Grid >> (L - MeshLOD)) << L;
     LocalXY = float2(G0);
     // Load: 필터링 없이 정확한 값을 읽어야 CPU·PhysX 높이와 비트 단위로 같다
-    Texel = LandscapeHeightmap.Load(int3(int2(G0) + LandscapeHeightmapOffset.xy, 0));
+    const int3 Texel = int3(int2(G0) + LandscapeHeightmapOffset.xy, 0);
+    Height = LandscapeDecodeHeight(LandscapeHeightmap.Load(Texel));
+    Normal = LandscapeDecodeNormal(LandscapeNormalMap.Load(Texel));
 }
 
 // 가장자리 보간 띠의 폭 (거친 쪽 LOD의 쿼드 수). 클수록 전이가 부드럽고, 작을수록 섹션 안쪽이 자기 LOD를 넓게 유지
@@ -167,13 +169,14 @@ FVFIntermediates VF_GetIntermediates(FVertexFactoryInput Input, float4x4 World, 
     const float MorphAlpha = TargetLOD - (float) LodA;
 
     float2 XYA, XYB;
-    float4 TexelA, TexelB;
-    LandscapeSampleAtLOD(Grid, MeshLOD, LodA, XYA, TexelA);
-    LandscapeSampleAtLOD(Grid, MeshLOD, LodA + 1, XYB, TexelB);
+    float HeightA, HeightB;
+    float3 NormalA, NormalB;
+    LandscapeSampleAtLOD(Grid, MeshLOD, LodA, XYA, HeightA, NormalA);
+    LandscapeSampleAtLOD(Grid, MeshLOD, LodA + 1, XYB, HeightB, NormalB);
 
     const float2 LocalXY = lerp(XYA, XYB, MorphAlpha);
-    const float Height = lerp(LandscapeDecodeHeight(TexelA), LandscapeDecodeHeight(TexelB), MorphAlpha);
-    const float3 LocalNormal = normalize(lerp(LandscapeDecodeNormal(TexelA), LandscapeDecodeNormal(TexelB), MorphAlpha));
+    const float Height = lerp(HeightA, HeightB, MorphAlpha);
+    const float3 LocalNormal = normalize(lerp(NormalA, NormalB, MorphAlpha));
 
     const float3 LocalPos = float3(LocalXY, Height);
     // Z-up: 접선은 +X 방향을 표면에 투영
