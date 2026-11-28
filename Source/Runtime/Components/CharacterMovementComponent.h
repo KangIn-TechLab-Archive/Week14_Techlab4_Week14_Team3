@@ -64,6 +64,9 @@ public:
 	UPROPERTY(EditAnywhere)
 	bool bUsePhysXGroundMovement = false;
 
+	// 보행 가능한 표면 법선의 최소 월드 Z. UE 기본값 0.71은 약 44.8도다.
+	UPROPERTY(EditAnywhere)
+	float WalkableFloorZ = 0.71f;
 	// 낙하 속도 상한 (cm/s)
 	UPROPERTY(EditAnywhere)
 	float TerminalVelocity = 4000.0f;
@@ -109,6 +112,7 @@ protected:
 	void MaintainFloor();
 	// 캡슐 중심에서 아래로 (반높이 + ExtraDistance)만큼 바닥을 찾는다. Hit.Distance는 중심~바닥 거리
 	bool FindFloor(float ExtraDistance, FHitResult& OutHit) const;
+	bool IsWalkable(const FHitResult& Hit) const;
 	float GetCapsuleHalfHeight() const;
 	// 바닥 판정을 쓸 수 있는지 (Actor 충돌이 켜져 있고 World가 있을 때)
 	bool CanUseFloor() const;
