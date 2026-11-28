@@ -19,6 +19,9 @@ class ULandscapeHeightfieldCollisionComponent : public UPrimitiveComponent
 	GENERATED_BODY()
 
 public:
+	ULandscapeHeightfieldCollisionComponent();
+	bool ShouldCreatePhysicsState() const override;
+	void OnTransformDirty(ETeleportType TeleportType) override;
 	UPROPERTY()
 	int32 SectionBaseX = 0;
 	UPROPERTY()
@@ -44,6 +47,7 @@ public:
 	FBox CalcLocalBounds() const override { return CachedLocalBox; }
 
 protected:
+	bool ShouldCreateRenderState() const override { return false; }
 	void OnRegister() override;
 	void OnUnregister() override;
 	void OnCreatePhysicsState() override;
