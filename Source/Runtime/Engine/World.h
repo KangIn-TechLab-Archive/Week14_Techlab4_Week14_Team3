@@ -67,9 +67,6 @@ public:
 
 	void Tick(float RealDeltaTime);
 
-	// 모든 액터 Tick이 끝난 뒤 1회. 지난 프레임 겹침 쌍과 비교해 End → Begin 순으로 보낸다. 담당: C
-	void UpdateOverlaps();
-
 	void ClearWorld();
 
 
@@ -98,19 +95,24 @@ public:
 
 	// View별 Billboard 행렬 공급자는 이 동기 호출 동안만 사용하며 저장하지 않는다.
 	using FBillboardTraceTransform = FMatrix(*)(const UBillboardComponent&, const void*);
-	// 현재 World의 Component에 Ray를 전달하고 가장 가까운 유효 교차를 반환한다.
+	// 에디터 선택: 렌더 BVH와 component의 CPU trace로 최근접 교차를 반환한다.
 	bool LineTraceSingle(const FRay& WorldRay, FHitResult& OutHit,
 		FBillboardTraceTransform ResolveBillboard = nullptr, const void* ViewContext = nullptr);
-	// bBlockingOnly: bBlockComponent인 도형/메시만 검사한다. 기본값은 기존 투사체 동작을 유지한다.
-	bool SweepSingle(const FRay& WorldRay, float MaxDistance, float Radius, FHitResult& OutHit, AActor* IgnoreActor = nullptr,
-		bool bBlockingOnly = false);
+	// 게임 query. 렌더 선택용 LineTraceSingle과 분리한다. Radius == 0이면 raycast.
+	// UE LineTraceSingleByChannel/SweepSingleByChannel: TraceChannel에 Block인 shape 중 가장 가까운 hit을 돌려준다.
+	bool RaycastSingle(const FRay& WorldRay, FHitResult& OutHit, float MaxDistance, ECollisionChannel TraceChannel,
+		const FCollisionQueryParams& Params = FCollisionQueryParams(), const FCollisionResponseParams& ResponseParams = FCollisionResponseParams());
+	bool SweepSingle(const FRay& WorldRay, float MaxDistance, float Radius, FHitResult& OutHit, ECollisionChannel TraceChannel,
+		const FCollisionQueryParams& Params = FCollisionQueryParams(), const FCollisionResponseParams& ResponseParams = FCollisionResponseParams());
+	// UE SweepSingleByObjectType: response 대신 shape의 object type으로 찾는다.
+	bool SweepSingleByObjectType(const FRay& WorldRay, float MaxDistance, float Radius, FHitResult& OutHit,
+		const FCollisionObjectQueryParams& ObjectParams, const FCollisionQueryParams& Params = FCollisionQueryParams());
+	bool OverlapBlockingTest(const FVector& Position, float Radius, ECollisionChannel TraceChannel,
+		const FCollisionQueryParams& Params = FCollisionQueryParams(), const FCollisionResponseParams& ResponseParams = FCollisionResponseParams()) const;
 
-	// 파티클 충돌용. 에미터마다 한 번 Bounds와 겹치는 메시 프록시를 모아 두고,
-	// 파티클마다는 그 후보에만 SweepAgainstCandidates로 검사한다 (BVH 순회·트랜스폼 갱신을 파티클 수만큼 하지 않는다)
-	void GatherSweepCandidates(const FBox& Bounds, const AActor* IgnoreActor, TArray<FPrimitiveSceneProxy*>& OutCandidates);
-	// SweepSingle의 메시 경로와 같은 판정(반지름만큼 키운 AABB). 시작점이 이미 안이면 bStartPenetrating
-	static bool SweepAgainstCandidates(const TArray<FPrimitiveSceneProxy*>& Candidates, const FRay& WorldRay,
-		float MaxDistance, float Radius, FHitResult& OutHit);
+	// Phase 2의 일반 editor collider 지원 전까지 SpringArm/particle에서만 사용한다.
+	// QueryFilter는 CreateTraceQueryFilterData/CreateObjectQueryFilterData로 만들고, 게임 query와 같은 규칙으로 고른다.
+	bool SweepSingleInEditor(const FRay& Ray, float MaxDistance, float Radius, FHitResult& OutHit, const FCollisionFilterData& QueryFilter, const FCollisionQueryParams& Params);
 
 	void BeginPlay();
 	void EndPlay();

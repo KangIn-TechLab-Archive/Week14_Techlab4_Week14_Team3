@@ -8,6 +8,19 @@
 #include "Collision/Ray.h"
 #include "Collision/HitResult.h"
 
+namespace
+{
+	// UE ParticleModuleCollision의 기본 CollisionTypes(WorldStatic)로 찾는 object query
+	bool SweepParticle(UWorld* World, const FRay& Ray, float Length, float Radius, FHitResult& Hit, const AActor* IgnoreActor)
+	{
+		const FCollisionObjectQueryParams ObjectParams(ECollisionChannel::WorldStatic);
+		const FCollisionQueryParams Params(IgnoreActor);
+		return World->IsGameWorld()
+			? World->SweepSingleByObjectType(Ray, Length, Radius, Hit, ObjectParams, Params)
+			: World->SweepSingleInEditor(Ray, Length, Radius, Hit, CreateObjectQueryFilterData(ObjectParams), Params);
+	}
+}
+
 UParticleModuleCollision::UParticleModuleCollision()
 {
 	bSpawnModule = true;
@@ -57,34 +70,6 @@ void UParticleModuleCollision::Update(FParticleEmitterInstance& Owner, int32 Off
 
 	AActor* IgnoreActor = bIgnoreSourceActor ? Owner.Component->GetOwner() : nullptr;
 
-	// 1차: 이번 프레임에 검사할 경로 전체를 감싸는 월드 상자 (반지름 포함)
-	FBox SweepBounds(FVector(FLT_MAX), FVector(-FLT_MAX));
-	bool bAnySweep = false;
-	ParticleHelper::ForEachParticle(Owner, [&](FBaseParticle& Particle, uint8* ParticleBase)
-		{
-			if (Particle.Flags & STATE_Particle_IgnoreCollisions)
-				return;
-			if (!ParticleHelper::GetPayload<FParticleCollisionPayload>(ParticleBase, Offset).bInitialized)
-				return;
-
-			const float Radius = (std::max)(Particle.Size.X, Particle.Size.Y) * RadiusScale;
-			const FVector R(Radius, Radius, Radius);
-			const FVector A = Owner.SimulationToWorld(Particle.Location);
-			const FVector B = Owner.SimulationToWorld(Particle.Location + Particle.Velocity * DeltaTime);
-			SweepBounds.Expand(FBox(A - R, A + R));
-			SweepBounds.Expand(FBox(B - R, B + R));
-			bAnySweep = true;
-		});
-	if (!bAnySweep)
-		return;
-
-	// 후보는 에미터당 한 번만 모은다. 주변에 아무것도 없으면 파티클 검사를 통째로 건너뛴다
-	CandidateCache.Reset();
-	World->GatherSweepCandidates(SweepBounds, IgnoreActor, CandidateCache);
-	if (CandidateCache.IsEmpty())
-		return;
-
-	// 2차: 파티클마다 후보에만 스윕
 	ParticleHelper::ForEachParticle(Owner, [&](FBaseParticle& Particle, uint8* ParticleBase)
 		{
 			if (Particle.Flags & STATE_Particle_IgnoreCollisions)
@@ -112,7 +97,7 @@ void UParticleModuleCollision::Update(FParticleEmitterInstance& Owner, int32 Off
 			const float Radius = (std::max)(Particle.Size.X, Particle.Size.Y) * RadiusScale;
 
 			FHitResult Hit;
-			if (!UWorld::SweepAgainstCandidates(CandidateCache, Ray, Length, Radius, Hit))
+			if (!SweepParticle(World, Ray, Length, Radius, Hit, IgnoreActor))
 				return;
 			// 시작부터 겹쳐 있으면 법선을 믿을 수 없다 → 이번 프레임은 건너뛴다
 			if (Hit.bStartPenetrating)
@@ -214,19 +199,11 @@ void UParticleModuleCollision::TickSegmentCollision(FParticleEmitterInstance& Ow
 		return;
 
 	const float Radius = (std::max)(Particle.Size.X, Particle.Size.Y) * RadiusScale;
-	const FVector Ext(Radius, Radius, Radius);
-	FBox SweepBounds(WorldStart - Ext, WorldStart + Ext);
-	SweepBounds.Expand(FBox(WorldEnd - Ext, WorldEnd + Ext));
-
-	CandidateCache.Reset();
 	AActor* IgnoreActor = bIgnoreSourceActor ? Owner.Component->GetOwner() : nullptr;
-	World->GatherSweepCandidates(SweepBounds, IgnoreActor, CandidateCache);
-	if (CandidateCache.IsEmpty())
-		return;
 
 	const FRay Ray{ WorldStart, Segment / Length };
 	FHitResult Hit;
-	if (!UWorld::SweepAgainstCandidates(CandidateCache, Ray, Length, Radius, Hit) || Hit.bStartPenetrating)
+	if (!SweepParticle(World, Ray, Length, Radius, Hit, IgnoreActor) || Hit.bStartPenetrating)
 		return;
 
 	const float T = (std::clamp)(Hit.Time, 0.0f, 1.0f);

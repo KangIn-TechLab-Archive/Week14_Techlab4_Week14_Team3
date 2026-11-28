@@ -1,6 +1,7 @@
 #include "EnginePCH.h"
 #include "MovementComponent.h"
 #include "GameFramework/Actor.h"
+#include "Engine/World.h"
 
 void UMovementComponent::InitializeComponent()
 {
@@ -67,7 +68,7 @@ bool UMovementComponent::MoveUpdatedComponent(const FVector& Delta, const FRotat
 {
 	if (UpdatedComponent)
 	{
-		return UpdatedComponent->MoveComponent(Delta, NewRotation, bSweep, Hit);		
+		return UpdatedComponent->MoveComponent(Delta, NewRotation, bSweep, Hit);
 	}
 
 	return false;
@@ -87,4 +88,24 @@ FVector UMovementComponent::ConstrainDirectionToPlane(FVector Direction) const
 	}
 
 	return Direction;
+}
+
+// UE의 SafeMove처럼 보정 위치가 비어 있는지 확인한 뒤 원래 이동을 다시 시도한다.
+bool UMovementComponent::SafeMoveUpdatedComponent(const FVector& Delta, const FRotator& NewRotation, FHitResult& Hit)
+{
+	if (MoveUpdatedComponent(Delta, NewRotation, true, &Hit))
+		return true;
+	if (!UpdatedComponent || !Hit.bStartPenetrating || Hit.PenetrationDepth <= 0.0f)
+		return false;
+	// UE ResolvePenetration처럼 이동 sweep과 같은 channel과 response로 보정 위치를 검사한다.
+	FCollisionQueryParams Params;
+	FCollisionResponseParams ResponseParams;
+	UpdatedComponent->InitSweepCollisionParams(Params, ResponseParams);
+	const FVector Adjustment = ConstrainDirectionToPlane(Hit.Normal * (Hit.PenetrationDepth + 0.001f));
+	const FVector CorrectedPosition = UpdatedComponent->GetWorldLocation() + Adjustment;
+	const float Radius = UpdatedComponent->GetCollisionRadius();
+	if (Radius <= 0.0f || GetWorld()->OverlapBlockingTest(CorrectedPosition, Radius + 0.0001f, UpdatedComponent->GetCollisionObjectType(), Params, ResponseParams))
+		return false;
+	UpdatedComponent->SetWorldLocation(CorrectedPosition, false, ETeleportType::TeleportPhysics);
+	return MoveUpdatedComponent(Delta, NewRotation, true, &Hit);
 }

@@ -353,6 +353,12 @@ void USceneComponent::SetWorldScale3D(FVector NewScale, ETeleportType TeleportTy
 {
 }
 
+void USceneComponent::InitSweepCollisionParams(FCollisionQueryParams& OutParams, FCollisionResponseParams& OutResponseParams) const
+{
+	OutParams.IgnoreActor = GetOwner();
+	OutResponseParams = FCollisionResponseParams();
+}
+
 bool USceneComponent::MoveComponent(const FVector& Delta, const FRotator& NewRotation, bool bSweep, FHitResult* Hit, ETeleportType TeleportType)
 {
 	FHitResult LocalHit(1.0f);
@@ -367,9 +373,27 @@ bool USceneComponent::MoveComponent(const FVector& Delta, const FRotator& NewRot
 		if (UWorld* World = Owner->GetWorld())
 		{
 			Result.Init(Start, Destination);
-			bBlocked = World->SweepSingle(FRay(Start, Delta.Normalized()), Delta.Size(), GetCollisionRadius(), Result, Owner);
+			FCollisionQueryParams Params;
+			FCollisionResponseParams ResponseParams;
+			InitSweepCollisionParams(Params, ResponseParams);
+			// UE ShouldIgnoreHitResult: 시작 겹침에서 빠져나가는 방향의 hit는 무시한다.
+			// single sweep이므로 그 component를 제외하고 다시 조회한다(같은 component의 앞쪽 면도 함께 제외되는 근사).
+			constexpr int32 MaxMovingOutRetries = 4;
+			for (int32 Attempt = 0; Attempt <= MaxMovingOutRetries; ++Attempt)
+			{
+				bBlocked = World->SweepSingle(FRay(Start, Delta.Normalized()), Delta.Size(), GetCollisionRadius(), Result, GetCollisionObjectType(), Params, ResponseParams);
+				if (!bBlocked || !Result.bStartPenetrating || Result.ImpactNormal.Dot(Delta) <= 0.0f || !Result.HitComponent || Attempt == MaxMovingOutRetries)
+					break;
+				Params.AddIgnoredComponent(Result.HitComponent);
+			}
+			if (bBlocked && Result.bStartPenetrating && Result.ImpactNormal.Dot(Delta) > 0.0f)
+			{
+				bBlocked = false; // 재시도 한도까지 모두 빠져나가는 겹침이었다.
+				Result = FHitResult(1.0f);
+				Result.Init(Start, Destination);
+			}
 			if (bBlocked)
-				Destination = Start + Delta * Result.Time + Result.ImpactNormal * 0.001f;
+				Destination = Result.bStartPenetrating ? Start : Start + Delta * Result.Time + Result.Normal * 0.001f;
 		}
 	}
 	SetWorldLocationAndRotation(Destination, NewRotation, false, TeleportType);

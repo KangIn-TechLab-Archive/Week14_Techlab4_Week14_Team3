@@ -29,6 +29,7 @@ public:
 	virtual void HandleImpact(const FHitResult& Hit, float TimeSlice = 0.0f, const FVector& MoveDelta = FVector::ZeroVector);
 	virtual FVector ComputeSlideVector(const FVector& Delta, const float Time, const FVector& Normal, const FHitResult& HIt) const;
 
+	bool SafeMoveUpdatedComponent(const FVector& Delta, const FRotator& NewRotation, FHitResult& Hit);
 	virtual bool MoveUpdatedComponent(const FVector& Delta, const FRotator& NewRotation, bool bSweep, FHitResult* Hit);
 	virtual void StopMovementImmediately();
 

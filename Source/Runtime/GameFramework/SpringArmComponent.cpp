@@ -99,8 +99,13 @@ void USpringArmComponent::UpdateDesiredArmLocation(
 		const float Len = ToCamera.Size();
 
 		FHitResult Hit;
+		// UE SpringArm ProbeChannel의 기본값 ECC_Camera
+		const FCollisionQueryParams Params(GetOwner());
+		const FRay ProbeRay(ArmOrigin, ToCamera / Len);
 		if (Len > 1.e-4f &&
-			GetWorld()->SweepSingle(FRay(ArmOrigin, ToCamera / Len), Len, ProbeSize, Hit, GetOwner(), true))
+			(GetWorld()->IsGameWorld()
+				? GetWorld()->SweepSingle(ProbeRay, Len, ProbeSize, Hit, ECollisionChannel::Camera, Params)
+				: GetWorld()->SweepSingleInEditor(ProbeRay, Len, ProbeSize, Hit, CreateTraceQueryFilterData(ECollisionChannel::Camera, FCollisionResponseParams()), Params)))
 		{
 			ResultLoc = Hit.Location;
 			bCollisionHit = true;

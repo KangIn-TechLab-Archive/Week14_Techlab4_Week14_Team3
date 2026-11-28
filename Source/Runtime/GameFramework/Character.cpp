@@ -28,6 +28,18 @@ ACharacter::ACharacter()
 	CharacterMovementComponent = CreateDefaultSubobject<UCharacterMovementComponent>("CharacterMovementComponent");
 }
 
+void ACharacter::BeginPlay()
+{
+	Super::BeginPlay();
+	// 무기 판정은 physics asset body가 있으면 bone이, 없으면 capsule이 받는다.
+	// UE에서는 캐릭터마다 profile로 정하는 값이며, 여기서는 body 유무로 정한다. bone body는 mesh BeginPlay까지 만들어진다.
+	if (CapsuleComponent)
+	{
+		const bool bBonesTakeHits = SkeletalMeshComponent && SkeletalMeshComponent->HasArticulatedBodies();
+		CapsuleComponent->SetCollisionResponseToChannel(ECollisionChannel::Weapon, bBonesTakeHits ? ECollisionResponse::Ignore : ECollisionResponse::Block);
+	}
+}
+
 bool ACharacter::StartRagdoll()
 {
 	if (SkeletalMeshComponent && SkeletalMeshComponent->IsRagdollActive())
@@ -44,10 +56,8 @@ bool ACharacter::StartRagdoll()
 		CharacterMovementComponent->SetComponentTickEnabled(false);
 	}
 	bCapsuleOverlapBeforeRagdoll = CapsuleComponent->bGenerateOverlapEvents;
-	bCapsuleBlockBeforeRagdoll = CapsuleComponent->bBlockComponent;
 	CapsuleCollisionBeforeRagdoll = static_cast<uint8>(CapsuleComponent->BodyInstance.CollisionEnabled);
 	CapsuleComponent->bGenerateOverlapEvents = false;
-	CapsuleComponent->bBlockComponent = false;
 	CapsuleComponent->BodyInstance.SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	// UE 게임 코드처럼 쓰러진 동안 mesh를 Ragdoll profile의 object type과 response로 바꾼다.
 	// CharacterMesh는 capsule이 대신 막는 Pawn·Vehicle을 Ignore하므로 그대로 두면 차량과 부딪히지 않는다.
@@ -80,7 +90,6 @@ void ACharacter::RestoreRagdollMovementAndCollision()
 	{
 		CapsuleComponent->BodyInstance.SetCollisionEnabled(static_cast<ECollisionEnabled>(CapsuleCollisionBeforeRagdoll));
 		CapsuleComponent->bGenerateOverlapEvents = bCapsuleOverlapBeforeRagdoll;
-		CapsuleComponent->bBlockComponent = bCapsuleBlockBeforeRagdoll;
 	}
 	if (SkeletalMeshComponent && bMeshResponsesSavedForRagdoll)
 	{

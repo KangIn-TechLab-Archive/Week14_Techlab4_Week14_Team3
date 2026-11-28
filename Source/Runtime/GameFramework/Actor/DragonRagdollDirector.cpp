@@ -37,7 +37,7 @@ namespace
 		Ray.Origin = FVector(Location.X, Location.Y, Location.Z + 500.0f);
 		Ray.Direction = FVector(0.0f, 0.0f, -1.0f);
 		FHitResult Hit;
-		if (World && World->LineTraceSingle(Ray, Hit) && Location.Z < Hit.ImpactPoint.Z + MinClearance)
+		if (World && World->RaycastSingle(Ray, Hit, FLT_MAX, ECollisionChannel::Visibility) && Location.Z < Hit.ImpactPoint.Z + MinClearance)
 		{
 			return FVector(Location.X, Location.Y, Hit.ImpactPoint.Z + MinClearance);
 		}

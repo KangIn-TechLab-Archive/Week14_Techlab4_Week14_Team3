@@ -9,7 +9,7 @@ struct FWorldSphere { FVector Center; float Radius; };
 struct FWorldCapsule { FVector A; FVector B; float Radius; }; // A·B = 위·아래 반구 중심
 struct FWorldBox { FVector Center; FVector Axis[3]; FVector Extent; };  // Axis는 정규화된 회전축
  
-// 도형 간 교차 판정. 담당: D, 소비자: C (UWorld::UpdateOverlaps)
+// 도형 좌표 변환·교차 유틸리티. 게임 월드 query와 이벤트는 PhysX가 담당한다.
 namespace FCollision
 {
 	FWorldSphere ToWorld(const USphereComponent* S);
