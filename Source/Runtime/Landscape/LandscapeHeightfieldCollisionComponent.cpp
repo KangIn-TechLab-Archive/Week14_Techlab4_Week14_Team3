@@ -41,6 +41,18 @@ float ULandscapeHeightfieldCollisionComponent::CollisionScale() const
 	return static_cast<float>(RenderComponentRef->ComponentSizeQuads) / static_cast<float>(CollisionSizeQuads);
 }
 
+TOptional<float> ULandscapeHeightfieldCollisionComponent::GetHeight(float X, float Y) const
+{
+	if (!HeightfieldRef) return {};
+
+	// 조각 선택 후 역변환 오차로 샘플 좌표가 격자를 조금 벗어날 수 있다.
+	const float LastRow = static_cast<float>(HeightfieldRef->getNbRows() - 1);
+	const float LastCol = static_cast<float>(HeightfieldRef->getNbColumns() - 1);
+	const float Row = LastRow - FMath::Clamp(X, 0.0f, LastRow);
+	const float Col = FMath::Clamp(Y, 0.0f, LastCol);
+	return HeightfieldRef->getHeight(Row, Col) * (GetWorldScale3D().Z * LANDSCAPE_ZSCALE);
+}
+
 void ULandscapeHeightfieldCollisionComponent::CreateCollisionObject()
 {
 	if (HeightfieldRef || CollisionHeightData.IsEmpty())

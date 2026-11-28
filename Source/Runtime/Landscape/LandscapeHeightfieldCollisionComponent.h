@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Components/PrimitiveComponent.h"
+#include "Core/Misc/Optional.h"
 #include "LandscapeHeightfieldCollisionComponent.generated.h"
 
 class ULandscapeComponent;
@@ -40,6 +41,8 @@ public:
 	float CollisionScale() const;
 
 	void CreateCollisionObject();
+	// 조각 로컬 XY에 대응하는 높이. 월드 Z 배율은 적용하고 위치 오프셋은 제외한다.
+	TOptional<float> GetHeight(float X, float Y) const;
 
 	ULandscapeInfo* GetLandscapeInfo() const;
 	ALandscapeProxy* GetLandscapeProxy() const;
