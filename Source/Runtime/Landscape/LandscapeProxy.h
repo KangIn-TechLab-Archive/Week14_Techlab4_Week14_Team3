@@ -43,7 +43,7 @@ public:
 	bool bGenerateOverlapEvents = false;
 
 	UPROPERTY(VisibleAnywhere)
-	int32 ComponentSizeQuads = 63; // 2^n - 1
+	int32 ComponentSizeQuads = 64; // 2^n
 	UPROPERTY(VisibleAnywhere)
 	int32 CollisionMipLevel = 0;
 	UPROPERTY(EditAnywhere)

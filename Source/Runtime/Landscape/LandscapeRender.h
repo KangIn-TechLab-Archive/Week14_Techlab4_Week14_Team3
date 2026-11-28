@@ -58,8 +58,8 @@ static_assert(sizeof(FLandscapeVertex) == 4);
 
 struct FLandscapeShaderParams
 {
-	float SectionSizeQuads = 63.0f;
-	float SubsectionSizeVerts = 64.0f;
+	float SectionSizeQuads = 64.0f;
+	float SubsectionSizeVerts = 65.0f;
 	float SectionLOD = 0.0f;
 	float DebugLODColor = 0.0f;
 	int32 HeightmapOffsetX = 0;

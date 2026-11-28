@@ -14,7 +14,7 @@ SamplerState LandscapeWeightSampler : register(s1);
 // FLandscapeShaderParams(LandscapeRender.h)와 레이아웃이 같아야 한다
 cbuffer LandscapeParams : register(b6)
 {
-    float4 LandscapeSectionParams; // x: 섹션 쿼드 수(63), y: LOD0 한 변 정점 수(64), z: 섹션 LOD(소수, 이웃 차이 ≤1로 보정됨), w: LOD 디버그 색 on/off
+    float4 LandscapeSectionParams; // x: 섹션 쿼드 수(64, 2^n), y: LOD0 한 변 정점 수(65), z: 섹션 LOD(소수, 이웃 차이 ≤1로 보정됨), w: LOD 디버그 색 on/off
     int4 LandscapeHeightmapOffset; // xy: 하이트맵 안에서 이 섹션의 시작 텍셀, z: Splat(레이어 사용) 디버그 on/off, w: 웨이트맵 텍스처 수 (0~2)
     float4 LandscapeNeighborLODs; // x: -X, y: +X, z: -Y, w: +Y 이웃 섹션 LOD (이웃이 없으면 자기 LOD)
     float4 LandscapeLayerParams; // x: 기본 레이어 타일 크기(쿼드), y: 미사용, zw: 섹션 시작 쿼드 (SectionBase)
@@ -119,14 +119,13 @@ float3 LandscapeDecodeNormal(float4 Texel)
 
 // 메시 LOD(MeshLOD)로 그린 정점 Grid가 더 거친 LOD L에서 겹쳐지는 정점의 위치와 텍셀 (L >= MeshLOD)
 // Grid >> 1 = 다음 LOD 정점이라, 모핑이 끝나면(alpha=1) LOD k 메시가 LOD k+1 메시와 정확히 같아진다
+// 섹션 쿼드 수가 2^n이라 LOD L 정점 G는 LOD0 정점 (G << L)과 같은 자리다 → mip0 텍셀을 그대로 읽는다
 void LandscapeSampleAtLOD(uint2 Grid, uint MeshLOD, uint L, out float2 LocalXY, out float4 Texel)
 {
-    const uint2 G = Grid >> (L - MeshLOD);
-    const uint LastG = (((uint) LandscapeSectionParams.y) >> L) - 1;
-    LocalXY = float2(G) * (LandscapeSectionParams.x / (float) LastG);
-    LocalXY = (G == LastG) ? LandscapeSectionParams.xx : LocalXY; // 마지막 정점은 정확히 섹션 크기 (이웃 섹션의 0과 맞물리게)
+    const uint2 G0 = (Grid >> (L - MeshLOD)) << L;
+    LocalXY = float2(G0);
     // Load: 필터링 없이 정확한 값을 읽어야 CPU·PhysX 높이와 비트 단위로 같다
-    Texel = LandscapeHeightmap.Load(int3(int2(G) + (LandscapeHeightmapOffset.xy >> L), L));
+    Texel = LandscapeHeightmap.Load(int3(int2(G0) + LandscapeHeightmapOffset.xy, 0));
 }
 
 // 가장자리 보간 띠의 폭 (거친 쪽 LOD의 쿼드 수). 클수록 전이가 부드럽고, 작을수록 섹션 안쪽이 자기 LOD를 넓게 유지
@@ -161,7 +160,7 @@ FVFIntermediates VF_GetIntermediates(FVertexFactoryInput Input, float4x4 World, 
     const uint2 Grid = Input.Packed.xy;
 
     // 이 정점이 보여야 할 LOD (소수): 섹션 중앙 = 섹션 LOD, 변 = max(나, 이웃)
-    const float MeshQuads = (float) ((((uint) LandscapeSectionParams.y) >> MeshLOD) - 1);
+    const float MeshQuads = (float) (((uint) LandscapeSectionParams.x) >> MeshLOD);
     const float TargetLOD = max(LandscapeVertexLOD(float2(Grid) / MeshQuads), (float) MeshLOD);
 
     const uint LodA = (uint) TargetLOD;

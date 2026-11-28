@@ -119,57 +119,43 @@ namespace
             Source, SizeX, SizeY, Sum[0] * Inv, Sum[1] * Inv, Sum[2] * Inv, Sum[3] * Inv);
     }
 
+    // 쿼드 수가 2^n이라 LOD k 정점은 LOD0 정점의 부분집합이다 → mip0만 만들고 셰이더가 (Grid << LOD) 텍셀을 읽는다
     std::vector<std::vector<uint8>> BuildHeightmapMips(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 Size)
     {
-        auto RawAt = [&](int32 X, int32 Y) -> float
+        auto RawAt = [&](int32 X, int32 Y) -> uint16
             {
                 X = std::clamp(X, 0, SizeX - 1);
                 Y = std::clamp(Y, 0, SizeY - 1);
-                return static_cast<float>(Heights[Y * SizeX + X]);
+                return Heights[Y * SizeX + X];
             };
-        auto SampleRaw = [&](float GX, float GY) -> float
+        auto LocalHeightAt = [&](int32 X, int32 Y) -> float
             {
-                GX = std::clamp(GX, 0.0f, static_cast<float>(SizeX - 1));
-                GY = std::clamp(GY, 0.0f, static_cast<float>(SizeY - 1));
-                const int32 X0 = static_cast<int32>(std::floor(GX));
-                const int32 Y0 = static_cast<int32>(std::floor(GY));
-                const float TX = GX - static_cast<float>(X0);
-                const float TY = GY - static_cast<float>(Y0);
-                const float Top = RawAt(X0, Y0) + (RawAt(X0 + 1, Y0) - RawAt(X0, Y0)) * TX;
-                const float Bottom = RawAt(X0, Y0 + 1) + (RawAt(X0 + 1, Y0 + 1) - RawAt(X0, Y0 + 1)) * TX;
-                return Top + (Bottom - Top) * TY;
-            };
-        auto LocalHeight = [&](float GX, float GY) -> float
-            {
-                return LandscapeDataAccess::GetLocalHeight(static_cast<uint16>(std::lround(SampleRaw(GX, GY))));
+                return LandscapeDataAccess::GetLocalHeight(RawAt(X, Y));
             };
 
-        std::vector<std::vector<uint8>> Mips;
-        for (int32 Verts = Size; Verts >= 2; Verts >>= 1)
+        std::vector<std::vector<uint8>> Mips(1);
+        std::vector<uint8>& Pixels = Mips[0];
+        Pixels.resize(static_cast<size_t>(Size * Size * 4));
+
+        for (int32 Y = 0; Y < Size; ++Y)
         {
-            const float Step = static_cast<float>(Size - 1) / static_cast<float>(Verts - 1);
-            std::vector<uint8>& Pixels = Mips.emplace_back(static_cast<size_t>(Verts * Verts * 4));
-
-            for (int32 Y = 0; Y < Verts; ++Y)
+            for (int32 X = 0; X < Size; ++X)
             {
-                for (int32 X = 0; X < Verts; ++X)
-                {
-                    const float GX = static_cast<float>(BaseX) + static_cast<float>(X) * Step;
-                    const float GY = static_cast<float>(BaseY) + static_cast<float>(Y) * Step;
-                    const uint16 Raw = static_cast<uint16>(std::lround(SampleRaw(GX, GY)));
+                const int32 GX = BaseX + X;
+                const int32 GY = BaseY + Y;
+                const uint16 Raw = RawAt(GX, GY);
 
-                    const float X0 = std::max(GX - 1.0f, 0.0f), X1 = std::min(GX + 1.0f, static_cast<float>(SizeX - 1));
-                    const float Y0 = std::max(GY - 1.0f, 0.0f), Y1 = std::min(GY + 1.0f, static_cast<float>(SizeY - 1));
-                    const float DhDx = (LocalHeight(X1, GY) - LocalHeight(X0, GY)) / std::max(X1 - X0, 1.0f);
-                    const float DhDy = (LocalHeight(GX, Y1) - LocalHeight(GX, Y0)) / std::max(Y1 - Y0, 1.0f);
-                    const FVector N = FVector(-DhDx, -DhDy, 1.0f).Normalized();
+                const int32 X0 = std::max(GX - 1, 0), X1 = std::min(GX + 1, SizeX - 1);
+                const int32 Y0 = std::max(GY - 1, 0), Y1 = std::min(GY + 1, SizeY - 1);
+                const float DhDx = (LocalHeightAt(X1, GY) - LocalHeightAt(X0, GY)) / static_cast<float>(std::max(X1 - X0, 1));
+                const float DhDy = (LocalHeightAt(GX, Y1) - LocalHeightAt(GX, Y0)) / static_cast<float>(std::max(Y1 - Y0, 1));
+                const FVector N = FVector(-DhDx, -DhDy, 1.0f).Normalized();
 
-                    uint8* P = &Pixels[static_cast<size_t>((Y * Verts + X) * 4)];
-                    P[0] = static_cast<uint8>(Raw >> 8);
-                    P[1] = static_cast<uint8>(Raw & 0xFF);
-                    P[2] = PackUnit(N.X);
-                    P[3] = PackUnit(N.Y);
-                }
+                uint8* P = &Pixels[static_cast<size_t>((Y * Size + X) * 4)];
+                P[0] = static_cast<uint8>(Raw >> 8);
+                P[1] = static_cast<uint8>(Raw & 0xFF);
+                P[2] = PackUnit(N.X);
+                P[3] = PackUnit(N.Y);
             }
         }
         return Mips;
@@ -191,13 +177,16 @@ TSharedPtr<FLandscapeSharedBuffers> FLandscapeSharedBuffers::GetOrCreate(int32 S
 FLandscapeSharedBuffers::FLandscapeSharedBuffers(int32 InSubsectionSizeVerts)
     : SubsectionSizeVerts(InSubsectionSizeVerts)
 {
+	int32 Quads = SubsectionSizeVerts - 1;
     assert(InSubsectionSizeVerts >= 2 && InSubsectionSizeVerts <= 256);
-    assert((InSubsectionSizeVerts & (InSubsectionSizeVerts - 1)) == 0);
+    assert((Quads & (Quads - 1)) == 0);
 
     std::vector<FLandscapeVertex> Vertices;
     std::vector<uint32> Indices;
-    for (int32 LOD = 0, Verts = SubsectionSizeVerts; Verts >= 2; ++LOD, Verts >>= 1)
+    for (int32 LOD = 0; Quads >= 1; ++LOD, Quads >>= 1)
     {
+		const int32 Verts = Quads + 1;
+
         LODVertexOffsets.push_back(static_cast<int32>(Vertices.size()));
         for (int32 Y = 0; Y < Verts; ++Y)
         {
@@ -625,7 +614,7 @@ void FLandscapeSceneProxy::DrawSectionPerimeter() const
     if (!SharedBuffers || !VertexFactory.IsValid()) return;
     const int32 LOD = std::clamp(static_cast<int32>(CachedParams.SectionLOD), 0, LastLODIndex);
     const uint32 First = SharedBuffers->GetLODFirstIndex(LOD) + SharedBuffers->GetLODIndexCount(LOD);
-    const int32 Quads = (SharedBuffers->GetSubsectionSizeVerts() >> LOD) - 1;
+    const int32 Quads = (SharedBuffers->GetSubsectionSizeVerts() - 1) >> LOD;
     VertexFactory.Bind();
     RenderCommand::DrawIndexed(4 * Quads + 1, First, SharedBuffers->GetLODVertexOffset(LOD));
 }
