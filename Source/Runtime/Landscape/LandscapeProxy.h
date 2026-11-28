@@ -3,6 +3,7 @@
 #include "GameFramework/Actor.h"
 #include <functional>
 #include "Physics/BodyInstance.h"
+#include "Core/Misc/Optional.h"
 #include "LandscapeProxy.generated.h"
 
 struct FRay;
@@ -91,6 +92,7 @@ public:
 	virtual ALandscape* GetLandscapeActor() = 0;
 	ULandscapeInfo* GetLandscapeInfo() const { return LandscapeInfo; }
 	ULandscapeInfo* CreateLandscapeInfo();
+	TOptional<float> GetHeightAtLocation(const FVector& WorldLocation) const;
 
 	// 높이 데이터로 컴포넌트, 텍스처, 콜리전 데이터를 생성
 	void Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, const TArray<uint16>& HeightData);
