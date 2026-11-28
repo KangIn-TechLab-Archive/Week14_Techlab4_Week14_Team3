@@ -74,6 +74,9 @@ private:
 	bool bCapsuleOverlapBeforeRagdoll = false;
 	bool bCapsuleBlockBeforeRagdoll = false;
 	uint8 CapsuleCollisionBeforeRagdoll = 0;
+	bool bMeshResponsesSavedForRagdoll = false;
+	ECollisionChannel MeshObjectTypeBeforeRagdoll = ECollisionChannel::Pawn;
+	FCollisionResponseContainer MeshResponsesBeforeRagdoll;
 	void EnsureDeathDissolveSetup();
 	UParticleSystemComponent* DeathParticleComponent = nullptr;
 	TArray<UMaterialInstanceDynamic*> DissolveMaterials;

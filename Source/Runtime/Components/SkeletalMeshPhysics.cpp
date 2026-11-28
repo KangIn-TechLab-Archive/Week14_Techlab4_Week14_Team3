@@ -287,6 +287,17 @@ bool USkeletalMeshComponent::SetRagdollSimulationEnabled(bool bEnable)
 	return false;
 }
 
+void USkeletalMeshComponent::OnCollisionSettingsChanged()
+{
+	for (const TUniquePtr<FBodyInstance>& Body : Bodies)
+	{
+		if (!Body)
+			continue;
+		Body->ObjectType = BodyInstance.ObjectType;
+		Body->SetResponseToChannels(BodyInstance.CollisionResponses);
+	}
+}
+
 bool USkeletalMeshComponent::HasArticulatedBodies() const
 {
 	return !Bodies.IsEmpty();

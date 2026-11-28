@@ -1,6 +1,9 @@
 #pragma once
 
 #include "Engine/EngineBaseTypes.h"
+#include "Collision/CollisionTypes.h"
+#include "PhysicsFiltering.h"
+#include "CollisionProfile.h"
 #include "BodyInstance.generated.h"
 
 class FPhysScene;
@@ -51,6 +54,13 @@ struct FBodyInstance
 	UPROPERTY(EditAnywhere)
 	bool bUseTriangleMesh = false;
 
+	// UE FBodyInstance의 ObjectType과 CollisionResponses. shape filter data의 원본이다.
+	UPROPERTY(EditAnywhere)
+	ECollisionChannel ObjectType = ECollisionChannel::WorldStatic;
+
+	UPROPERTY(EditAnywhere)
+	FCollisionResponseContainer CollisionResponses;
+
 	void InitBody(UBodySetup* InBodySetup, const FTransform& WorldTransform, UPrimitiveComponent* Owner, FPhysScene* InScene, physx::PxAggregate* Aggregate = nullptr);
 	void InitStaticTriangleMeshBody(const FStaticMeshData& Mesh, const FTransform& WorldTransform, UPrimitiveComponent* Owner, FPhysScene* InScene);
 	void TermBody();
@@ -63,6 +73,17 @@ struct FBodyInstance
 	FTransform GetUnrealWorldTransform() const;
 	void SetInstanceSimulatePhysics(bool bSimulate);
 	void SetCollisionEnabled(ECollisionEnabled InCollisionEnabled);
+	void UpdatePhysicsFilterData();
+	// profile의 CollisionEnabled, ObjectType, response를 함께 적용한다(UE SetCollisionProfileName).
+	void SetCollisionProfile(ECollisionProfile Profile);
+	void SetObjectType(ECollisionChannel InObjectType);
+	void SetResponseToChannel(ECollisionChannel Channel, ECollisionResponse NewResponse);
+	void SetResponseToAllChannels(ECollisionResponse NewResponse);
+	void SetResponseToChannels(const FCollisionResponseContainer& NewResponses);
+	ECollisionResponse GetResponseToChannel(ECollisionChannel Channel) const { return CollisionResponses.GetResponse(Channel); }
+	FCollisionFilterData GetShapeFilterData() const { return CreateShapeFilterData(ObjectType, CollisionResponses); }
+	// Block 없이 Overlap만 있으면 PhysX trigger shape가 된다(UE의 overlap 전용 profile).
+	bool IsOverlapOnly() const { return IsOverlapOnlyFilter(GetShapeFilterData()); }
 	void AddImpulse(const FVector& Impulse, bool bVelocityChange);
 	void AddForce(const FVector& Force);
 	void SetLinearVelocity(const FVector& Velocity);

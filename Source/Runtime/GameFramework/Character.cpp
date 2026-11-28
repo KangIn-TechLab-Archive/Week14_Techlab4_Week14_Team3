@@ -18,9 +18,11 @@
 ACharacter::ACharacter()
 {
 	CapsuleComponent = CreateDefaultSubobject<UCapsuleComponent>("CapsuleComponent");
+	CapsuleComponent->SetCollisionProfile(ECollisionProfile::Pawn); // UE Character.cpp:53
 	SetRootComponent(CapsuleComponent);
 
 	SkeletalMeshComponent = CreateDefaultSubobject<USkeletalMeshComponent>("SkeletalMeshComponent");
+	SkeletalMeshComponent->SetCollisionProfile(ECollisionProfile::CharacterMesh); // UE Character.cpp:103
 	SkeletalMeshComponent->SetupAttachment(CapsuleComponent);
 
 	CharacterMovementComponent = CreateDefaultSubobject<UCharacterMovementComponent>("CharacterMovementComponent");
@@ -47,6 +49,14 @@ bool ACharacter::StartRagdoll()
 	CapsuleComponent->bGenerateOverlapEvents = false;
 	CapsuleComponent->bBlockComponent = false;
 	CapsuleComponent->BodyInstance.SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	// UE 게임 코드처럼 쓰러진 동안 mesh를 Ragdoll profile의 object type과 response로 바꾼다.
+	// CharacterMesh는 capsule이 대신 막는 Pawn·Vehicle을 Ignore하므로 그대로 두면 차량과 부딪히지 않는다.
+	MeshObjectTypeBeforeRagdoll = SkeletalMeshComponent->GetCollisionObjectType();
+	MeshResponsesBeforeRagdoll = SkeletalMeshComponent->GetCollisionResponseToChannels();
+	bMeshResponsesSavedForRagdoll = true;
+	const FCollisionProfileData Ragdoll = CollisionProfile::Get(ECollisionProfile::Ragdoll);
+	SkeletalMeshComponent->SetCollisionObjectType(Ragdoll.ObjectType);
+	SkeletalMeshComponent->SetCollisionResponseToChannels(Ragdoll.Responses);
 	if (!SkeletalMeshComponent->StartRagdoll())
 	{
 		RestoreRagdollMovementAndCollision();
@@ -71,6 +81,12 @@ void ACharacter::RestoreRagdollMovementAndCollision()
 		CapsuleComponent->BodyInstance.SetCollisionEnabled(static_cast<ECollisionEnabled>(CapsuleCollisionBeforeRagdoll));
 		CapsuleComponent->bGenerateOverlapEvents = bCapsuleOverlapBeforeRagdoll;
 		CapsuleComponent->bBlockComponent = bCapsuleBlockBeforeRagdoll;
+	}
+	if (SkeletalMeshComponent && bMeshResponsesSavedForRagdoll)
+	{
+		SkeletalMeshComponent->SetCollisionObjectType(MeshObjectTypeBeforeRagdoll);
+		SkeletalMeshComponent->SetCollisionResponseToChannels(MeshResponsesBeforeRagdoll);
+		bMeshResponsesSavedForRagdoll = false;
 	}
 	if (CharacterMovementComponent)
 		CharacterMovementComponent->SetComponentTickEnabled(bMovementTickBeforeRagdoll);
