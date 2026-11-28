@@ -86,6 +86,8 @@ public:
 
 	using Super::Serialize;
 	void Serialize(FStructuredArchive::FRecord Record) override;
+	bool LineTraceComponentLocal(const FRay& LocalRay, float& OutT) override;
+	
 protected:
 	void OnRegister() override;
 	void OnUnregister() override;
