@@ -131,25 +131,15 @@ FGridRenderer::~FGridRenderer() { delete[] BatchGridVertices; }
 // 원근 Grid와 화면 두께 기반 선의 Shader·재사용 버퍼·깊이 상태를 준비한다.
 bool FGridRenderer::Init(FRenderer *InRenderer) {
   Renderer = InRenderer;
-  const std::vector<D3D11_INPUT_ELEMENT_DESC> Layout = {
-      {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,
-       offsetof(FGridLineVertex, Start), D3D11_INPUT_PER_VERTEX_DATA, 0},
-      {"POSITION", 1, DXGI_FORMAT_R32G32B32_FLOAT, 0,
-       offsetof(FGridLineVertex, End), D3D11_INPUT_PER_VERTEX_DATA, 0},
-      {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,
-       offsetof(FGridLineVertex, Shape), D3D11_INPUT_PER_VERTEX_DATA, 0},
-      {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
-       offsetof(FGridLineVertex, Color), D3D11_INPUT_PER_VERTEX_DATA, 0}};
-  static_assert(sizeof(FBatchGridData) == 96,
-                "Grid line constant buffer layout mismatch");
   BatchGridShader = FRenderResourceManager::GetShaderProgram(
       "EngineResources/Shaders/GridShaderBatch.hlsl");
   MaxVertices = 100000;
-  BatchGridVertices = new FGridLineVertex[MaxVertices];
+  BatchGridVertices = new FScreenSpaceLineVertex[MaxVertices];
   BatchGridVertexBuffer = RenderCommand::CreateDynamicVertexBuffer(
-      sizeof(FGridLineVertex) * MaxVertices, sizeof(FGridLineVertex));
+      sizeof(FScreenSpaceLineVertex) * MaxVertices,
+      sizeof(FScreenSpaceLineVertex));
   BatchGridConstantBuffer =
-      RenderCommand::CreateConstantBuffer(sizeof(FBatchGridData));
+      RenderCommand::CreateConstantBuffer(sizeof(FScreenSpaceLineConstants));
 
   BatchGridPipelineState.Shader = BatchGridShader;
   BatchGridPipelineState.Topology = EPrimitiveTopology::TriangleList;
@@ -169,15 +159,11 @@ bool FGridRenderer::Init(FRenderer *InRenderer) {
 void FGridRenderer::AddWorldLine(const FVector &Start, const FVector &End,
                                  const FVector4 &Color, float HalfWidth,
                                  uint32 &VertexCount) {
-  if (VertexCount + 6 > MaxVertices)
+  if (VertexCount + ScreenSpaceLineVerticesPerSegment > MaxVertices)
     return;
-  const FGridLineVertex Corners[] = {
-      {Start, End, FVector(0, 1, HalfWidth), Color},
-      {Start, End, FVector(0, -1, HalfWidth), Color},
-      {Start, End, FVector(1, 1, HalfWidth), Color},
-      {Start, End, FVector(1, -1, HalfWidth), Color}};
-  for (const int Index : {0, 1, 2, 2, 1, 3})
-    BatchGridVertices[VertexCount++] = Corners[Index];
+  WriteScreenSpaceLineSegment(BatchGridVertices + VertexCount, Start, End,
+                              Color, HalfWidth);
+  VertexCount += ScreenSpaceLineVerticesPerSegment;
 }
 
 // 월드 축을 원점에서 나눠 같은 두께로 만들고 모든 축의 음수 방향을 옅게
@@ -216,7 +202,7 @@ void FGridRenderer::DrawWorldLines(uint32 VertexCount, const FMatrix &ViewProj,
                                    float FadeRadius) {
   if (VertexCount == 0 || Viewport.Width == 0 || Viewport.Height == 0)
     return;
-  FBatchGridData Data{};
+  FScreenSpaceLineConstants Data{};
   Data.ViewProjection = ViewProj;
   Data.ViewportSize = FVector2(static_cast<float>(Viewport.Width),
                                static_cast<float>(Viewport.Height));
@@ -229,7 +215,7 @@ void FGridRenderer::DrawWorldLines(uint32 VertexCount, const FMatrix &ViewProj,
                                     EShaderBindFlagBits::Pixel);
   RenderCommand::UpdateBufferData(BatchGridVertexBuffer.get(),
                                   BatchGridVertices,
-                                  sizeof(FGridLineVertex) * VertexCount);
+                                  sizeof(FScreenSpaceLineVertex) * VertexCount);
   RenderCommand::BindPipelineState(BatchGridPipelineState);
   RenderCommand::BindVertexBuffer(BatchGridVertexBuffer.get());
   RenderCommand::Draw(VertexCount);
