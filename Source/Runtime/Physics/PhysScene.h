@@ -5,6 +5,7 @@
 #include "Containers/Array.h"
 #include "Math/Vector.h"
 #include "ClothBridge.h"
+#include "Collision/CollisionQueryParams.h"
 
 struct FPhysicsSettings;
 class UWorld;
@@ -13,7 +14,9 @@ class UPrimitiveComponent;
 class USkeletalMeshComponent;
 class UClothComponent;
 struct FBodyInstance;
+struct FRay;
 struct FHitResult;
+struct FCollisionFilterData;
 
 namespace physx {
 	class PxScene;
@@ -116,6 +119,10 @@ public:
 	void SetUpForFrame(float DeltaSeconds, const FPhysicsSettings& Settings);
 	void StartFrame();
 	void EndFrame();
+	// QueryFilterData는 CreateTraceQueryFilterData/CreateObjectQueryFilterData로 만든다. Block 반응만 hit가 된다.
+	bool SweepSingle(const FRay& Ray, float MaxDistance, float Radius, FHitResult& OutHit, const FCollisionFilterData& QueryFilterData, const FCollisionQueryParams& Params) const;
+
+	bool OverlapBlockingTest(const FVector& Position, float Radius, const FCollisionFilterData& QueryFilterData, const FCollisionQueryParams& Params) const;
 
 	physx::PxScene* GetPxScene() const { return Scene; }
 	UWorld* GetOwningWorld() const { return Owner; }

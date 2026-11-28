@@ -374,6 +374,9 @@ void USkeletalMeshComponent::InitArticulated(FPhysScene* PhysScene, const UPhysi
 		TUniquePtr<FBodyInstance> BodyInstance = MakeUnique<FBodyInstance>();
 		BodyInstance->bSimulatePhysics = false;
 		BodyInstance->BoneIndex = BoneIndex;
+		// UE처럼 bone body는 component의 object type과 response를 따른다.
+		BodyInstance->ObjectType = this->BodyInstance.ObjectType;
+		BodyInstance->CollisionResponses = this->BodyInstance.CollisionResponses;
 		BodyInstance->InitBody(Body, GetBoneTransform(BoneIndex, LocalToWorld), this, PhysScene, Aggregate);
 
 		if (BodyInstance->IsValidBodyInstance())
@@ -1049,6 +1052,9 @@ void USkeletalMeshComponent::DrawPhysicsAssetDebug(FLineBatcher* LineBatcher) co
 
 USkeletalMeshComponent::USkeletalMeshComponent()
 {
+	// UE SkinnedMeshComponent의 기본값은 NoCollision이지만, 이 엔진은 NoCollision이면 physics state를 만들지 않는다.
+	// 그래서 physics asset body를 쓰는 UE SkeletalMeshActor의 profile을 기본값으로 둔다.
+	SetCollisionProfile(ECollisionProfile::PhysicsActor);
 	EndPhysicsTickFunction.Target = this;
 	EndPhysicsTickFunction.bCanEverTick = true;
 	EndPhysicsTickFunction.bStartWithTickEnabled = false;

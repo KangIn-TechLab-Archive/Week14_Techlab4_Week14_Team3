@@ -7,6 +7,7 @@
 
 UShapeComponent::UShapeComponent()
 {
+	SetCollisionProfile(ECollisionProfile::OverlapAllDynamic); // UE ShapeComponent.cpp와 같은 기본값
 	bCastShadow = false;
 	bReceiveShadow = false;
 }

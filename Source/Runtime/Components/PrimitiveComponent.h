@@ -91,6 +91,17 @@ public:
 
 	void SyncComponentToRBPhysics();
 
+	// ---- collision channel (UE UPrimitiveComponent와 같은 이름) ----
+	void SetCollisionProfile(ECollisionProfile Profile);
+	void SetCollisionEnabled(ECollisionEnabled NewType);
+	void SetCollisionObjectType(ECollisionChannel Channel);
+	void SetCollisionResponseToChannel(ECollisionChannel Channel, ECollisionResponse NewResponse);
+	void SetCollisionResponseToAllChannels(ECollisionResponse NewResponse);
+	void SetCollisionResponseToChannels(const FCollisionResponseContainer& NewResponses);
+	ECollisionChannel GetCollisionObjectType() const { return BodyInstance.ObjectType; }
+	ECollisionResponse GetCollisionResponseToChannel(ECollisionChannel Channel) const { return BodyInstance.GetResponseToChannel(Channel); }
+	const FCollisionResponseContainer& GetCollisionResponseToChannels() const { return BodyInstance.CollisionResponses; }
+
 	UPROPERTY(EditAnywhere)
 	bool bCastShadow = true;
 	UPROPERTY(EditAnywhere)
@@ -133,6 +144,9 @@ protected:
 
 	void OnCreatePhysicsState() override;
 	void OnDestroyPhysicsState() override;
+
+	// component 단위 collision 설정이 바뀐 뒤 호출한다. 여러 body를 가진 component가 전달한다.
+	virtual void OnCollisionSettingsChanged() {}
 
 	bool TraceMesh(const FRay& WorldRay, const FStaticMeshData& Mesh, const FMatrix& WorldMatrix, FHitResult& OutResult);
 	bool TraceMeshLocal(const FRay& LocalRay, const FStaticMeshData& Mesh, float& OutT);
