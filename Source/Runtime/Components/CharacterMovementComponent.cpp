@@ -203,10 +203,14 @@ bool UCharacterMovementComponent::FindFloor(float ExtraDistance, FHitResult& Out
 {
 	if (!CanUseFloor()) return false;
 
-	// 반지름 0 Sweep = 아래 방향 레이. 메시는 AABB 윗면, 스킨드 메시는 삼각형에 닿는다
+	// 반지름 0 Sweep = PhysX 씬의 충돌 표면을 향한 아래 방향 레이
 	const FVector Start = UpdatedComponent->GetWorldLocation();
 	const float TraceLength = GetCapsuleHalfHeight() + std::max(ExtraDistance, 0.0f);
-	return GetOwner()->GetWorld()->SweepSingle(FRay(Start, FVector(0.0f, 0.0f, -1.0f)), TraceLength, 0.0f, OutHit, GetOwner());
+	// UE FindFloor처럼 capsule의 object type과 response로 바닥을 찾는다.
+	FCollisionQueryParams Params;
+	FCollisionResponseParams ResponseParams;
+	UpdatedComponent->InitSweepCollisionParams(Params, ResponseParams);
+	return GetOwner()->GetWorld()->RaycastSingle(FRay(Start, FVector(0.0f, 0.0f, -1.0f)), OutHit, TraceLength, UpdatedComponent->GetCollisionObjectType(), Params, ResponseParams);
 }
 
 float UCharacterMovementComponent::GetCapsuleHalfHeight() const
@@ -401,22 +405,15 @@ void UCharacterMovementComponent::CalcVelocity(float DeltaTime, float Friction, 
 
 void UCharacterMovementComponent::SafeMoveWithSlide(const FVector& Delta, const FRotator& NewRotation)
 {
-	const FVector Start = UpdatedComponent->GetWorldLocation();
 	FHitResult Hit(1.0f);
-	if (MoveUpdatedComponent(Delta, NewRotation, true, &Hit)) return;
+	if (SafeMoveUpdatedComponent(Delta, NewRotation, Hit)) return;
 
-	// 시작부터 겹쳐 있던 표면(예: 캡슐이 묻힌 바닥)이 이동 방향을 막지 않으면 Sweep 없이 원래 Delta만큼 간다.
-	// MoveComponent가 막힌 위치에 법선 방향으로 살짝 밀어 두므로 그만큼을 빼서 Start + Delta에 맞춘다.
-	if (Hit.Time <= KINDA_SMALL_NUMBER && Hit.ImpactNormal.Dot(Delta) >= 0.0f)
-	{
-		MoveUpdatedComponent(Start + Delta - UpdatedComponent->GetWorldLocation(), NewRotation, false, nullptr);
-		return;
-	}
+	if (Hit.bStartPenetrating) return;
 
 	HandleImpact(Hit, 0.0f, Delta);
 
 	// 벽으로 들어가는 속도 성분을 없애고 남은 이동을 표면을 따라 한 번 더 시도한다
-	const FVector Normal = Hit.ImpactNormal;
+	const FVector Normal = Hit.Normal;
 	const float VDotN = Velocity.Dot(Normal);
 	if (VDotN < 0.0f) Velocity = Velocity - Normal * VDotN;
 

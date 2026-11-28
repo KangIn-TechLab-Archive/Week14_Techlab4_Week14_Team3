@@ -196,7 +196,7 @@ namespace LuaBindingsDetail
 				};
 
 				FHitResult Hit;
-				if (!World->LineTraceSingle(Ray, Hit))
+				if (!World->RaycastSingle(Ray, Hit, FLT_MAX, ECollisionChannel::Visibility, FCollisionQueryParams(Owner)))
 				{
 					return sol::nullopt;
 				}

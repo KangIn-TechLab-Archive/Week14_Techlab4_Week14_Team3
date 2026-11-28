@@ -264,9 +264,6 @@ void UWorld::GameWorldTick(float DeltaTime)
 	// 코루틴 Tick
 	CoroutineScheduler.Tick(DeltaTime);
 
-	// ShapeComponent 충돌 처리
-	UpdateOverlaps();
-
 	// Lua Script 제거 처리
 	FLuaBindings::FlushPendingDestroy(this);
 
@@ -599,224 +596,98 @@ bool UWorld::DestroyActor(AActor* Actor)
 }
 
 // 다른 World의 객체를 제외하고 Component 교차 중 최근접 결과를 선택한다.
-bool UWorld::SweepSingle(const FRay& WorldRay, float MaxDistance, float Radius, FHitResult& OutHit, AActor* IgnoreActor,
-	bool bBlockingOnly)
+bool UWorld::RaycastSingle(const FRay& WorldRay, FHitResult& OutHit, float MaxDistance, ECollisionChannel TraceChannel, const FCollisionQueryParams& Params, const FCollisionResponseParams& ResponseParams)
+{
+	return SweepSingle(WorldRay, MaxDistance, 0.0f, OutHit, TraceChannel, Params, ResponseParams);
+}
+
+bool UWorld::SweepSingle(const FRay& WorldRay, float MaxDistance, float Radius, FHitResult& OutHit, ECollisionChannel TraceChannel, const FCollisionQueryParams& Params, const FCollisionResponseParams& ResponseParams)
 {
 	OutHit = FHitResult(1.0f);
-	if (MaxDistance <= 0.0f || !std::isfinite(MaxDistance) || Radius < 0.0f || !std::isfinite(Radius)) return false;
+	return PhysicsScene && PhysicsScene->SweepSingle(WorldRay, MaxDistance, Radius, OutHit, CreateTraceQueryFilterData(TraceChannel, ResponseParams), Params);
+}
+
+bool UWorld::SweepSingleByObjectType(const FRay& WorldRay, float MaxDistance, float Radius, FHitResult& OutHit, const FCollisionObjectQueryParams& ObjectParams, const FCollisionQueryParams& Params)
+{
+	OutHit = FHitResult(1.0f);
+	return PhysicsScene && PhysicsScene->SweepSingle(WorldRay, MaxDistance, Radius, OutHit, CreateObjectQueryFilterData(ObjectParams), Params);
+}
+
+bool UWorld::OverlapBlockingTest(const FVector& Position, float Radius, ECollisionChannel TraceChannel, const FCollisionQueryParams& Params, const FCollisionResponseParams& ResponseParams) const
+{
+	return PhysicsScene && PhysicsScene->OverlapBlockingTest(Position, Radius, CreateTraceQueryFilterData(TraceChannel, ResponseParams), Params);
+}
+
+bool UWorld::SweepSingleInEditor(const FRay& Ray, float MaxDistance, float Radius, FHitResult& OutHit, const FCollisionFilterData& QueryFilter, const FCollisionQueryParams& Params)
+{
+	OutHit = FHitResult(1.0f);
+	if (IsGameWorld() || MaxDistance <= 0.0f || !std::isfinite(MaxDistance) || Radius < 0.0f || !std::isfinite(Radius))
+		return false;
+	const FVector Direction = Ray.Direction.GetSafeNormal();
+	if (Direction.SizeSquared() <= SMALL_NUMBER)
+		return false;
 	Scene.UpdateAllTransforms();
-	float NearestT = MaxDistance;
-	const FVector Extent(Radius, Radius, Radius);
-	if (bBlockingOnly)
+	const FVector Extent(Radius);
+	float Nearest = MaxDistance;
+	// 기존 editor AABB 충돌 계약만 보존한다. 게임 query의 fallback이 아니다.
+	const auto TraceBounds = [&](UPrimitiveComponent* Component, const FBox& Bounds)
 	{
-		// 도형은 렌더 프록시가 없으므로 직접 검사한다. 표시 여부는 충돌 여부와 별개다.
-		// 기존 메시 Sweep과 같은 확장 AABB 방식이며, 바닥/트리거는 bBlockComponent=false로 둔다.
-		for (TObjectIterator<UPrimitiveComponent> It; It; ++It)
+		if (!Component || Component->GetWorld() != this || !Params.AllowsComponent(*Component))
+			return false;
+		const ECollisionEnabled Enabled = Component->BodyInstance.CollisionEnabled;
+		if ((Enabled != ECollisionEnabled::QueryOnly && Enabled != ECollisionEnabled::QueryAndPhysics) ||
+			CalcQueryHitType(QueryFilter, Component->BodyInstance.GetShapeFilterData()) != ECollisionQueryHitType::Block)
+			return false;
+		const FVector Min = Bounds.Min - Extent, Max = Bounds.Max + Extent;
+		float Enter = 0.0f, Exit = Nearest;
+		FVector Normal = -Direction;
+		for (int32 Axis = 0; Axis < 3; ++Axis)
 		{
-			UPrimitiveComponent* Component = *It;
-			AActor* Owner = Component->GetOwner();
-			if (!Component->IsRegistered() || Component->GetWorld() != this || !Component->bBlockComponent ||
-				!Owner || Owner == IgnoreActor || !Owner->GetActorEnableCollision()) continue;
-			if (USkeletalMeshComponent* Skeletal = Cast<USkeletalMeshComponent>(Component);
-				Skeletal && Skeletal->HasArticulatedBodies())
+			if (std::abs(Direction[Axis]) <= SMALL_NUMBER)
 			{
-				FHitResult BodyHit;
-				if (Skeletal->SweepPhysicsBodies(WorldRay, NearestT, Radius, BodyHit))
-				{
-					NearestT = BodyHit.Distance;
-					OutHit = BodyHit;
-					OutHit.Time = NearestT / MaxDistance;
-				}
+				if (Ray.Origin[Axis] < Min[Axis] || Ray.Origin[Axis] > Max[Axis]) return false;
 				continue;
 			}
-			if (!Cast<UShapeComponent>(Component) && !Component->GetMeshData()) continue;
-
-			const FBox Bounds = Component->CalcBounds();
-			const FVector Min = Bounds.Min - Extent, Max = Bounds.Max + Extent;
-			float Enter = 0.0f, Exit = NearestT;
-			FVector Normal = -WorldRay.Direction;
-			bool bIntersects = true;
-			for (int32 Axis = 0; Axis < 3; ++Axis)
+			float Near = (Min[Axis] - Ray.Origin[Axis]) / Direction[Axis];
+			float Far = (Max[Axis] - Ray.Origin[Axis]) / Direction[Axis];
+			if (Near > Far) std::swap(Near, Far);
+			if (Near > Enter)
 			{
-				const float Origin = WorldRay.Origin[Axis], Direction = WorldRay.Direction[Axis];
-				if (std::abs(Direction) <= SMALL_NUMBER)
-				{
-					if (Origin < Min[Axis] || Origin > Max[Axis]) { bIntersects = false; break; }
-					continue;
-				}
-				float Near = (Min[Axis] - Origin) / Direction, Far = (Max[Axis] - Origin) / Direction;
-				if (Near > Far) std::swap(Near, Far);
-				if (Near > Enter)
-				{
-					Enter = Near;
-					Normal = FVector::ZeroVector;
-					Normal[Axis] = Direction > 0.0f ? -1.0f : 1.0f;
-				}
-				Exit = std::min(Exit, Far);
-				if (Enter > Exit) { bIntersects = false; break; }
+				Enter = Near;
+				Normal = FVector::ZeroVector;
+				Normal[Axis] = Direction[Axis] > 0.0f ? -1.0f : 1.0f;
 			}
-			if (!bIntersects) continue;
-			NearestT = Enter;
-			OutHit.bBlockingHit = true;
-			OutHit.bStartPenetrating = Enter == 0.0f;
-			OutHit.HitComponent = Component;
-			OutHit.Distance = Enter;
-			OutHit.Time = Enter / MaxDistance;
-			OutHit.Location = WorldRay.PointAt(Enter);
-			OutHit.ImpactPoint = OutHit.Location - Normal * Radius;
-			OutHit.Normal = OutHit.ImpactNormal = Normal;
+			Exit = std::min(Exit, Far);
+			if (Enter > Exit) return false;
 		}
-		return OutHit.bBlockingHit;
-	}
-	const FPreparedRay PreparedRay(WorldRay);
-	Scene.BVH.TraceClosest(
-		[&](const FBox& Bounds, float& OutEnterT)
-		{
-			return RayIntersectsAABB(PreparedRay, Bounds.Min - Extent, Bounds.Max + Extent, OutEnterT);
-		},
-		[&](FPrimitiveSceneProxy* Proxy, float& InOutNearestT)
-		{
-			UPrimitiveComponent* Component = Proxy ? Proxy->GetComponent() : nullptr;
-			if (!Component || !Component->IsShown(true) ||
-				!Component->GetOwner() || !Component->GetOwner()->GetActorEnableCollision() ||
-				Component->GetOwner() == IgnoreActor || Component->GetOwner()->GetWorld() != this)
-				return false;
-			if (!Proxy->GetMesh())
-			{
-				if (USkeletalMeshComponent* Skeletal = Cast<USkeletalMeshComponent>(Component);
-					Skeletal && Skeletal->HasArticulatedBodies())
-				{
-					FHitResult BodyHit;
-					if (!Skeletal->SweepPhysicsBodies(WorldRay, InOutNearestT, Radius, BodyHit)) return false;
-					OutHit = BodyHit;
-					OutHit.Time = OutHit.Distance / MaxDistance;
-					InOutNearestT = OutHit.Distance;
-					return true;
-				}
-				const FMatrix& WorldToLocal = Proxy->GetWorldToLocal();
-				const FRay LocalRay{
-					.Origin = WorldToLocal.TransformPosition(WorldRay.Origin),
-					.Direction = WorldToLocal.TransformVector(WorldRay.Direction)
-				};
-				float T = InOutNearestT;
-				if (!Component->LineTraceComponentLocal(LocalRay, T) || T > InOutNearestT) return false;
-				OutHit.bBlockingHit = true;
-				OutHit.HitComponent = Component;
-				OutHit.Distance = T;
-				OutHit.Time = T / MaxDistance;
-				OutHit.ImpactPoint = WorldRay.Origin + WorldRay.Direction * T;
-				OutHit.Location = OutHit.ImpactPoint;
-				OutHit.ImpactNormal = -WorldRay.Direction;
-				OutHit.Normal = OutHit.ImpactNormal;
-				InOutNearestT = T;
-				return true;
-			}
-
-			FAABB Bounds = Proxy->GetBounds();
-			Bounds.Extent += Extent;
-			float T = InOutNearestT;
-			if (!RayIntersectsAABB(WorldRay, Bounds.Center - Bounds.Extent, Bounds.Center + Bounds.Extent, T) ||
-				T > InOutNearestT) return false;
-
-			const FVector Point = WorldRay.Origin + WorldRay.Direction * T;
-			const FVector Offset = Point - Bounds.Center;
-			const float X = Bounds.Extent.X > 0.0f ? Offset.X / Bounds.Extent.X : 0.0f;
-			const float Y = Bounds.Extent.Y > 0.0f ? Offset.Y / Bounds.Extent.Y : 0.0f;
-			const float Z = Bounds.Extent.Z > 0.0f ? Offset.Z / Bounds.Extent.Z : 0.0f;
-			const float AX = std::abs(X), AY = std::abs(Y), AZ = std::abs(Z);
-			FVector Normal = AX >= AY && AX >= AZ ? FVector(X >= 0.0f ? 1.0f : -1.0f, 0.0f, 0.0f)
-				: AY >= AZ ? FVector(0.0f, Y >= 0.0f ? 1.0f : -1.0f, 0.0f)
-				: FVector(0.0f, 0.0f, Z >= 0.0f ? 1.0f : -1.0f);
-			if (Normal.Dot(WorldRay.Direction) > 0.0f) return false;
-
-			OutHit.bBlockingHit = true;
-			OutHit.HitComponent = Component;
-			OutHit.Distance = T;
-			OutHit.Time = T / MaxDistance;
-			OutHit.ImpactPoint = Point;
-			OutHit.Location = Point;
-			OutHit.ImpactNormal = Normal;
-			OutHit.Normal = Normal;
-			InOutNearestT = T;
-			return true;
-		}, NearestT);
-	return OutHit.bBlockingHit;
-}
-
-void UWorld::GatherSweepCandidates(const FBox& Bounds, const AActor* IgnoreActor, TArray<FPrimitiveSceneProxy*>& OutCandidates)
-{
-	OutCandidates.Reset();
-	// 이번 프레임 한 번만. 파티클마다 부르지 않는다
-	Scene.UpdateAllTransforms();
-
-	Scene.BVH.Query(
-		[&Bounds](const FBox& NodeBounds)
-		{
-			return NodeBounds.Min.X <= Bounds.Max.X && NodeBounds.Max.X >= Bounds.Min.X &&
-				NodeBounds.Min.Y <= Bounds.Max.Y && NodeBounds.Max.Y >= Bounds.Min.Y &&
-				NodeBounds.Min.Z <= Bounds.Max.Z && NodeBounds.Max.Z >= Bounds.Min.Z;
-		},
-		[&](FPrimitiveSceneProxy* Proxy)
-		{
-			// SweepSingle의 메시 경로와 같은 조건. 메시가 없는 프록시(파티클, 빌보드)는 제외
-			UPrimitiveComponent* Component = Proxy ? Proxy->GetComponent() : nullptr;
-			if (!Component || !Proxy->GetMesh() || !Component->IsShown(true))
-				return;
-			const AActor* Owner = Component->GetOwner();
-			if (!Owner || Owner == IgnoreActor || !Owner->GetActorEnableCollision() || Owner->GetWorld() != this)
-				return;
-			OutCandidates.Add(Proxy);
-		});
-}
-
-bool UWorld::SweepAgainstCandidates(const TArray<FPrimitiveSceneProxy*>& Candidates, const FRay& WorldRay,
-	float MaxDistance, float Radius, FHitResult& OutHit)
-{
-	OutHit = FHitResult(1.0f);
-	if (Candidates.IsEmpty() || MaxDistance <= 0.0f)
-		return false;
-
-	const FVector Extent(Radius, Radius, Radius);
-	float NearestT = MaxDistance;
-	for (FPrimitiveSceneProxy* Proxy : Candidates)
-	{
-		FAABB Bounds = Proxy->GetBounds();
-		Bounds.Extent += Extent;
-		const FVector Min = Bounds.Center - Bounds.Extent;
-		const FVector Max = Bounds.Center + Bounds.Extent;
-
-		float T = NearestT;
-		if (!RayIntersectsAABB(WorldRay, Min, Max, T) || T > NearestT)
-			continue;
-
-		// 시작점이 이미 박스 안 → 법선을 믿을 수 없으므로 호출자가 건너뛰게 표시
-		const FVector& O = WorldRay.Origin;
-		const bool bInside = O.X > Min.X && O.X < Max.X && O.Y > Min.Y && O.Y < Max.Y && O.Z > Min.Z && O.Z < Max.Z;
-
-		const FVector Point = WorldRay.Origin + WorldRay.Direction * T;
-		const FVector Offset = Point - Bounds.Center;
-		const float X = Bounds.Extent.X > 0.0f ? Offset.X / Bounds.Extent.X : 0.0f;
-		const float Y = Bounds.Extent.Y > 0.0f ? Offset.Y / Bounds.Extent.Y : 0.0f;
-		const float Z = Bounds.Extent.Z > 0.0f ? Offset.Z / Bounds.Extent.Z : 0.0f;
-		const float AX = std::abs(X), AY = std::abs(Y), AZ = std::abs(Z);
-		const FVector Normal = AX >= AY && AX >= AZ ? FVector(X >= 0.0f ? 1.0f : -1.0f, 0.0f, 0.0f)
-			: AY >= AZ ? FVector(0.0f, Y >= 0.0f ? 1.0f : -1.0f, 0.0f)
-			: FVector(0.0f, 0.0f, Z >= 0.0f ? 1.0f : -1.0f);
-		// 면에서 멀어지는 방향이면 이미 빠져나가는 중
-		if (!bInside && Normal.Dot(WorldRay.Direction) > 0.0f)
-			continue;
-
-		NearestT = T;
+		Nearest = Enter;
 		OutHit.bBlockingHit = true;
-		OutHit.bStartPenetrating = bInside;
-		OutHit.HitComponent = Proxy->GetComponent();
-		OutHit.Distance = T;
-		OutHit.Time = T / MaxDistance;
-		OutHit.ImpactPoint = Point;
-		OutHit.Location = Point;
-		OutHit.ImpactNormal = Normal;
-		OutHit.Normal = Normal;
-	}
+		OutHit.bStartPenetrating = Enter == 0.0f;
+		OutHit.HitComponent = Component;
+		OutHit.Distance = Enter;
+		OutHit.Time = Enter / MaxDistance;
+		OutHit.TraceStart = Ray.Origin;
+		OutHit.TraceEnd = Ray.Origin + Direction * MaxDistance;
+		OutHit.Location = Ray.Origin + Direction * Enter;
+		OutHit.ImpactPoint = OutHit.Location - Normal * Radius;
+		OutHit.Normal = OutHit.ImpactNormal = Normal;
+		return true;
+	};
+	// 후보: 렌더 BVH의 보이는 mesh와, BVH에 없는 shape component. 고르는 규칙은 위 response 판정 하나다.
+	for (TObjectIterator<UPrimitiveComponent> It; It; ++It)
+		if (Cast<UShapeComponent>(*It))
+			TraceBounds(*It, (*It)->CalcBounds());
+	const FPreparedRay PreparedRay(FRay(Ray.Origin, Direction));
+	Scene.BVH.TraceClosest([&](const FBox& Bounds, float& Enter)
+	{
+		return RayIntersectsAABB(PreparedRay, Bounds.Min - Extent, Bounds.Max + Extent, Enter);
+	}, [&](FPrimitiveSceneProxy* Proxy, float& Best)
+	{
+		if (!Proxy || !Proxy->GetMesh() || !Proxy->GetComponent()->IsShown(true)) return false;
+		if (!TraceBounds(Proxy->GetComponent(), Proxy->GetComponent()->CalcBounds())) return false;
+		Best = Nearest;
+		return true;
+	}, Nearest);
 	return OutHit.bBlockingHit;
 }
 
@@ -1147,145 +1018,6 @@ void UWorld::Serialize(FStructuredArchive::FRecord Record)
 
 	FArchive& Ar = Record.GetUnderlyingArchive();
 	PersistentLevel->Serialize(Record.EnterRecord("PersistentLevel"));
-}
-
-void UWorld::UpdateOverlaps()
-{
-	// 1. 이 월드에서 살아 있고 등록된 모든 충돌 도형을 수집한다.
-	// bGenerateOverlapEvents가 false인 도형도 넣는다.
-	// 그래야 실행 중 이벤트를 껐을 때 기존 Overlap에 End를 보낼 수 있다.
-	TArray<UShapeComponent*> Shapes;
-
-	for (TObjectIterator<UShapeComponent> It; It; ++It)
-	{
-		UShapeComponent* Shape = *It;
-
-		if (!Shape ||
-			!Shape->IsRegistered() ||
-			Shape->GetWorld() != this ||
-			!Shape->GetOwner())
-		{
-			continue;
-		}
-
-		// PhysX 물리 상태가 생성되어 PhysX가 충돌/이벤트를 처리하는 도형은 중복 방지를 위해 제외
-		if (Shape->IsPhysicsStateCreated())
-		{
-			continue;
-		}
-
-		Shapes.Add(Shape);
-	}
-
-	// 2. 도형은 렌더용 Scene.BVH에 없으므로 이번 프레임의 도형 전용 BVH를 만든다.
-	std::vector<int32> Indices;
-	std::unordered_map<UPrimitiveComponent*, int32> ShapeIndices;
-	Indices.reserve(Shapes.Num());
-	ShapeIndices.reserve(Shapes.Num());
-	for (int32 i = 0; i < Shapes.Num(); ++i)
-	{
-		Indices.push_back(i);
-		ShapeIndices.emplace(Shapes[i], i);
-	}
-
-	TBVH<int32> OverlapBVH([&](const int32& Index) -> FBox
-		{
-			return Shapes[Index]->GetWorldAABB();
-		});
-	OverlapBVH.Build(std::span<const int32>(Indices.data(), Indices.size()));
-
-	std::vector<int32> Candidates;
-	for (int32 i = 0; i < Shapes.Num(); ++i)
-	{
-		UShapeComponent* A = Shapes[i];
-		// 앞선 쌍의 오버랩 콜백에서 Destroy되어 등록 해제된 도형. 메모리는 Tick 끝까지 살아 있지만
-		// 여기서 새 겹침을 만들면 곧 해제될 도형이 상대의 OverlapInfos에 남는다.
-		if (!A->IsRegistered())
-			continue;
-		AActor* OwnerA = A->GetOwner();
-
-		Candidates.clear();
-		const FBox QueryBounds = A->GetWorldAABB();
-		OverlapBVH.Query(
-			[&](const FBox& Bounds) { return AreAABBsOverlapping(QueryBounds, Bounds); },
-			[&](int32 j)
-			{
-				if (j > i) Candidates.push_back(j);
-			});
-
-		// BVH 후보에서 빠진 이전 겹침도 검사해야 분리/충돌 설정 해제 시 End를 보낼 수 있다.
-		for (const FOverlapInfo& Info : A->GetOverlapInfos())
-		{
-			const auto It = ShapeIndices.find(Info.OtherComp);
-			if (It != ShapeIndices.end() && It->second > i)
-				Candidates.push_back(It->second);
-		}
-
-		// 후보 중복을 없애고 기존 i < j 순서대로 이벤트를 전달한다.
-		std::sort(Candidates.begin(), Candidates.end());
-		Candidates.erase(std::unique(Candidates.begin(), Candidates.end()), Candidates.end());
-
-		for (int32 j : Candidates)
-		{
-			// 콜백으로 A나 B가 이번 루프 도중 등록 해제될 수 있다. 해제 시 OverlapInfos는 이미 정리되었다.
-			if (!A->IsRegistered())
-				break;
-			UShapeComponent* B = Shapes[j];
-			if (!B->IsRegistered())
-				continue;
-			AActor* OwnerB = B->GetOwner();
-
-			// 같은 Actor의 콜라이더끼리는 여기서는 무시한다.
-			// 필요하면 나중에 self-collision 정책을 별도로 추가한다.
-			const bool bCanGenerateOverlap =
-				OwnerA &&
-				OwnerB &&
-				OwnerA != OwnerB &&
-				OwnerA->GetActorEnableCollision() &&
-				OwnerB->GetActorEnableCollision() &&
-				A->bGenerateOverlapEvents &&
-				B->bGenerateOverlapEvents;
-
-			bool bIsOverlappingNow = false;
-
-			if (bCanGenerateOverlap)
-			{
-				// 3. 값싼 AABB 검사에서 먼저 탈락시킨다.
-				const FBox BoundsA = A->GetWorldAABB();
-				const FBox BoundsB = B->GetWorldAABB();
-
-				if (AreAABBsOverlapping(BoundsA, BoundsB))
-				{
-					// 4. 실제 도형 충돌: Sphere/Box/Capsule 조합
-					bIsOverlappingNow = FCollision::Overlap(A, B);
-				}
-			}
-
-			// 5. 지난 프레임의 상태
-			const bool bWasOverlapping =
-				A->IsOverlappingComponent(B);
-
-			// false -> true: 첫 접촉
-			if (!bWasOverlapping && bIsOverlappingNow)
-			{
-				A->BeginComponentOverlap(B);
-				B->BeginComponentOverlap(A);
-
-				// 지금은 “처음 막혔을 때 한 번” Hit를 보내는 정책
-				if (A->bBlockComponent && B->bBlockComponent)
-				{
-					A->DispatchHit(B);
-					B->DispatchHit(A);
-				}
-			}
-			// true -> false: 분리
-			else if (bWasOverlapping && !bIsOverlappingNow)
-			{
-				A->EndComponentOverlap(B);
-				B->EndComponentOverlap(A);
-			}
-		}
-	}
 }
 
 float UWorld::GetEffectiveTimeDilation() const

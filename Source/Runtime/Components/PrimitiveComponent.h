@@ -98,7 +98,8 @@ public:
 	void SetCollisionResponseToChannel(ECollisionChannel Channel, ECollisionResponse NewResponse);
 	void SetCollisionResponseToAllChannels(ECollisionResponse NewResponse);
 	void SetCollisionResponseToChannels(const FCollisionResponseContainer& NewResponses);
-	ECollisionChannel GetCollisionObjectType() const { return BodyInstance.ObjectType; }
+	ECollisionChannel GetCollisionObjectType() const override { return BodyInstance.ObjectType; }
+	void InitSweepCollisionParams(FCollisionQueryParams& OutParams, FCollisionResponseParams& OutResponseParams) const override;
 	ECollisionResponse GetCollisionResponseToChannel(ECollisionChannel Channel) const { return BodyInstance.GetResponseToChannel(Channel); }
 	const FCollisionResponseContainer& GetCollisionResponseToChannels() const { return BodyInstance.CollisionResponses; }
 
@@ -119,13 +120,11 @@ public:
 
 	UPROPERTY(EditAnywhere)
 	bool bGenerateOverlapEvents = true;
-	UPROPERTY(EditAnywhere)
-	bool bBlockComponent = false;
 
 	bool IsOverlappingComponent(const UPrimitiveComponent* Other) const;
 	const TArray<FOverlapInfo>& GetOverlapInfos() const { return OverlapInfos; }
 
-	// UWorld::UpdateOverlaps가 겹침 상태가 바뀐 프레임에 호출한다
+	// FPhysScene이 PhysX trigger 이벤트를 전달한다
 	void BeginComponentOverlap(UPrimitiveComponent* OtherComp);
 	void EndComponentOverlap(UPrimitiveComponent* OtherComp);
 	void DispatchHit(UPrimitiveComponent* OtherComp);

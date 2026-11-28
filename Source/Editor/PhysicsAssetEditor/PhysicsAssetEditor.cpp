@@ -718,7 +718,6 @@ bool FPhysicsAssetEditor::InitializePreviewFloor()
 	PreviewFloor->DetachFromParent();
 	PreviewFloor->SetTransform(FTransform(FRotator(0.0f, 0.0f, 0.0f), Center - NativeCenter * FloorScale, FloorScale));
 	PreviewFloor->bGenerateOverlapEvents = false;
-	PreviewFloor->bBlockComponent = true;
 	PreviewFloor->BodyInstance.bSimulatePhysics = false;
 	PreviewFloor->BodyInstance.bEnableGravity = false;
 	PreviewFloor->BodyInstance.CollisionEnabled = ECollisionEnabled::QueryAndPhysics;

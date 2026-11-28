@@ -129,6 +129,13 @@ void UPrimitiveComponent::SetReceiveShadow(bool NewValue)
 	}
 }
 
+// UE UPrimitiveComponent::InitSweepCollisionParams: 자기 response로 상대를 거른다.
+void UPrimitiveComponent::InitSweepCollisionParams(FCollisionQueryParams& OutParams, FCollisionResponseParams& OutResponseParams) const
+{
+	Super::InitSweepCollisionParams(OutParams, OutResponseParams);
+	OutResponseParams.CollisionResponse = BodyInstance.CollisionResponses;
+}
+
 void UPrimitiveComponent::SetCollisionProfile(ECollisionProfile Profile)
 {
 	BodyInstance.SetCollisionProfile(Profile);

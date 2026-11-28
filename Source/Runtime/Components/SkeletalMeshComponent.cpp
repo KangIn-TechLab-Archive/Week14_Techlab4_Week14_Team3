@@ -179,7 +179,7 @@ void USkeletalMeshComponent::TickComponent(float DeltaTime)
 		FPoseContext Pose(AnimInstance, GetBones());
 		AnimInstance->EvaluateAnimation(Pose);
 		SetBoneSpaceTransforms(Pose.Pose);
-		AnimInstance->TriggerAnimNotifies(DeltaTime);
+
 
 		// 루트 모션: AnimInstance에 모인 delta를 월드 공간으로 바꿔 CharacterMovement가 가져갈 때까지 쌓아 둔다
 		const FRootMotionMovementParams RootMotion = AnimInstance->ConsumeExtractedRootMotion();
@@ -197,6 +197,9 @@ void USkeletalMeshComponent::TickComponent(float DeltaTime)
 
 	UpdateKinematicBonesToAnim(bPendingKinematicTeleport ? ETeleportType::TeleportPhysics : ETeleportType::None);
 	bPendingKinematicTeleport = false;
+	// UE처럼 target 제출 뒤 notify를 전달한다. callback 이후 component 상태를 사용하지 않는다.
+	if (AnimInstance && GetSkeletalMesh())
+		AnimInstance->TriggerAnimNotifies(DeltaTime);
 }
 
 void USkeletalMeshComponent::RegisterComponentTickFunctions(bool bRegister)

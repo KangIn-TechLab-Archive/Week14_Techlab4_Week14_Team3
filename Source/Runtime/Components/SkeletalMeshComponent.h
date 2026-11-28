@@ -105,7 +105,6 @@ public:
 	int32 FindBoneIndexForBody(const FBodyInstance* Body) const;
 	bool HasArticulatedBodies() const;
 	bool RaycastPhysicsBodies(const FRay& WorldRay, FHitResult& OutHit) const;
-	bool SweepPhysicsBodies(const FRay& WorldRay, float MaxDistance, float Radius, FHitResult& OutHit) const;
 
 	const TArray<FBoneInfo>& GetBones() const;
 	int32 FindBoneIndex(const FString& Name) const;
