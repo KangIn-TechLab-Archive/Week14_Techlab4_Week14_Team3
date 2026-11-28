@@ -95,7 +95,7 @@ void FEditorViewportClient::TickInput(float DeltaTime, bool bCaptured,
 // 기즈모 조작 및 액터 피킹 갱신
 void FEditorViewportClient::UpdateGizmoAndPicking(
     FGizmo *InGizmo, const FVector2 &LocalMousePosition,
-    const std::function<void(AActor *, bool)> &OnSelectActor) {
+    const std::function<void(UPrimitiveComponent*, bool)> &OnPickComponent) {
   if (!bActive || !InGizmo) {
     return;
   }
@@ -132,13 +132,13 @@ void FEditorViewportClient::UpdateGizmoAndPicking(
     };
     if (PickingWorld && PickingWorld->LineTraceSingle(Ray, Hit, ResolveBillboard, &PickingView)) {
       if (Hit.HitComponent && Hit.HitComponent->GetOwner()) {
-        if (OnSelectActor) {
-          OnSelectActor(Hit.HitComponent->GetOwner(), bCtrlToggle);
+        if (OnPickComponent) {
+          OnPickComponent(Hit.HitComponent, bCtrlToggle);
         }
       }
     } else if (!bCtrlToggle) {
-      if (OnSelectActor) {
-        OnSelectActor(nullptr, false);
+      if (OnPickComponent) {
+        OnPickComponent(nullptr, false);
       }
     }
   }

@@ -43,6 +43,7 @@ public:
 	void CreateCollisionObject();
 	// 조각 로컬 XY에 대응하는 높이. 월드 Z 배율은 적용하고 위치 오프셋은 제외한다.
 	TOptional<float> GetHeight(float X, float Y) const;
+	bool RaycastHeightfield(const FRay& WorldRay, float& InOutT) const;
 
 	ULandscapeInfo* GetLandscapeInfo() const;
 	ALandscapeProxy* GetLandscapeProxy() const;

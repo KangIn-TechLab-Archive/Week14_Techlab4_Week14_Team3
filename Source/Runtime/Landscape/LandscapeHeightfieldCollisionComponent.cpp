@@ -6,6 +6,8 @@
 #include <PxScene.h>
 #include <extensions/PxRigidActorExt.h>
 #include <geometry/PxHeightFieldGeometry.h>
+#include <geometry/PxGeometryQuery.h>
+#include "Collision/Ray.h"
 #include "Engine/World.h"
 #include "Physics/PhysScene.h"
 #include "Physics/PhysXConversion.h"
@@ -51,6 +53,33 @@ TOptional<float> ULandscapeHeightfieldCollisionComponent::GetHeight(float X, flo
 	const float Row = LastRow - FMath::Clamp(X, 0.0f, LastRow);
 	const float Col = FMath::Clamp(Y, 0.0f, LastCol);
 	return HeightfieldRef->getHeight(Row, Col) * (GetWorldScale3D().Z * LANDSCAPE_ZSCALE);
+}
+
+bool ULandscapeHeightfieldCollisionComponent::RaycastHeightfield(const FRay& WorldRay, float& InOutT) const
+{
+	using namespace physx;
+	const PxRigidActor* Actor = BodyInstance.RigidActor;
+	if (!Actor || !(InOutT > 0.0f)) return false;
+
+	PxVec3 Direction = K2PVector(WorldRay.Direction);
+	const float Length = Direction.magnitude();
+	if (!(Length > 0.0f) || !std::isfinite(Length)) return false;
+	Direction /= Length;
+
+	// PhysX는 월드 거리를 받고, viewport는 원래 ray의 매개변수 T를 비교한다.
+	const float MaxDistance = static_cast<float>(std::min<double>(static_cast<double>(InOutT) * Length, PX_MAX_F32));
+	FPhysSceneReadLock Lock(BodyInstance.PhysScene);
+	PxShape* Shape = nullptr;
+	if (!Actor->getShapes(&Shape, 1)) return false;
+	PxGeomRaycastHit Hit;
+	if (!PxGeometryQuery::raycast(K2PVector(WorldRay.Origin), Direction, Shape->getGeometry(),
+		Actor->getGlobalPose() * Shape->getLocalPose(), MaxDistance, PxHitFlag::eDEFAULT, 1, &Hit))
+		return false;
+
+	const float T = Hit.distance / Length;
+	if (T >= InOutT) return false;
+	InOutT = T;
+	return true;
 }
 
 void ULandscapeHeightfieldCollisionComponent::CreateCollisionObject()
