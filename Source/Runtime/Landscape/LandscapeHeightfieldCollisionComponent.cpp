@@ -1,10 +1,15 @@
 #include "EnginePCH.h"
 #include "LandscapeHeightfieldCollisionComponent.h"
 
+#include <PxPhysics.h>
+#include <cooking/PxCooking.h>
 #include <geometry/PxHeightField.h>
+#include <geometry/PxHeightFieldDesc.h>
 #include "LandscapeComponent.h"
+#include "LandscapeDataAccess.h"
 #include "LandscapeInfo.h"
 #include "LandscapeProxy.h"
+#include "Physics/PhysicsCore.h"
 
 void PxHeightFieldDeleter::operator()(physx::PxHeightField* Heightfield) const
 {
@@ -26,7 +31,49 @@ float ULandscapeHeightfieldCollisionComponent::CollisionScale() const
 
 void ULandscapeHeightfieldCollisionComponent::CreateCollisionObject()
 {
-	// TODO: 물리 (CollisionHeightData로부터 HeightfieldRef 생성)
+	if (HeightfieldRef || CollisionHeightData.IsEmpty())
+	{
+		return;
+	}
+
+	const int64 VertexCount = static_cast<int64>(CollisionSizeQuads) + 1;
+	if (VertexCount < 2 || VertexCount * VertexCount != CollisionHeightData.Num())
+	{
+		KRS_LOG(Error, "[Landscape] CollisionHeightData must contain (CollisionSizeQuads + 1)^2 samples");
+		return;
+	}
+	physx::PxPhysics* Physics = FPhysicsCore::GetPhysics();
+	if (!Physics)
+	{
+		return;
+	}
+
+	const int32 Size = static_cast<int32>(VertexCount);
+	TArray<physx::PxHeightFieldSample> Samples;
+	Samples.SetNum(CollisionHeightData.Num());
+	for (int32 Row = 0; Row < Size; ++Row)
+	{
+		for (int32 Col = 0; Col < Size; ++Col)
+		{
+			// Landscape의 (X, Y)는 PhysX의 (Size - 1 - X, Y) 행·열에 대응한다.
+			const uint16 Raw = CollisionHeightData[Col * Size + (Size - 1 - Row)];
+			physx::PxHeightFieldSample& Sample = Samples[Row * Size + Col];
+			Sample.height = static_cast<physx::PxI16>(static_cast<int32>(Raw) - static_cast<int32>(LandscapeDataAccess::MidValue));
+			Sample.materialIndex0 = 0;
+			Sample.materialIndex1 = 0;
+		}
+	}
+
+	physx::PxHeightFieldDesc Desc;
+	Desc.nbRows = Desc.nbColumns = Size;
+	Desc.samples.data = Samples.GetData();
+	Desc.samples.stride = sizeof(physx::PxHeightFieldSample);
+	Desc.flags = physx::PxHeightFieldFlag::eNO_BOUNDARY_EDGES;
+	HeightfieldRef.reset(PxCreateHeightField(Desc, Physics->getPhysicsInsertionCallback()));
+	if (!HeightfieldRef)
+	{
+		KRS_LOG(Error, "[Landscape] PxCreateHeightField failed");
+	}
 }
 
 ULandscapeInfo* ULandscapeHeightfieldCollisionComponent::GetLandscapeInfo() const

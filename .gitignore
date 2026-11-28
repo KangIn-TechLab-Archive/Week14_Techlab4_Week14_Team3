@@ -468,6 +468,8 @@ Tools/SnowMountain/build_snow_mountain.py
 !/Setup/Build/
 !/Setup/Build/premake5.exe
 
+/Setup/Tests/
+
 # Stale HeaderTool output from the old build layout (now Build/Generated) and per-user editor data
 /Intermediate/
 /Saved/
