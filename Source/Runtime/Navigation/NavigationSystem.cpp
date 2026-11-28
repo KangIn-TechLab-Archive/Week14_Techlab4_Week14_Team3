@@ -26,6 +26,7 @@
 #include <limits>
 #include <memory>
 #include <vector>
+#include <utility>
 
 namespace
 {
@@ -421,6 +422,62 @@ namespace
 
 		return Result;
 	}
+
+	struct FNavProjection
+	{
+		dtStatus Status = DT_FAILURE;
+		dtPolyRef Ref = 0;
+		float Point[3]{};
+		std::optional<FVector> WorldPoint;
+	};
+
+	bool IsFiniteNavPoint(const FVector& Point)
+	{
+		return std::isfinite(Point.X) &&
+			std::isfinite(Point.Y) &&
+			std::isfinite(Point.Z);
+	}
+
+	bool HasDetourQueryError(dtStatus Status)
+	{
+		return !dtStatusSucceed(Status) ||
+			dtStatusDetail(Status, DT_OUT_OF_NODES) ||
+			dtStatusDetail(Status, DT_BUFFER_TOO_SMALL);
+	}
+
+	FNavProjection ProjectNavPoint(
+		const dtNavMeshQuery& Query,
+		const dtQueryFilter& Filter,
+		const FVector& WorldPoint,
+		float Horizontal,
+		float Vertical)
+	{
+		FNavProjection Projection;
+
+		const FVector RecastPoint = Navigation::ToRecast(WorldPoint);
+		const float Center[] = { RecastPoint.X, RecastPoint.Y, RecastPoint.Z };
+		const float Extents[] = { Horizontal, Vertical, Horizontal };
+
+		Projection.Status = Query.findNearestPoly(
+			Center, Extents, &Filter, &Projection.Ref, Projection.Point);
+
+		if (HasDetourQueryError(Projection.Status) || Projection.Ref == 0)
+		{
+			return Projection;
+		}
+
+		const FVector Projected = Navigation::FromRecast(FVector(
+			Projection.Point[0], Projection.Point[1], Projection.Point[2]));
+		const FVector Delta = Projected - WorldPoint;
+
+		if (std::hypot(Delta.X, Delta.Y) <= Horizontal &&
+			std::abs(Delta.Z) <= Vertical)
+		{
+			Projection.WorldPoint = Projected;
+		}
+
+		return Projection;
+	}
 }
 
 
@@ -508,4 +565,132 @@ void FNavigationSystem::ResetNavigation()
 const FNavMeshDebugGeometry* FNavigationSystem::GetDebugGeometry() const
 {
 	return MainNavData ? MainNavData->GetDebugGeometry() : nullptr;
+}
+
+FPathFindingResult FNavigationSystem::FindPath(
+	const FPathFindingQuery& Request) const
+{
+	FPathFindingResult Result;
+	Result.NavMeshVersion = GetNavMeshVersion();
+
+	if (!IsFiniteNavPoint(Request.Start) || !IsFiniteNavPoint(Request.Goal))
+	{
+		return Result;
+	}
+
+	const dtNavMeshQuery* Query =
+		MainNavData ? MainNavData->GetNavMeshQuery() : nullptr;
+
+	if (!Query)
+	{
+		Result.Status = ENavPathStatus::NoNavMesh;
+		return Result;
+	}
+
+	const dtMeshTile* Tile = Query->getAttachedNavMesh()->getTileAt(0, 0, 0);
+	if (!Tile || !Tile->header)
+		return Result;
+
+	const dtMeshHeader& Header = *Tile->header;
+	const float CellSize = 1.0f / Header.bvQuantFactor;
+	const float Horizontal = Header.walkableRadius + 2.0f * CellSize;
+	const float Vertical =
+		Header.walkableClimb + 2.0f * FNavBuildSettings{}.CellHeight;
+
+	if (!std::isfinite(Horizontal) || !std::isfinite(Vertical))
+		return Result;
+
+	dtQueryFilter Filter;
+	Filter.setIncludeFlags(1); /// 현재 베이크의 보행 플래그
+
+	const FNavProjection Start = ProjectNavPoint(
+		*Query, Filter, Request.Start, Horizontal, Vertical);
+	const FNavProjection Goal = ProjectNavPoint(
+		*Query, Filter, Request.Goal, Horizontal, Vertical);
+
+	Result.ProjectedStart = Start.WorldPoint;
+	Result.ProjectedGoal = Goal.WorldPoint;
+
+	if (HasDetourQueryError(Start.Status) || HasDetourQueryError(Goal.Status))
+	{
+		return Result;
+	}
+
+	if (!Result.ProjectedStart)
+	{
+		Result.Status = ENavPathStatus::StartProjectionFailed;
+		return Result;
+	}
+
+	if (!Result.ProjectedGoal)
+	{
+		Result.Status = ENavPathStatus::GoalProjectionFailed;
+		return Result;
+	}
+
+	// 현재 Detour QUery는 노드 2048개로 초기화된다.
+	constexpr int PathCapacity = 2048;
+	constexpr int CornerCapacity = PathCapacity + 2;
+	dtPolyRef Corridor[PathCapacity]; // 통과할 폴리곤 순서
+	int CorridorCount = 0;
+
+	// A* 알고리즘으로 경로를 찾는다.
+	const dtStatus PathStatus = Query->findPath(
+		Start.Ref, Goal.Ref, Start.Point, Goal.Point,
+		&Filter, Corridor, &CorridorCount, PathCapacity);
+
+	if (HasDetourQueryError(PathStatus) || CorridorCount == 0)
+		return Result;
+
+	if (dtStatusDetail(PathStatus, DT_PARTIAL_RESULT) ||
+		Corridor[CorridorCount - 1] != Goal.Ref)
+	{
+		Result.Status = ENavPathStatus::PartialPath;
+		return Result;
+	}
+
+	float StraightPoints[CornerCapacity * 3]; // 세 인덱스가 한 점을 표시
+	uint8 StraightFlags[CornerCapacity];
+	int CornerCount = 0;
+
+	// Funneling 알고리즘으로 경로를 단순화해 코너를 찾는다.
+	const dtStatus StraightStatus = Query->findStraightPath(
+		Start.Point, Goal.Point, Corridor, CorridorCount,
+		StraightPoints, StraightFlags, nullptr, &CornerCount, CornerCapacity);
+
+	if (HasDetourQueryError(StraightStatus) || CornerCount == 0)
+		return Result;
+
+	if (dtStatusDetail(StraightStatus, DT_PARTIAL_RESULT))
+	{
+		Result.Status = ENavPathStatus::PartialPath;
+		return Result;
+	}
+
+	if ((StraightFlags[CornerCount - 1] & DT_STRAIGHTPATH_END) == 0)
+		return Result;
+
+	Result.Corners.Reserve(CornerCount);
+	for (int Index = 0; Index < CornerCount; ++Index)
+	{
+		const float* Point = &StraightPoints[Index * 3];
+		Result.Corners.Add(Navigation::FromRecast(
+			FVector(Point[0], Point[1], Point[2])));
+	}
+
+	Result.Status = ENavPathStatus::Success;
+	return Result;
+}
+
+void FNavigationSystem::SetPathDebugData(FNavPathDebugData Data)
+{
+	LastPathDebug = std::move(Data);
+}
+
+const FNavPathDebugData* FNavigationSystem::GetPathDebugData() const
+{
+	if (!LastPathDebug || LastPathDebug->Result.NavMeshVersion != NavMeshVersion)
+		return nullptr;
+
+	return &*LastPathDebug;
 }

@@ -5,6 +5,8 @@
 #include "Math/Vector.h"
 #include "Navigation/NavMeshBuildDebug.h"
 
+#include <optional>
+
 class UWorld;
 struct FNavMeshData;
 class AActor;
@@ -28,6 +30,37 @@ struct FNavMeshDebugGeometry
 {
 	TArray<FVector> FaceVertices;
 	TArray<FVector> BoundaryVertices;
+};
+
+enum class ENavPathStatus : uint8
+{
+	Success,
+	NoNavMesh,
+	StartProjectionFailed,
+	GoalProjectionFailed,
+	PartialPath,
+	QueryFailed,
+};
+
+struct FPathFindingQuery
+{
+	FVector Start = FVector::ZeroVector;
+	FVector Goal = FVector::ZeroVector;
+};
+
+struct FPathFindingResult
+{
+	ENavPathStatus Status = ENavPathStatus::QueryFailed;
+	uint64 NavMeshVersion = 0;
+	std::optional<FVector> ProjectedStart;
+	std::optional<FVector> ProjectedGoal;
+	TArray<FVector> Corners;
+};
+
+struct FNavPathDebugData
+{
+	FPathFindingQuery Query;
+	FPathFindingResult Result;
 };
 
 class FNavigationSystem
@@ -54,6 +87,11 @@ public:
 	FNavMeshBuildDebugData* GetBuildDebugData() { return BuildDebugData.get(); }
 	const FNavMeshBuildDebugData* GetBuildDebugData() const { return BuildDebugData.get(); }
 
+	// 월드 스레드에서 동기 호출한다.
+	FPathFindingResult FindPath(const FPathFindingQuery& Request) const;
+	void SetPathDebugData(FNavPathDebugData Data);
+	const FNavPathDebugData* GetPathDebugData() const;
+
 private:
 
 private:
@@ -61,4 +99,5 @@ private:
 	uint64 NavMeshVersion = 0;
 
 	TUniquePtr<FNavMeshBuildDebugData> BuildDebugData;
+	std::optional<FNavPathDebugData> LastPathDebug;
 };
