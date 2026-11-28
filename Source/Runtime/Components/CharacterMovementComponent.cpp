@@ -159,11 +159,29 @@ void UCharacterMovementComponent::PhysFalling(float DeltaTime)
 	const float FallDistance = -DeltaZ;
 	if (FindFloor(FallDistance + KINDA_SMALL_NUMBER, Floor))
 	{
+		if (Floor.bStartPenetrating)
+		{
+			SafeMoveWithSlide(FVector(0, 0, DeltaZ), Rotation);
+			return;
+		}
 		const float Gap = Floor.Distance - GetCapsuleHalfHeight();   // 발과 바닥 사이 (음수면 이미 묻힘)
 		if (Gap <= FallDistance)
 		{
 			MoveUpdatedComponent(FVector(0.0f, 0.0f, -Gap), Rotation, false, nullptr);
-			ProcessLanded(Floor);
+			if (IsWalkable(Floor))
+			{
+				ProcessLanded(Floor);
+			}
+			else
+			{
+				// 발이 면에 닿은 뒤 남은 낙하 변위만 경사면을 따라 보낸다.
+				const float RemainingFall = FallDistance - std::max(Gap, 0.0f);
+				const FVector Slide = ComputeSlideVector(FVector(0, 0, -RemainingFall), 1.0f, Floor.ImpactNormal, Floor);
+				SafeMoveWithSlide(Slide, Rotation);
+				const float IntoSurface = Velocity.Dot(Floor.ImpactNormal);
+				if (IntoSurface < 0.0f)
+					Velocity -= Floor.ImpactNormal * IntoSurface;
+			}
 			return;
 		}
 	}
@@ -182,7 +200,7 @@ void UCharacterMovementComponent::MaintainFloor()
 	if (!CanUseFloor()) return;
 
 	FHitResult Floor;
-	if (FindFloor(MaxStepHeight * CmToWorld, Floor))
+	if (FindFloor(MaxStepHeight * CmToWorld, Floor) && IsWalkable(Floor))
 	{
 		// 경사·계단을 따라 발을 바닥에 붙인다. 묻혀 있으면 위로 올린다
 		const float Gap = Floor.Distance - GetCapsuleHalfHeight();
@@ -197,6 +215,12 @@ void UCharacterMovementComponent::MaintainFloor()
 		Velocity.Z = 0.0f;
 		SetMovementMode(ECharacterMovementMode::Falling);
 	}
+}
+
+bool UCharacterMovementComponent::IsWalkable(const FHitResult& Hit) const
+{
+	return Hit.bBlockingHit && !Hit.bStartPenetrating && Hit.ImpactNormal.Z > KINDA_SMALL_NUMBER &&
+		Hit.ImpactNormal.Z >= std::clamp(WalkableFloorZ, 0.0f, 1.0f);
 }
 
 bool UCharacterMovementComponent::FindFloor(float ExtraDistance, FHitResult& OutHit) const
