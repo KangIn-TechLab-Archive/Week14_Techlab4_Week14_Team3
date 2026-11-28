@@ -100,6 +100,11 @@ namespace
 	}
 }
 
+ALandscapeProxy::ALandscapeProxy()
+{
+	BodyInstance.SetCollisionProfile(ECollisionProfile::BlockAll);
+}
+
 ULandscapeInfo* ALandscapeProxy::CreateLandscapeInfo()
 {
 	if (LandscapeInfo)
@@ -139,8 +144,8 @@ void ALandscapeProxy::Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, con
 			CollisionComponent->SectionBaseX = x;
 			CollisionComponent->SectionBaseY = y;
 			CollisionComponent->CollisionSizeQuads = ComponentSizeQuads;
-			CollisionComponent->CollisionHeightData.SetNum((ComponentSizeQuads + 1) * (ComponentSizeQuads + 1));
 			CollisionComponent->SetRelativeLocation(Offset);
+			CollisionComponent->CollisionHeightData.SetNum((ComponentSizeQuads + 1) * (ComponentSizeQuads + 1));
 			for (int32 i = 0; i <= ComponentSizeQuads; ++i)
 			{
 				for (int32 j = 0; j <= ComponentSizeQuads; ++j)
@@ -196,6 +201,13 @@ void ALandscapeProxy::UnregisterAllComponents()
 void ALandscapeProxy::PostEditChangeProperty(const FProperty& Property)
 {
 	Super::PostEditChangeProperty(Property);
+	if (Property.Name == "BodyInstance")
+	{
+		for (auto* Collision : CollisionComponents)
+		{
+			if (Collision) Collision->RecreatePhysicsState();
+		}
+	}
 
 	// 셰이더 입력만 바뀌는 속성: 프록시를 다시 만들지 않고 UpdateRenderState만 다시 탄다
 	static const char* RenderOnlyProperties[] = {

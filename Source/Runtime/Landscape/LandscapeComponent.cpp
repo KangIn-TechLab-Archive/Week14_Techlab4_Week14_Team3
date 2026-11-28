@@ -288,6 +288,7 @@ void ULandscapeComponent::RecreateRenderState()
 
 void ULandscapeComponent::OnRegister()
 {
+	BodyInstance.SetCollisionProfile(ECollisionProfile::NoCollision);
 	Super::OnRegister();
 	if (ULandscapeInfo* Info = GetLandscapeInfo())
 	{

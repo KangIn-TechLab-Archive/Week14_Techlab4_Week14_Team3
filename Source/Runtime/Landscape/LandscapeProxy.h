@@ -2,6 +2,7 @@
 
 #include "GameFramework/Actor.h"
 #include <functional>
+#include "Physics/BodyInstance.h"
 #include "LandscapeProxy.generated.h"
 
 struct FRay;
@@ -26,6 +27,13 @@ class ALandscapeProxy : public AActor
 	GENERATED_BODY()
 
 public:
+	ALandscapeProxy();
+	void PostEditChangeProperty(const FProperty& Property) override;
+
+	UPROPERTY(EditAnywhere)
+	FBodyInstance BodyInstance;
+	bool bGenerateOverlapEvents = false;
+
 	UPROPERTY(VisibleAnywhere)
 	int32 ComponentSizeQuads = 63; // 2^n - 1
 	UPROPERTY(VisibleAnywhere)
@@ -93,7 +101,6 @@ public:
 	void RegisterAllComponents() override;
 	void UnregisterAllComponents() override;
 
-	void PostEditChangeProperty(const FProperty& Property) override;
 
 	// Splat Map 슬롯에 PNG를 놓거나 비웠을 때: 굽기 원본만 바꾼다. 실제 가중치는 BakeSplatToWeightmaps가 만든다
 	void SetSplatMap(const FString& AssetPath);

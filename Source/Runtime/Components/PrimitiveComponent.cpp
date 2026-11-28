@@ -281,7 +281,8 @@ bool UPrimitiveComponent::IsOverlappingComponent(const UPrimitiveComponent* Othe
 
 void UPrimitiveComponent::BeginComponentOverlap(UPrimitiveComponent* OtherComp)
 {
-	if (!OtherComp || OtherComp == this || IsOverlappingComponent(OtherComp))
+	if (!OtherComp || !bGenerateOverlapEvents || !OtherComp->bGenerateOverlapEvents ||
+		OtherComp == this || IsOverlappingComponent(OtherComp))
 	{
 		return;
 	}

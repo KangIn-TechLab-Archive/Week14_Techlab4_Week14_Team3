@@ -628,7 +628,8 @@ bool UWorld::SweepSingleInEditor(const FRay& Ray, float MaxDistance, float Radiu
 		return false;
 	Scene.UpdateAllTransforms();
 	const FVector Extent(Radius);
-	float Nearest = MaxDistance;
+	const bool bPhysicsHit = PhysicsScene && PhysicsScene->SweepSingle(Ray, MaxDistance, Radius, OutHit, QueryFilter, Params);
+	float Nearest = bPhysicsHit ? OutHit.Distance : MaxDistance;
 	// 기존 editor AABB 충돌 계약만 보존한다. 게임 query의 fallback이 아니다.
 	const auto TraceBounds = [&](UPrimitiveComponent* Component, const FBox& Bounds)
 	{
@@ -661,6 +662,7 @@ bool UWorld::SweepSingleInEditor(const FRay& Ray, float MaxDistance, float Radiu
 			if (Enter > Exit) return false;
 		}
 		Nearest = Enter;
+		OutHit = FHitResult(1.0f);
 		OutHit.bBlockingHit = true;
 		OutHit.bStartPenetrating = Enter == 0.0f;
 		OutHit.HitComponent = Component;

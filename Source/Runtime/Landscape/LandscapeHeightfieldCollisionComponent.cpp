@@ -2,6 +2,13 @@
 #include "LandscapeHeightfieldCollisionComponent.h"
 
 #include <PxPhysics.h>
+#include <PxRigidStatic.h>
+#include <PxScene.h>
+#include <extensions/PxRigidActorExt.h>
+#include <geometry/PxHeightFieldGeometry.h>
+#include "Engine/World.h"
+#include "Physics/PhysScene.h"
+#include "Physics/PhysXConversion.h"
 #include <cooking/PxCooking.h>
 #include <geometry/PxHeightField.h>
 #include <geometry/PxHeightFieldDesc.h>
@@ -17,6 +24,11 @@ void PxHeightFieldDeleter::operator()(physx::PxHeightField* Heightfield) const
 	{
 		Heightfield->release();
 	}
+}
+
+ULandscapeHeightfieldCollisionComponent::ULandscapeHeightfieldCollisionComponent()
+{
+	bGenerateOverlapEvents = false;
 }
 
 float ULandscapeHeightfieldCollisionComponent::CollisionScale() const
@@ -89,6 +101,7 @@ ALandscapeProxy* ULandscapeHeightfieldCollisionComponent::GetLandscapeProxy() co
 
 void ULandscapeHeightfieldCollisionComponent::OnRegister()
 {
+	if (const auto* Proxy = GetLandscapeProxy()) bGenerateOverlapEvents = Proxy->bGenerateOverlapEvents;
 	Super::OnRegister();
 	if (ULandscapeInfo* Info = GetLandscapeInfo())
 	{
@@ -105,14 +118,63 @@ void ULandscapeHeightfieldCollisionComponent::OnUnregister()
 	Super::OnUnregister();
 }
 
+bool ULandscapeHeightfieldCollisionComponent::ShouldCreatePhysicsState() const
+{
+	const auto* Proxy = GetLandscapeProxy();
+	return Proxy && Proxy->BodyInstance.CollisionEnabled != ECollisionEnabled::NoCollision &&
+		GetWorld() && GetWorld()->GetPhysicsScene() && GetWorld()->GetPhysicsScene()->GetPxScene();
+}
+
+void ULandscapeHeightfieldCollisionComponent::OnTransformDirty(ETeleportType TeleportType)
+{
+	// The render component handles visual bounds. A heightfield scale change also changes geometry.
+	RecreatePhysicsState();
+}
+
 void ULandscapeHeightfieldCollisionComponent::OnCreatePhysicsState()
 {
-	// TODO: 물리
-	Super::OnCreatePhysicsState();
+	using namespace physx;
+	CreateCollisionObject();
+	if (!HeightfieldRef) return;
+
+	const FVector Scale = GetWorldScale3D();
+	const float Spacing = CollisionScale();
+	const PxHeightFieldGeometry Geometry(HeightfieldRef.get(), PxMeshGeometryFlag::eDOUBLE_SIDED,
+		Scale.Z * LANDSCAPE_ZSCALE, Scale.X * Spacing, Scale.Y * Spacing);
+	if (!Geometry.isValid()) return;
+
+	// PhysX row, height, column axes correspond to landscape -X, +Z, +Y.
+	const float HalfSqrtTwo = std::sqrt(0.5f);
+	const PxQuat Basis(0.0f, HalfSqrtTwo, HalfSqrtTwo, 0.0f);
+	const PxQuat Rotation = K2PQuat(GetWorldRotation().Quaternion().Normalized());
+	const PxTransform Pose(K2PVector(GetWorldLocation()), Rotation * Basis);
+	PxRigidStatic* Actor = FPhysicsCore::GetPhysics()->createRigidStatic(Pose);
+	if (!Actor) return;
+
+	const PxShapeFlags Flags = PxShapeFlag::eSCENE_QUERY_SHAPE | PxShapeFlag::eSIMULATION_SHAPE | PxShapeFlag::eVISUALIZATION;
+	PxShape* Shape = PxRigidActorExt::createExclusiveShape(*Actor, Geometry, *FPhysicsCore::GetDefaultMaterial(), Flags);
+	if (!Shape)
+	{
+		Actor->release();
+		return;
+	}
+	Shape->setLocalPose(PxTransform(PxVec3(-CollisionSizeQuads * Geometry.rowScale, 0, 0)));
+
+	const auto& Settings = GetLandscapeProxy()->BodyInstance;
+	const FCollisionFilterData Filter = Settings.GetShapeFilterData();
+	const PxFilterData Data(Filter.Word0, Filter.Word1, Filter.Word2, Filter.Word3);
+	Shape->setQueryFilterData(Data);
+	Shape->setSimulationFilterData(Data);
+
+	BodyInstance.OwnerComponent = this;
+	BodyInstance.PhysScene = GetWorld()->GetPhysicsScene();
+	BodyInstance.Scale3D = Scale;
+	BodyInstance.RigidActor = Actor;
+	Actor->userData = &BodyInstance;
+	BodyInstance.PhysScene->GetPxScene()->addActor(*Actor);
 }
 
 void ULandscapeHeightfieldCollisionComponent::OnDestroyPhysicsState()
 {
-	// TODO: 물리
-	Super::OnDestroyPhysicsState();
+	BodyInstance.TermBody();
 }
