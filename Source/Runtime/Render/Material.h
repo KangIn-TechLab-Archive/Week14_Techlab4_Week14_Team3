@@ -78,10 +78,11 @@ enum class EMaterialExpressionType : uint8
 	Step = 45,
 	Noise = 46,
 	// Landscape 전용 (ScalarValue = 레이어 번호 0~3: 잔디/흙/바위/눈). 다른 VF에서는 기본값을 낸다
-	LandscapeLayerWeight = 47, // float: 웨이트맵 가중치
-	LandscapeLayerSample = 48, // float4: 레이어 머티리얼 Albedo (타일링 UV, 틴트 포함)
-	LandscapeLayerCoords = 49, // float2: 레이어 타일링 UV (월드 XY / LayerTileSize)
-	Count = 50
+	LandscapeLayerWeight = 47, // 입력 Base, Layer → Base + Layer * 가중치 (UE LandscapeLayerWeight)
+	LandscapeLayerSample = 48, // float: 레이어 가중치 (UE LandscapeLayerSample)
+	LandscapeLayerCoords = 49, // float2: 레이어 타일링 UV. VectorValue = (MappingScale(쿼드, 0이면 액터 설정), Rotation(도), PanU, PanV)
+	LandscapeLayerBlend = 50,  // 입력 레이어 4개 + 높이 4개. VectorValue = 레이어별 블렌드 모드 (0 Weight, 1 Alpha, 2 Height)
+	Count = 51
 };
 
 enum class EMaterialValueType : uint8
@@ -128,7 +129,25 @@ struct FMaterialGraphParameter
 };
 
 inline constexpr int32 MaxMaterialGraphParameters = 16;
-inline constexpr int32 MaxMaterialGraphTextures = 6;
+inline constexpr int32 MaxMaterialGraphTextures = 12;
+
+// 그래프 텍스처 i의 셰이더 레지스터. t2~t7 다음(t8~t28)은 라이트/섀도/GPUScene/랜드스케이프가 쓰므로 7번째부터 t29~로 넘긴다
+inline constexpr uint32 GetMaterialGraphTextureSlot(int32 Index)
+{
+	return Index < 6 ? 2u + static_cast<uint32>(Index) : 29u + static_cast<uint32>(Index - 6);
+}
+
+// 머티리얼 그래프 Landscape 노드의 레이어 이름 (UE: 노드가 레이어를 이름으로 참조)
+namespace LandscapeMaterialLayers
+{
+	// 이름을 비워 둔 예전 노드(레이어 번호 0~3만 저장)를 위한 기본 이름
+	inline constexpr const char* DefaultNames[4] = { "Grass", "Dirt", "Rock", "Snow" };
+
+	// Sample/Weight: ParameterName (비면 ScalarValue 번호의 기본 이름).
+	// Blend: ParameterName = "이름0,이름1,이름2,이름3" 중 BlendLayer번째 (비면 기본 이름)
+	FString GetNodeLayerName(const FMaterialExpressionNode& Node, int32 BlendLayer = 0);
+	void SetBlendLayerName(FMaterialExpressionNode& Node, int32 BlendLayer, const FString& Name);
+}
 
 struct FStaticMeshMaterialParams
 {
@@ -217,6 +236,8 @@ public:
 
 	EMaterialValueType GetExpressionOutputType(int32 NodeId, int32 OutputPin = 0) const;
 	void GetGraphParameterLayout(TArray<FMaterialGraphParameter>& OutParameters) const;
+	// Landscape 노드가 참조하는 레이어 이름 (노드 순서, 중복 제거, 최대 LandscapeMaxGraphLayers). 배열 인덱스 = 셰이더 레이어 슬롯
+	void GetLandscapeLayerNames(TArray<FString>& OutNames) const;
 
 	bool ConnectExpressionPins(int32 OutNodeId, int32 OutputPin, int32 InNodeId, int32 InputPin, FString& OutError);
 	bool ValidateExpressionGraph(FString& OutError) const;

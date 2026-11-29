@@ -5,6 +5,7 @@
 #include "Asset/RenderAsset.h"
 #include "Animation/AnimSequence.h"
 #include "Particles/ParticleSystem.h"
+#include "Landscape/LandscapeLayerInfoObject.h"
 #include "UObject/Casts.h"
 
 FJsonArchiveOutputFormatter::FJsonArchiveOutputFormatter(FArchive& InInner)
@@ -191,6 +192,20 @@ void FJsonArchiveOutputFormatter::Serialize(UObject*& Value)
 	if (UParticleSystem* ParticleSystem = Cast<UParticleSystem>(Value))
 	{
 		const FString Path = FAssetUtils::GetAssetKey(ParticleSystem->GetAssetPath());
+		if (!Path.empty())
+		{
+			Top() = Path;
+		}
+		else
+		{
+			Top() = nullptr;
+		}
+		return;
+	}
+
+	if (ULandscapeLayerInfoObject* LayerInfo = Cast<ULandscapeLayerInfoObject>(Value))
+	{
+		const FString Path = FAssetUtils::GetAssetKey(LayerInfo->GetAssetPath());
 		if (!Path.empty())
 		{
 			Top() = Path;

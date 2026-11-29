@@ -1,73 +1,311 @@
 {
-  "Class": "UMaterial",
-  "Object": {
-    "BaseColor": {
-      "W": 1.0,
-      "X": 1.0,
-      "Y": 1.0,
-      "Z": 1.0
-    },
-    "BlendState": "Opaque",
-    "EmissiveColor": {
-      "X": 0.0,
-      "Y": 0.0,
-      "Z": 0.0
-    },
-    "EmissiveFactor": 1.0,
-    "ExpressionConnections": [],
-    "ExpressionNodes": [
-      {
-        "CoordinateIndex": 0,
-        "Id": 1,
-        "ParameterGroup": "Default",
-        "ParameterName": "",
-        "Position": [
-          650.0,
-          150.0
+    "Class": "UMaterial",
+    "Object": {
+        "AlphaMasked": false,
+        "BaseColor": {
+            "W": 1.0,
+            "X": 1.0,
+            "Y": 1.0,
+            "Z": 1.0
+        },
+        "BlendState": "Opaque",
+        "EmissiveColor": {
+            "X": 0.0,
+            "Y": 0.0,
+            "Z": 0.0
+        },
+        "EmissiveFactor": 1.0,
+        "ExpressionConnections": [
+            {
+                "InputNodeId": 4,
+                "InputPin": 0,
+                "OutputNodeId": 3,
+                "OutputPin": 0
+            },
+            {
+                "InputNodeId": 5,
+                "InputPin": 0,
+                "OutputNodeId": 4,
+                "OutputPin": 0
+            },
+            {
+                "InputNodeId": 5,
+                "InputPin": 1,
+                "OutputNodeId": 2,
+                "OutputPin": 0
+            },
+            {
+                "InputNodeId": 1,
+                "InputPin": 0,
+                "OutputNodeId": 5,
+                "OutputPin": 0
+            },
+            {
+                "InputNodeId": 1,
+                "InputPin": 1,
+                "OutputNodeId": 6,
+                "OutputPin": 0
+            },
+            {
+                "InputNodeId": 1,
+                "InputPin": 2,
+                "OutputNodeId": 7,
+                "OutputPin": 0
+            },
+            {
+                "InputNodeId": 1,
+                "InputPin": 3,
+                "OutputNodeId": 8,
+                "OutputPin": 0
+            },
+            {
+                "InputNodeId": 1,
+                "InputPin": 4,
+                "OutputNodeId": 9,
+                "OutputPin": 0
+            }
         ],
-        "ScalarValue": 0.0,
-        "TexturePath": "",
-        "Type": 12,
-        "VectorValue": {
-          "W": 0.0,
-          "X": 0.0,
-          "Y": 0.0,
-          "Z": 0.0
-        }
-      }
-    ],
-    "FlipNormalY": false,
-    "OutputNodeId": 1,
-    "OverrideShadingModel": false,
-    "PSOType": 0,
-    "Properties": {},
-    "SamplerState": "LinearWrap",
-    "ShadingModel": 2,
-    "Shininess": 32.0,
-    "SpecularColor": {
-      "X": 1.0,
-      "Y": 1.0,
-      "Z": 1.0
+        "ExpressionNodes": [
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 1,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [
+                    1085.333251953125,
+                    278.6666564941406
+                ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "",
+                "Type": 12,
+                "VectorValue": {
+                    "W": 0.0,
+                    "X": 0.0,
+                    "Y": 0.0,
+                    "Z": 0.0
+                }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 2,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [
+                    40.0,
+                    350.0
+                ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "",
+                "Type": 3,
+                "VectorValue": {
+                    "W": 1.0,
+                    "X": 1.0,
+                    "Y": 1.0,
+                    "Z": 0.9330658316612244
+                }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 3,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [
+                    40.0,
+                    80.0
+                ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "",
+                "Type": 7,
+                "VectorValue": {
+                    "W": 0.0,
+                    "X": 0.0,
+                    "Y": 0.0,
+                    "Z": 0.0
+                }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 4,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [
+                    306.6666564941406,
+                    80.66666412353516
+                ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "C:/Users/JUNGLE/Documents/GitHub/Techlab4_Week14_Team3/DefaultProject/Content/Textures/Terrain/Rock051_Color.png",
+                "Type": 6,
+                "VectorValue": {
+                    "W": 0.0,
+                    "X": 0.0,
+                    "Y": 0.0,
+                    "Z": 0.0
+                }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 5,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [
+                    570.0,
+                    180.0
+                ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "",
+                "Type": 9,
+                "VectorValue": {
+                    "W": 0.0,
+                    "X": 0.0,
+                    "Y": 0.0,
+                    "Z": 0.0
+                }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 6,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [
+                    40.0,
+                    620.0
+                ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "",
+                "Type": 2,
+                "VectorValue": {
+                    "W": 1.0,
+                    "X": 1.0,
+                    "Y": 1.0,
+                    "Z": 1.0
+                }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 7,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [
+                    300.0,
+                    620.0
+                ],
+                "SRGB": true,
+                "ScalarValue": 32.0,
+                "TexturePath": "",
+                "Type": 0,
+                "VectorValue": {
+                    "W": 0.0,
+                    "X": 0.0,
+                    "Y": 0.0,
+                    "Z": 0.0
+                }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 8,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [
+                    15.333332061767578,
+                    756.6666259765625
+                ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "",
+                "Type": 2,
+                "VectorValue": {
+                    "W": 1.0,
+                    "X": 0.0,
+                    "Y": 0.0,
+                    "Z": 0.0
+                }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 9,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [
+                    300.0,
+                    760.0
+                ],
+                "SRGB": true,
+                "ScalarValue": 1.0,
+                "TexturePath": "",
+                "Type": 0,
+                "VectorValue": {
+                    "W": 0.0,
+                    "X": 0.0,
+                    "Y": 0.0,
+                    "Z": 0.0
+                }
+            }
+        ],
+        "FlipNormalY": false,
+        "OutputNodeId": 1,
+        "OverrideShadingModel": false,
+        "PSOType": 0,
+        "Properties": {},
+        "SamplerState": "LinearWrap",
+        "ShadingModel": 2,
+        "Shininess": 32.0,
+        "SpecularColor": {
+            "X": 1.0,
+            "Y": 1.0,
+            "Z": 1.0
+        },
+        "SpecularFactor": 1.0,
+        "Textures": [
+            "C:/Users/JUNGLE/Documents/GitHub/Techlab4_Week14_Team3/DefaultProject/Content/Textures/Terrain/Rock051_Color.png",
+            "C:/Users/JUNGLE/Documents/GitHub/Techlab4_Week14_Team3/DefaultProject/Content/Textures/Terrain/Rock051_NormalDX.png"
+        ],
+        "UVScrollSpeed": [
+            0.0,
+            0.0
+        ],
+        "UVTiling": [
+            1.0,
+            1.0
+        ],
+        "UsageFlags": 3,
+        "WorldUVLocalSpace": false,
+        "WorldUVTileSize": [
+            0.0,
+            0.0
+        ]
     },
-    "SpecularFactor": 1.0,
-    "Textures": [
-      "Textures/Terrain/Rock051_Color.png",
-      "Textures/Terrain/Rock051_NormalDX.png"
-    ],
-    "UVScrollSpeed": [
-      0.0,
-      0.0
-    ],
-    "UVTiling": [
-      1.0,
-      1.0
-    ],
-    "UsageFlags": 3,
-    "WorldUVLocalSpace": false,
-    "WorldUVTileSize": [
-      0.0,
-      0.0
-    ]
-  },
-  "Version": 1
+    "Version": 1
 }

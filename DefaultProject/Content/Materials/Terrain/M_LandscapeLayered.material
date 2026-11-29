@@ -16,96 +16,28 @@
         },
         "EmissiveFactor": 1.0,
         "ExpressionConnections": [
-            {
-                "InputNodeId": 10,
-                "InputPin": 0,
-                "OutputNodeId": 6,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 10,
-                "InputPin": 1,
-                "OutputNodeId": 2,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 11,
-                "InputPin": 0,
-                "OutputNodeId": 7,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 11,
-                "InputPin": 1,
-                "OutputNodeId": 3,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 12,
-                "InputPin": 0,
-                "OutputNodeId": 8,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 12,
-                "InputPin": 1,
-                "OutputNodeId": 4,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 13,
-                "InputPin": 0,
-                "OutputNodeId": 9,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 13,
-                "InputPin": 1,
-                "OutputNodeId": 5,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 14,
-                "InputPin": 0,
-                "OutputNodeId": 10,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 14,
-                "InputPin": 1,
-                "OutputNodeId": 11,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 15,
-                "InputPin": 0,
-                "OutputNodeId": 14,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 15,
-                "InputPin": 1,
-                "OutputNodeId": 12,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 16,
-                "InputPin": 0,
-                "OutputNodeId": 15,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 16,
-                "InputPin": 1,
-                "OutputNodeId": 13,
-                "OutputPin": 0
-            },
-            {
-                "InputNodeId": 1,
-                "InputPin": 0,
-                "OutputNodeId": 16,
-                "OutputPin": 0
-            }
+            { "InputNodeId": 10, "InputPin": 0, "OutputNodeId": 2, "OutputPin": 0 },
+            { "InputNodeId": 11, "InputPin": 0, "OutputNodeId": 2, "OutputPin": 0 },
+            { "InputNodeId": 12, "InputPin": 0, "OutputNodeId": 2, "OutputPin": 0 },
+            { "InputNodeId": 13, "InputPin": 0, "OutputNodeId": 2, "OutputPin": 0 },
+            { "InputNodeId": 14, "InputPin": 0, "OutputNodeId": 2, "OutputPin": 0 },
+            { "InputNodeId": 15, "InputPin": 0, "OutputNodeId": 2, "OutputPin": 0 },
+            { "InputNodeId": 16, "InputPin": 0, "OutputNodeId": 2, "OutputPin": 0 },
+            { "InputNodeId": 17, "InputPin": 0, "OutputNodeId": 2, "OutputPin": 0 },
+            { "InputNodeId": 20, "InputPin": 0, "OutputNodeId": 10, "OutputPin": 0 },
+            { "InputNodeId": 21, "InputPin": 0, "OutputNodeId": 14, "OutputPin": 0 },
+            { "InputNodeId": 20, "InputPin": 1, "OutputNodeId": 11, "OutputPin": 0 },
+            { "InputNodeId": 21, "InputPin": 1, "OutputNodeId": 15, "OutputPin": 0 },
+            { "InputNodeId": 20, "InputPin": 2, "OutputNodeId": 12, "OutputPin": 0 },
+            { "InputNodeId": 21, "InputPin": 2, "OutputNodeId": 16, "OutputPin": 0 },
+            { "InputNodeId": 20, "InputPin": 3, "OutputNodeId": 13, "OutputPin": 0 },
+            { "InputNodeId": 21, "InputPin": 3, "OutputNodeId": 17, "OutputPin": 0 },
+            { "InputNodeId": 24, "InputPin": 0, "OutputNodeId": 21, "OutputPin": 0 },
+            { "InputNodeId": 24, "InputPin": 1, "OutputNodeId": 22, "OutputPin": 0 },
+            { "InputNodeId": 24, "InputPin": 2, "OutputNodeId": 23, "OutputPin": 0 },
+            { "InputNodeId": 25, "InputPin": 0, "OutputNodeId": 24, "OutputPin": 0 },
+            { "InputNodeId": 1, "InputPin": 0, "OutputNodeId": 20, "OutputPin": 0 },
+            { "InputNodeId": 1, "InputPin": 8, "OutputNodeId": 25, "OutputPin": 0 }
         ],
         "ExpressionNodes": [
             {
@@ -116,43 +48,12 @@
                 "Id": 1,
                 "ParameterGroup": "Default",
                 "ParameterName": "",
-                "Position": [
-                    1339.9998779296875,
-                    356.6666259765625
-                ],
+                "Position": [ 1500.0, 400.0 ],
                 "SRGB": true,
                 "ScalarValue": 0.0,
                 "TexturePath": "",
                 "Type": 12,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
-            },
-            {
-                "ComponentMask": 1,
-                "CoordinateIndex": 0,
-                "CustomCode": "cross(A, B)",
-                "CustomOutputType": 2,
-                "Id": 6,
-                "ParameterGroup": "Default",
-                "ParameterName": "",
-                "Position": [
-                    40.0,
-                    80.0
-                ],
-                "SRGB": true,
-                "ScalarValue": 0.0,
-                "TexturePath": "",
-                "Type": 48,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
             },
             {
                 "ComponentMask": 1,
@@ -162,20 +63,12 @@
                 "Id": 2,
                 "ParameterGroup": "Default",
                 "ParameterName": "",
-                "Position": [
-                    40.0,
-                    165.0
-                ],
+                "Position": [ -450.0, 500.0 ],
                 "SRGB": true,
                 "ScalarValue": 0.0,
                 "TexturePath": "",
-                "Type": 47,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
+                "Type": 49,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
             },
             {
                 "ComponentMask": 1,
@@ -185,227 +78,12 @@
                 "Id": 10,
                 "ParameterGroup": "Default",
                 "ParameterName": "",
-                "Position": [
-                    320.0,
-                    120.0
-                ],
+                "Position": [ 0.0, 0.0 ],
                 "SRGB": true,
                 "ScalarValue": 0.0,
-                "TexturePath": "",
-                "Type": 9,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
-            },
-            {
-                "ComponentMask": 1,
-                "CoordinateIndex": 0,
-                "CustomCode": "cross(A, B)",
-                "CustomOutputType": 2,
-                "Id": 7,
-                "ParameterGroup": "Default",
-                "ParameterName": "",
-                "Position": [
-                    40.0,
-                    250.0
-                ],
-                "SRGB": true,
-                "ScalarValue": 1.0,
-                "TexturePath": "",
-                "Type": 48,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
-            },
-            {
-                "ComponentMask": 1,
-                "CoordinateIndex": 0,
-                "CustomCode": "cross(A, B)",
-                "CustomOutputType": 2,
-                "Id": 3,
-                "ParameterGroup": "Default",
-                "ParameterName": "",
-                "Position": [
-                    40.0,
-                    335.0
-                ],
-                "SRGB": true,
-                "ScalarValue": 1.0,
-                "TexturePath": "",
-                "Type": 47,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
-            },
-            {
-                "ComponentMask": 1,
-                "CoordinateIndex": 0,
-                "CustomCode": "cross(A, B)",
-                "CustomOutputType": 2,
-                "Id": 11,
-                "ParameterGroup": "Default",
-                "ParameterName": "",
-                "Position": [
-                    320.0,
-                    290.0
-                ],
-                "SRGB": true,
-                "ScalarValue": 0.0,
-                "TexturePath": "",
-                "Type": 9,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
-            },
-            {
-                "ComponentMask": 1,
-                "CoordinateIndex": 0,
-                "CustomCode": "cross(A, B)",
-                "CustomOutputType": 2,
-                "Id": 8,
-                "ParameterGroup": "Default",
-                "ParameterName": "",
-                "Position": [
-                    40.0,
-                    420.0
-                ],
-                "SRGB": true,
-                "ScalarValue": 2.0,
-                "TexturePath": "",
-                "Type": 48,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
-            },
-            {
-                "ComponentMask": 1,
-                "CoordinateIndex": 0,
-                "CustomCode": "cross(A, B)",
-                "CustomOutputType": 2,
-                "Id": 4,
-                "ParameterGroup": "Default",
-                "ParameterName": "",
-                "Position": [
-                    40.0,
-                    505.0
-                ],
-                "SRGB": true,
-                "ScalarValue": 2.0,
-                "TexturePath": "",
-                "Type": 47,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
-            },
-            {
-                "ComponentMask": 1,
-                "CoordinateIndex": 0,
-                "CustomCode": "cross(A, B)",
-                "CustomOutputType": 2,
-                "Id": 12,
-                "ParameterGroup": "Default",
-                "ParameterName": "",
-                "Position": [
-                    320.0,
-                    460.0
-                ],
-                "SRGB": true,
-                "ScalarValue": 0.0,
-                "TexturePath": "",
-                "Type": 9,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
-            },
-            {
-                "ComponentMask": 1,
-                "CoordinateIndex": 0,
-                "CustomCode": "cross(A, B)",
-                "CustomOutputType": 2,
-                "Id": 9,
-                "ParameterGroup": "Default",
-                "ParameterName": "",
-                "Position": [
-                    40.0,
-                    590.0
-                ],
-                "SRGB": true,
-                "ScalarValue": 3.0,
-                "TexturePath": "",
-                "Type": 48,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
-            },
-            {
-                "ComponentMask": 1,
-                "CoordinateIndex": 0,
-                "CustomCode": "cross(A, B)",
-                "CustomOutputType": 2,
-                "Id": 5,
-                "ParameterGroup": "Default",
-                "ParameterName": "",
-                "Position": [
-                    40.0,
-                    675.0
-                ],
-                "SRGB": true,
-                "ScalarValue": 3.0,
-                "TexturePath": "",
-                "Type": 47,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
-            },
-            {
-                "ComponentMask": 1,
-                "CoordinateIndex": 0,
-                "CustomCode": "cross(A, B)",
-                "CustomOutputType": 2,
-                "Id": 13,
-                "ParameterGroup": "Default",
-                "ParameterName": "",
-                "Position": [
-                    320.0,
-                    630.0
-                ],
-                "SRGB": true,
-                "ScalarValue": 0.0,
-                "TexturePath": "",
-                "Type": 9,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
+                "TexturePath": "Textures/Terrain/Grass005_Color.png",
+                "Type": 6,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
             },
             {
                 "ComponentMask": 1,
@@ -415,20 +93,27 @@
                 "Id": 14,
                 "ParameterGroup": "Default",
                 "ParameterName": "",
-                "Position": [
-                    580.0,
-                    170.0
-                ],
+                "Position": [ 0.0, 800.0 ],
+                "SRGB": false,
+                "ScalarValue": 0.0,
+                "TexturePath": "Textures/Terrain/Grass005_NormalDX.png",
+                "Type": 6,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 11,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [ 0.0, 190.0 ],
                 "SRGB": true,
                 "ScalarValue": 0.0,
-                "TexturePath": "",
-                "Type": 8,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
+                "TexturePath": "Textures/Terrain/Ground112_Color.png",
+                "Type": 6,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
             },
             {
                 "ComponentMask": 1,
@@ -438,20 +123,27 @@
                 "Id": 15,
                 "ParameterGroup": "Default",
                 "ParameterName": "",
-                "Position": [
-                    760.0,
-                    260.0
-                ],
+                "Position": [ 0.0, 990.0 ],
+                "SRGB": false,
+                "ScalarValue": 0.0,
+                "TexturePath": "Textures/Terrain/Ground112_NormalDX.png",
+                "Type": 6,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 12,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [ 0.0, 380.0 ],
                 "SRGB": true,
                 "ScalarValue": 0.0,
-                "TexturePath": "",
-                "Type": 8,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
+                "TexturePath": "Textures/Terrain/Rock051_Color.png",
+                "Type": 6,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
             },
             {
                 "ComponentMask": 1,
@@ -461,20 +153,132 @@
                 "Id": 16,
                 "ParameterGroup": "Default",
                 "ParameterName": "",
-                "Position": [
-                    940.0,
-                    330.0
-                ],
+                "Position": [ 0.0, 1180.0 ],
+                "SRGB": false,
+                "ScalarValue": 0.0,
+                "TexturePath": "Textures/Terrain/Rock051_NormalDX.png",
+                "Type": 6,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 13,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [ 0.0, 570.0 ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "Textures/Terrain/Snow010A_Color.png",
+                "Type": 6,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 17,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [ 0.0, 1370.0 ],
+                "SRGB": false,
+                "ScalarValue": 0.0,
+                "TexturePath": "Textures/Terrain/Snow010A_NormalDX.png",
+                "Type": 6,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 20,
+                "ParameterGroup": "Default",
+                "ParameterName": "Grass,Dirt,Rock,Snow",
+                "Position": [ 450.0, 200.0 ],
                 "SRGB": true,
                 "ScalarValue": 0.0,
                 "TexturePath": "",
-                "Type": 8,
-                "VectorValue": {
-                    "W": 0.0,
-                    "X": 0.0,
-                    "Y": 0.0,
-                    "Z": 0.0
-                }
+                "Type": 50,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 21,
+                "ParameterGroup": "Default",
+                "ParameterName": "Grass,Dirt,Rock,Snow",
+                "Position": [ 450.0, 950.0 ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "",
+                "Type": 50,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 22,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [ 700.0, 1250.0 ],
+                "SRGB": true,
+                "ScalarValue": -0.5,
+                "TexturePath": "",
+                "Type": 0,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 23,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [ 700.0, 1350.0 ],
+                "SRGB": true,
+                "ScalarValue": 2.0,
+                "TexturePath": "",
+                "Type": 0,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
+            },
+            {
+                "ComponentMask": 1,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 24,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [ 950.0, 1000.0 ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "",
+                "Type": 43,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
+            },
+            {
+                "ComponentMask": 7,
+                "CoordinateIndex": 0,
+                "CustomCode": "cross(A, B)",
+                "CustomOutputType": 2,
+                "Id": 25,
+                "ParameterGroup": "Default",
+                "ParameterName": "",
+                "Position": [ 1200.0, 1000.0 ],
+                "SRGB": true,
+                "ScalarValue": 0.0,
+                "TexturePath": "",
+                "Type": 23,
+                "VectorValue": { "W": 0.0, "X": 0.0, "Y": 0.0, "Z": 0.0 }
             }
         ],
         "FlipNormalY": false,

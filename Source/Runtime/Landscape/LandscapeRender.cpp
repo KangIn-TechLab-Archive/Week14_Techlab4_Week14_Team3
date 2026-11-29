@@ -6,6 +6,7 @@
 #include "LandscapeComponent.h"
 #include "LandscapeDataAccess.h"
 #include "LandscapeProxy.h"
+#include "LandscapeLayerInfoObject.h"
 #include "Asset/AssetManager.h"
 #include "Render/Buffer.h"
 #include "Render/Material.h"
@@ -51,56 +52,59 @@ namespace
         return T * T * (3.0f - 2.0f * T);
     }
 
-    // 액터 설정 중 렌더에만 쓰이는 값 → 셰이더 파라미터와 VF 텍스처. 생성자와 UpdateRenderState가 같이 쓴다
-    // 레이어 머티리얼에서 Albedo(텍스처 슬롯 0)와 BaseColor 틴트를 꺼낸다. 셰이딩은 랜드스케이프 셰이더가 한다
-    void ApplyLandscapeRenderSettings(const ALandscapeProxy* Landscape, FLandscapeShaderParams& Params, FLandscapeVertexFactory& VF)
+    // 액터·컴포넌트·머티리얼에서 렌더에만 쓰이는 값 → 셰이더 파라미터. 생성자, UpdateRenderState, 머티리얼 개정 때 같이 쓴다
+    // 머티리얼 그래프의 레이어 이름(슬롯 순서)을 이 컴포넌트의 웨이트맵 채널 할당과 짝지어 마스크를 만든다 (UE LayerMask_<이름>)
+    void ApplyLandscapeRenderSettings(const ALandscapeProxy* Landscape, const ULandscapeComponent* Component,
+        const UMaterialInterface* Material, FLandscapeShaderParams& Params)
     {
-        const UMaterialInterface* const Layers[LandscapeNumLayers] = {
-            Landscape ? Landscape->GrassLayer : nullptr,
-            Landscape ? Landscape->DirtLayer : nullptr,
-            Landscape ? Landscape->RockLayer : nullptr,
-            Landscape ? Landscape->SnowLayer : nullptr };
+        std::memset(Params.LayerMasks0, 0, sizeof(Params.LayerMasks0));
+        std::memset(Params.LayerMasks1, 0, sizeof(Params.LayerMasks1));
+        std::memset(Params.ChannelDebugColors, 0, sizeof(Params.ChannelDebugColors));
+        Params.NumWeightmaps = Component ? Component->GetWeightmapTextures().Num() : 0;
 
-        Params.LayerMask = 0;
-        for (int32 i = 0; i < LandscapeNumLayers; ++i)
+        if (Component)
         {
-            UTexture2D* Albedo = nullptr;
-            UTexture2D* Normal = nullptr;
-            bool bFlipNormalY = false;
-            FVector4 Tint(1.0f, 1.0f, 1.0f, 1.0f);
-            if (Layers[i])
+            for (const FWeightmapLayerAllocationInfo& Allocation : Component->WeightmapLayerAllocations)
             {
-                FMaterialRenderProxy LayerProxy;
-                Layers[i]->GetRenderProxy(LayerProxy);
-                Albedo = LayerProxy.Textures.IsValidIndex(0) ? LayerProxy.Textures[0] : nullptr;
-                Normal = LayerProxy.Textures.IsValidIndex(1) ? LayerProxy.Textures[1] : nullptr; // 슬롯 1 = 노멀맵 (UberLit과 같은 규칙)
-                bFlipNormalY = LayerProxy.bFlipNormalY;
-                Tint = LayerProxy.BaseColor;
+                if (!Allocation.LayerInfo)
+                {
+                    continue;
+                }
+                const int32 Channel = Allocation.WeightmapTextureIndex * 4 + Allocation.WeightmapTextureChannel;
+                const FLinearColor& Color = Allocation.LayerInfo->LayerUsageDebugColor;
+                Params.ChannelDebugColors[Channel][0] = Color.R;
+                Params.ChannelDebugColors[Channel][1] = Color.G;
+                Params.ChannelDebugColors[Channel][2] = Color.B;
+                Params.ChannelDebugColors[Channel][3] = 1.0f;
             }
 
-            VF.SetLayerAlbedo(i, Albedo);
-            VF.SetLayerNormal(i, Normal);
-            if (Albedo)
+            TArray<FString> GraphLayers;
+            if (const UMaterial* BaseMaterial = Material ? Material->GetBaseMaterial() : nullptr)
             {
-                Params.LayerMask |= (1 << i);
+                BaseMaterial->GetLandscapeLayerNames(GraphLayers);
             }
-            if (Normal)
+            for (int32 Slot = 0; Slot < GraphLayers.Num() && Slot < LandscapeMaxGraphLayers; ++Slot)
             {
-                Params.LayerMask |= (1 << (4 + i));
+                for (const FWeightmapLayerAllocationInfo& Allocation : Component->WeightmapLayerAllocations)
+                {
+                    if (Allocation.LayerInfo && Allocation.LayerInfo->LayerName == GraphLayers[Slot])
+                    {
+                        float (*Masks)[4] = Allocation.WeightmapTextureIndex == 0 ? Params.LayerMasks0 : Params.LayerMasks1;
+                        Masks[Slot][Allocation.WeightmapTextureChannel] = 1.0f;
+                        break;
+                    }
+                }
             }
-            if (bFlipNormalY)
-            {
-                Params.LayerMask |= (1 << (8 + i));
-            }
-            Params.LayerTints[i][0] = Tint.X;
-            Params.LayerTints[i][1] = Tint.Y;
-            Params.LayerTints[i][2] = Tint.Z;
-            Params.LayerTints[i][3] = Tint.W;
         }
+
         Params.DebugLODColor = (Landscape && Landscape->bDebugLODColor) ? 1.0f : 0.0f;
         Params.DebugSplat = (Landscape && Landscape->bDebugSplat) ? 1 : 0;
         Params.LayerTileSize = Landscape ? std::max(Landscape->LayerTileSize, 0.01f) : 8.0f;
-        Params.LayerNormalStrength = Landscape ? std::max(Landscape->LayerNormalStrength, 0.0f) : 1.0f;
+        const float MappingRadians = FMath::DegreesToRadians(Landscape ? Landscape->LayerMappingRotation : 0.0f);
+        Params.LayerMapping[0] = std::cos(MappingRadians);
+        Params.LayerMapping[1] = std::sin(MappingRadians);
+        Params.LayerMapping[2] = Landscape ? Landscape->LayerMappingPanU : 0.0f;
+        Params.LayerMapping[3] = Landscape ? Landscape->LayerMappingPanV : 0.0f;
     }
 
     void LogSplatCoverage(const char* Source, const TArray<uint8>& Weights, int32 SizeX, int32 SizeY)
@@ -365,22 +369,24 @@ bool LandscapeRender::LoadSplatWeightsFromImage(const FString& Path, int32 SizeX
     return true;
 }
 
-UTexture2D* LandscapeRender::CreateWeightmapTexture(const TArray<uint8>& Weights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts)
+void LandscapeRender::ExtractSectionChannel(const TArray<uint8>& GridWeights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 Size, int32 Channel, TArray<uint8>& OutWeights)
 {
-    const int32 Size = SubsectionSizeVerts;
-    std::vector<std::vector<uint8>> Mips;
-    std::vector<uint8>& Pixels = Mips.emplace_back(static_cast<size_t>(Size * Size * 4));
-
+    OutWeights.SetNum(Size * Size);
     for (int32 Y = 0; Y < Size; ++Y)
     {
         for (int32 X = 0; X < Size; ++X)
         {
             const int32 GX = std::clamp(BaseX + X, 0, SizeX - 1);
             const int32 GY = std::clamp(BaseY + Y, 0, SizeY - 1);
-            std::memcpy(&Pixels[static_cast<size_t>((Y * Size + X) * 4)], &Weights[(GY * SizeX + GX) * 4], 4);
+            OutWeights[Y * Size + X] = GridWeights[(GY * SizeX + GX) * 4 + Channel];
         }
     }
+}
 
+UTexture2D* LandscapeRender::CreateWeightmapTexture(const std::vector<uint8>& Pixels, int32 Size)
+{
+    std::vector<std::vector<uint8>> Mips;
+    Mips.push_back(Pixels);
     return UTexture2D::CreateDynamicTextureMips(static_cast<uint32>(Size), static_cast<uint32>(Size), Mips);
 }
 
@@ -417,16 +423,18 @@ FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
     Params.SectionSizeQuads = static_cast<float>(InComponent->ComponentSizeQuads);
     Params.SubsectionSizeVerts = static_cast<float>(SubsectionSizeVerts);
     Params.SectionLOD = 0.0f;
+    Params.SectionBaseX = static_cast<float>(InComponent->SectionBaseX);
+    Params.SectionBaseY = static_cast<float>(InComponent->SectionBaseY);
     ParamsBuffer = RenderCommand::CreateConstantBuffer(sizeof(FLandscapeShaderParams));
 
-    VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(), InComponent->GetHeightmap(), InComponent->GetWeightmap(), ParamsBuffer.get());
-    ApplyLandscapeRenderSettings(Landscape, Params, VertexFactory);
+    Material = (Landscape && Landscape->LandscapeMaterial) ? Landscape->LandscapeMaterial : UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");
+
+    VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(), InComponent->GetHeightmap(), InComponent->GetWeightmapTextures(), ParamsBuffer.get());
+    ApplyLandscapeRenderSettings(Landscape, InComponent, Material, Params);
     CachedMaterialRevision = UMaterialInterface::GetRenderDataRevision();
 
     RenderCommand::UpdateBufferData(ParamsBuffer.get(), &Params, sizeof(Params));
     CachedParams = Params;
-
-    Material = (Landscape && Landscape->LandscapeMaterial) ? Landscape->LandscapeMaterial : UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");
 }
 
 FLandscapeSceneProxy::~FLandscapeSceneProxy()
@@ -446,7 +454,7 @@ void FLandscapeSceneProxy::UpdateRenderState()
     const ALandscapeProxy* Landscape = LandscapeComponent ? LandscapeComponent->GetLandscapeProxy() : nullptr;
 
     FLandscapeShaderParams Params = CachedParams;
-    ApplyLandscapeRenderSettings(Landscape, Params, VertexFactory);
+    ApplyLandscapeRenderSettings(Landscape, LandscapeComponent, Material, Params);
     if (ParamsBuffer && std::memcmp(&Params, &CachedParams, sizeof(Params)) != 0)
     {
         CachedParams = Params;
@@ -464,13 +472,13 @@ void FLandscapeSceneProxy::GetDynamicMeshElements(const FViewContext& View, FMes
     float SectionLOD = ComputeFractionalLOD(View);
     FLandscapeShaderParams Params = CachedParams;
 
-    // 레이어 머티리얼의 텍스처·틴트가 머티리얼 에디터에서 바뀌면 액터 속성 변경 없이도 따라간다
+    // 머티리얼 그래프가 편집되면(Landscape 노드의 레이어 이름 등) 레이어 슬롯 마스크를 다시 계산한다
     const uint64 MaterialRevision = UMaterialInterface::GetRenderDataRevision();
     if (MaterialRevision != CachedMaterialRevision)
     {
         CachedMaterialRevision = MaterialRevision;
         const ULandscapeComponent* LandscapeComponent = static_cast<const ULandscapeComponent*>(GetComponent());
-        ApplyLandscapeRenderSettings(LandscapeComponent ? LandscapeComponent->GetLandscapeProxy() : nullptr, Params, VertexFactory);
+        ApplyLandscapeRenderSettings(LandscapeComponent ? LandscapeComponent->GetLandscapeProxy() : nullptr, LandscapeComponent, Material, Params);
     }
 
     if (RenderSystem)

@@ -1,0 +1,11 @@
+{
+    "Class": "ULandscapeLayerInfoObject",
+    "Object": {
+        "Properties": {
+            "LayerName": "Dirt",
+            "LayerUsageDebugColor": [0.55, 0.38, 0.2, 1.0],
+            "bNoWeightBlend": false
+        }
+    },
+    "Version": 1
+}

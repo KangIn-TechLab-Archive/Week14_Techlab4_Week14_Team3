@@ -1,0 +1,11 @@
+{
+    "Class": "ULandscapeLayerInfoObject",
+    "Object": {
+        "Properties": {
+            "LayerName": "Rock",
+            "LayerUsageDebugColor": [0.5, 0.5, 0.5, 1.0],
+            "bNoWeightBlend": false
+        }
+    },
+    "Version": 1
+}

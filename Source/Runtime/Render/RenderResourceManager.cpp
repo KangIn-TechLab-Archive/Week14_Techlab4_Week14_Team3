@@ -509,7 +509,7 @@ namespace
 		OutSource += "cbuffer MaterialGraphParameters : register(b4)\n{\n    float4 GraphParameterValues[16];\n};\n";
 		for (int32 Index = 0; Index < TextureNodeIds.Num(); ++Index)
 		{
-			OutSource += "Texture2D GraphTexture" + std::to_string(Index) + " : register(t" + std::to_string(Index + 2) + ");\n";
+			OutSource += "Texture2D GraphTexture" + std::to_string(Index) + " : register(t" + std::to_string(GetMaterialGraphTextureSlot(Index)) + ");\n";
 		}
 
 		for (const FMaterialExpressionNode* Node : EvaluationOrder)
@@ -550,14 +550,29 @@ namespace
 			{
 				return Node->Type == EMaterialExpressionType::LandscapeLayerWeight ||
 					Node->Type == EMaterialExpressionType::LandscapeLayerSample ||
-					Node->Type == EMaterialExpressionType::LandscapeLayerCoords;
+					Node->Type == EMaterialExpressionType::LandscapeLayerCoords ||
+					Node->Type == EMaterialExpressionType::LandscapeLayerBlend;
 			});
+		// Landscape 노드의 레이어 이름 → 셰이더 레이어 슬롯 (FLandscapeSceneProxy가 같은 순서로 웨이트맵 채널 마스크를 채운다)
+		TArray<FString> LandscapeLayerNames;
+		Material.GetLandscapeLayerNames(LandscapeLayerNames);
+		auto LandscapeLayerWeightCall = [&LandscapeLayerNames](const FString& LayerName) -> FString
+		{
+			for (int32 Slot = 0; Slot < LandscapeLayerNames.Num(); ++Slot)
+			{
+				if (LandscapeLayerNames[Slot] == LayerName)
+				{
+					return "LandscapeGraphLayerWeight(" + std::to_string(Slot) + "u)";
+				}
+			}
+			return "0.0f"; // 슬롯 한도(8)를 넘은 레이어
+		};
+
 		if (bUsesLandscapeNodes)
 		{
 			OutSource += "#if !VF_LANDSCAPE\n";
 			OutSource += "float LandscapeGraphLayerWeight(uint Index) { return Index == 0u ? 1.0f : 0.0f; }\n";
-			OutSource += "float4 LandscapeGraphLayerSample(uint Index, float3 WorldPosition) { return float4(1, 1, 1, 1); }\n";
-			OutSource += "float2 LandscapeGraphLayerCoords(float3 WorldPosition) { return WorldPosition.xy; }\n";
+			OutSource += "float2 LandscapeGraphLayerCoords(float3 WorldPosition, float4 Mapping) { return WorldPosition.xy / (Mapping.x > 0.0f ? Mapping.x : 1.0f); }\n";
 			OutSource += "#endif\n";
 		}
 
@@ -666,17 +681,81 @@ namespace
 			case EMaterialExpressionType::Noise:
 				OutSource += "    float " + Variable + " = MaterialGraphNoise2D(" + A + ");\n";
 				break;
-			case EMaterialExpressionType::LandscapeLayerWeight:
 			case EMaterialExpressionType::LandscapeLayerSample:
-			case EMaterialExpressionType::LandscapeLayerCoords:
 			{
-				const FString LayerIndex = std::to_string(std::clamp(static_cast<int32>(std::lround(Node->ScalarValue)), 0, 3)) + "u";
-				if (Node->Type == EMaterialExpressionType::LandscapeLayerWeight)
-					OutSource += "    float " + Variable + " = LandscapeGraphLayerWeight(" + LayerIndex + ");\n";
-				else if (Node->Type == EMaterialExpressionType::LandscapeLayerSample)
-					OutSource += "    float4 " + Variable + " = LandscapeGraphLayerSample(" + LayerIndex + ", WorldPosition);\n";
+				OutSource += "    float " + Variable + " = " + LandscapeLayerWeightCall(LandscapeMaterialLayers::GetNodeLayerName(*Node)) + ";\n";
+				break;
+			}
+			case EMaterialExpressionType::LandscapeLayerWeight:
+			{
+				// UE: Base + Layer * Weight. Base가 없으면 0 → 여러 개를 체인으로 이으면 가중합
+				const FString Base = A.empty() ? "((" + FString(HlslType) + ")0)" : A;
+				OutSource += "    " + FString(HlslType) + " " + Variable + " = " + Base + " + (" + B + ") * " +
+					LandscapeLayerWeightCall(LandscapeMaterialLayers::GetNodeLayerName(*Node)) + ";\n";
+				break;
+			}
+			case EMaterialExpressionType::LandscapeLayerCoords:
+				OutSource += "    float2 " + Variable + " = LandscapeGraphLayerCoords(WorldPosition, float4(" +
+					HlslFloat(Node->VectorValue.X) + ", " + HlslFloat(Node->VectorValue.Y) + ", " +
+					HlslFloat(Node->VectorValue.Z) + ", " + HlslFloat(Node->VectorValue.W) + "));\n";
+				break;
+			case EMaterialExpressionType::LandscapeLayerBlend:
+			{
+				// UE LandscapeLayerBlend: Weight/Height 레이어를 먼저 가중합 → Alpha 레이어를 순서대로 lerp로 덮는다
+				const float Modes[4] = { Node->VectorValue.X, Node->VectorValue.Y, Node->VectorValue.Z, Node->VectorValue.W };
+				FString SumTerms;
+				FString BlendTerms;
+				bool bHasHeight = false;
+				std::vector<int32> AlphaLayers;
+				for (int32 Layer = 0; Layer < 4; ++Layer)
+				{
+					const FString LayerValue = GetGraphInputVariable(Material, Node->Id, Layer, OutputType);
+					if (LayerValue.empty())
+					{
+						continue;
+					}
+					const FString Weight = Variable + "_W" + std::to_string(Layer);
+					OutSource += "    float " + Weight + " = " + LandscapeLayerWeightCall(LandscapeMaterialLayers::GetNodeLayerName(*Node, Layer)) + ";\n";
+
+					const int32 Mode = std::clamp(static_cast<int32>(std::lround(Modes[Layer])), 0, 2);
+					if (Mode == 1)
+					{
+						AlphaLayers.push_back(Layer);
+						continue;
+					}
+					if (Mode == 2)
+					{
+						// UE LB_HeightBlend: clamp(lerp(-1, 1, w) + h, 0.0001, 1) 후 전체 정규화. 높이 입력이 없으면 0.5
+						FString Height = GetGraphInputVariable(Material, Node->Id, 4 + Layer);
+						if (Height.empty())
+						{
+							Height = "0.5f";
+						}
+						OutSource += "    " + Weight + " = clamp(lerp(-1.0f, 1.0f, " + Weight + ") + " + Height + ", 0.0001f, 1.0f);\n";
+						bHasHeight = true;
+					}
+					SumTerms += (SumTerms.empty() ? "" : " + ") + Weight;
+					BlendTerms += (BlendTerms.empty() ? "" : " + ") + ("(" + LayerValue + ") * " + Weight);
+				}
+
+				const FString Zero = "((" + FString(HlslType) + ")0)";
+				if (BlendTerms.empty())
+				{
+					OutSource += "    " + FString(HlslType) + " " + Variable + " = " + Zero + ";\n";
+				}
+				else if (bHasHeight)
+				{
+					OutSource += "    " + FString(HlslType) + " " + Variable + " = (" + BlendTerms + ") / max(" + SumTerms + ", 0.0001f);\n";
+				}
 				else
-					OutSource += "    float2 " + Variable + " = LandscapeGraphLayerCoords(WorldPosition);\n";
+				{
+					OutSource += "    " + FString(HlslType) + " " + Variable + " = " + BlendTerms + ";\n";
+				}
+				for (const int32 Layer : AlphaLayers)
+				{
+					OutSource += "    " + Variable + " = lerp(" + Variable + ", " + GetGraphInputVariable(Material, Node->Id, Layer, OutputType) +
+						", " + Variable + "_W" + std::to_string(Layer) + ");\n";
+				}
 				break;
 			}
 			case EMaterialExpressionType::Clamp:

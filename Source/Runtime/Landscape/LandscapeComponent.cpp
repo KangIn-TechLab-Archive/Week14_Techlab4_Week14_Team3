@@ -17,8 +17,7 @@ ULandscapeComponent::~ULandscapeComponent()
 
 	delete HeightmapTexture;
 	HeightmapTexture = nullptr;
-	delete WeightmapTexture;
-	WeightmapTexture = nullptr;
+	ReleaseWeightmaps();
 }
 
 ULandscapeInfo* ULandscapeComponent::GetLandscapeInfo() const
@@ -57,4 +56,69 @@ void ULandscapeComponent::OnUnregister()
 		Info->UnregisterActorComponent(this);
 	}
 	Super::OnUnregister();
+}
+
+void ULandscapeComponent::ReleaseWeightmaps()
+{
+	for (UTexture2D* Texture : WeightmapTextures)
+	{
+		delete Texture;
+	}
+	WeightmapTextures.Empty();
+	WeightmapLayerAllocations.Empty();
+	bWeightmapsBuilt = false;
+}
+
+void ULandscapeComponent::RebuildWeightmapTextures()
+{
+	ReleaseWeightmaps();
+
+	const int32 Size = ComponentSizeQuads + 1;
+	const int32 NumVerts = Size * Size;
+	TArray<const FLandscapeComponentLayerWeights*> UsedLayers;
+	for (const FLandscapeComponentLayerWeights& Layer : LayerWeights)
+	{
+		if (!Layer.LayerInfo || Layer.Weights.Num() != NumVerts)
+		{
+			continue;
+		}
+		const bool bPainted = std::any_of(Layer.Weights.begin(), Layer.Weights.end(), [](uint8 W) { return W != 0; });
+		if (!bPainted)
+		{
+			continue;
+		}
+		if (UsedLayers.Num() >= LandscapeMaxComponentLayers)
+		{
+			KRS_LOG(Warning, "[Landscape] Component ({}, {}) uses more than {} layers, extra layers are dropped",
+				SectionBaseX, SectionBaseY, LandscapeMaxComponentLayers);
+			break;
+		}
+		UsedLayers.Add(&Layer);
+	}
+
+	const int32 NumTextures = (UsedLayers.Num() + 3) / 4;
+	for (int32 TextureIndex = 0; TextureIndex < NumTextures; ++TextureIndex)
+	{
+		std::vector<uint8> Pixels(static_cast<size_t>(NumVerts) * 4, 0);
+		for (int32 Channel = 0; Channel < 4; ++Channel)
+		{
+			const int32 LayerIndex = TextureIndex * 4 + Channel;
+			if (LayerIndex >= UsedLayers.Num())
+			{
+				break;
+			}
+			const TArray<uint8>& Weights = UsedLayers[LayerIndex]->Weights;
+			for (int32 i = 0; i < NumVerts; ++i)
+			{
+				Pixels[static_cast<size_t>(i) * 4 + Channel] = Weights[i];
+			}
+
+			FWeightmapLayerAllocationInfo& Allocation = WeightmapLayerAllocations.AddDefaulted_GetRef();
+			Allocation.LayerInfo = UsedLayers[LayerIndex]->LayerInfo;
+			Allocation.WeightmapTextureIndex = static_cast<uint8>(TextureIndex);
+			Allocation.WeightmapTextureChannel = static_cast<uint8>(Channel);
+		}
+		WeightmapTextures.Add(LandscapeRender::CreateWeightmapTexture(Pixels, Size));
+	}
+	bWeightmapsBuilt = true;
 }

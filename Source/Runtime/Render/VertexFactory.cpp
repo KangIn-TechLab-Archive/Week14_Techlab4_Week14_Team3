@@ -108,21 +108,12 @@ void FLandscapeVertexFactory::Bind() const
 {
 	FVertexFactory::Bind();
 	RenderCommand::BindShaderResource(LandscapeHeightmapSlot, Heightmap, EShaderBindFlagBits::Vertex);
-	if (Weightmap)
+	for (int32 i = 0; i < LandscapeMaxWeightmaps; ++i)
 	{
-		RenderCommand::BindShaderResource(LandscapeWeightmapSlot, Weightmap, EShaderBindFlagBits::Pixel);
-	}
-	for (int32 i = 0; i < LandscapeNumLayers; ++i)
-	{
-		if (LayerAlbedo[i])
+		if (Weightmaps[i])
 		{
-			RenderCommand::BindShaderResource(LandscapeLayerAlbedoSlot + i, LayerAlbedo[i], EShaderBindFlagBits::Pixel);
-		}
-		if (LayerNormal[i])
-		{
-			RenderCommand::BindShaderResource(LandscapeLayerNormalSlot + i, LayerNormal[i], EShaderBindFlagBits::Pixel);
+			RenderCommand::BindShaderResource(LandscapeWeightmapSlot + i, Weightmaps[i], EShaderBindFlagBits::Pixel);
 		}
 	}
-	RenderCommand::BindSamplerState(LandscapeLayerSamplerSlot, ESamplerState::LinearWrap, EShaderBindFlagBits::Pixel);
 	RenderCommand::BindConstantBuffer(LandscapeParamsSlot, Params, EShaderBindFlagBits::Vertex | EShaderBindFlagBits::Pixel);
 }

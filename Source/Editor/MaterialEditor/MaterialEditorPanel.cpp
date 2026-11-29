@@ -145,6 +145,8 @@ namespace
 			return "Landscape Layer Sample";
 		case EMaterialExpressionType::LandscapeLayerCoords:
 			return "Landscape Layer Coords";
+		case EMaterialExpressionType::LandscapeLayerBlend:
+			return "Landscape Layer Blend";
 		case EMaterialExpressionType::MaterialOutput:
 			return "Material Output";
 		default:
@@ -283,6 +285,10 @@ namespace
 			return GetConnectedType(0) == EMaterialValueType::Unknown
 				? FString("scalar or input type")
 				: FString(GetMaterialValueTypeName(GetConnectedType(0)));
+		case EMaterialExpressionType::LandscapeLayerWeight:
+			return "numeric";
+		case EMaterialExpressionType::LandscapeLayerBlend:
+			return PinIndex >= 4 ? FString("float") : FString("numeric");
 		case EMaterialExpressionType::MaterialOutput:
 			switch (PinIndex)
 			{
@@ -332,14 +338,25 @@ namespace
 		}
 	}
 
-	// Landscape 노드의 레이어 번호(ScalarValue)를 이름으로 고르는 콤보. 바뀌면 true
-	bool EditLandscapeLayerIndex(float& ScalarValue)
+	// Landscape 노드가 참조하는 레이어 이름 (UE: Layer Name). 랜드스케이프의 Layer Info 이름과 같아야 그 레이어 가중치를 읽는다. 바뀌면 true
+	bool EditLandscapeLayerName(const char* Label, const FString& Current, FString& OutName)
 	{
-		static const char* LayerNames[] = { "Grass (R)", "Dirt (G)", "Rock (B)", "Snow (A)" };
-		int32 Index = std::clamp(static_cast<int32>(std::lround(ScalarValue)), 0, 3);
-		if (ImGui::Combo("Layer", &Index, LayerNames, IM_ARRAYSIZE(LayerNames)))
+		char Buffer[64]{};
+		strncpy_s(Buffer, Current.c_str(), _TRUNCATE);
+		if (ImGui::InputText(Label, Buffer, sizeof(Buffer)))
 		{
-			ScalarValue = static_cast<float>(Index);
+			OutName = Buffer;
+			return true;
+		}
+		return false;
+	}
+
+	bool EditLandscapeNodeLayerName(FMaterialExpressionNode& Node)
+	{
+		FString Name;
+		if (EditLandscapeLayerName("Layer", LandscapeMaterialLayers::GetNodeLayerName(Node), Name))
+		{
+			Node.ParameterName = Name;
 			return true;
 		}
 		return false;
@@ -888,6 +905,7 @@ void FMaterialEditorPanel::DrawMaterialGraphPalette(UMaterial& Material)
 
 	if (ImGui::TreeNodeEx("Landscape", ImGuiTreeNodeFlags_DefaultOpen))
 	{
+		AddItem("Landscape Layer Blend", EMaterialExpressionType::LandscapeLayerBlend);
 		AddItem("Landscape Layer Weight", EMaterialExpressionType::LandscapeLayerWeight);
 		AddItem("Landscape Layer Sample", EMaterialExpressionType::LandscapeLayerSample);
 		AddItem("Landscape Layer Coords", EMaterialExpressionType::LandscapeLayerCoords);
@@ -1176,7 +1194,9 @@ void FMaterialEditorPanel::DrawMaterialGraphCanvas(UMaterial& Material)
 		{
 			ImGui::PushID(Node.Id);
 
-			ImGui::SetCursorScreenPos({ Min.x + 10.0f * Scale, Min.y + 55.0f * Scale });
+			// 입력 핀이 있는 노드(Landscape Layer Weight)는 핀 행 아래에 값을 둔다. 핀 0개면 55로 기존과 같다
+			ImGui::SetCursorScreenPos({ Min.x + 10.0f * Scale,
+				Min.y + (55.0f + Material.GetExpressionInputPinCount(Node.Type) * 25.0f) * Scale });
 			ImGui::SetNextItemWidth((NodeSize.x - 20.0f) * Scale);
 
 			bool bValueChanged = false;
@@ -1190,7 +1210,7 @@ void FMaterialEditorPanel::DrawMaterialGraphCanvas(UMaterial& Material)
 
 			case EMaterialExpressionType::LandscapeLayerWeight:
 			case EMaterialExpressionType::LandscapeLayerSample:
-				bValueChanged = EditLandscapeLayerIndex(Node.ScalarValue);
+				bValueChanged = EditLandscapeNodeLayerName(Node);
 				break;
 
 			case EMaterialExpressionType::Constant2Vector:
@@ -1469,11 +1489,51 @@ void FMaterialEditorPanel::DrawMaterialGraphDetails(UMaterial& Material)
 
 	case EMaterialExpressionType::LandscapeLayerWeight:
 	case EMaterialExpressionType::LandscapeLayerSample:
-		if (EditLandscapeLayerIndex(Selected->ScalarValue))
+		if (EditLandscapeNodeLayerName(*Selected))
 		{
 			MarkMaterialChanged();
 		}
 		break;
+
+	case EMaterialExpressionType::LandscapeLayerCoords:
+	{
+		bool bChanged = false;
+		bChanged |= ImGui::DragFloat("Mapping Scale", &Selected->VectorValue.X, 0.1f, 0.0f, 1024.0f, "%.2f (0 = Actor)");
+		bChanged |= ImGui::DragFloat("Mapping Rotation", &Selected->VectorValue.Y, 1.0f, -360.0f, 360.0f, "%.1f deg");
+		bChanged |= ImGui::DragFloat("Mapping Pan U", &Selected->VectorValue.Z, 0.01f);
+		bChanged |= ImGui::DragFloat("Mapping Pan V", &Selected->VectorValue.W, 0.01f);
+		if (bChanged)
+		{
+			MarkMaterialChanged();
+		}
+		break;
+	}
+
+	case EMaterialExpressionType::LandscapeLayerBlend:
+	{
+		// UE Layer Blend의 Layers 배열: 레이어마다 이름 + 블렌드 방식. 입력 핀 Layer N / Height N과 순서가 같다
+		static const char* BlendModes[] = { "Weight Blend", "Alpha Blend", "Height Blend" };
+		float* Modes = &Selected->VectorValue.X;
+		for (int32 Layer = 0; Layer < 4; ++Layer)
+		{
+			ImGui::PushID(Layer);
+			ImGui::SeparatorText(("Layer " + std::to_string(Layer + 1)).c_str());
+			FString Name;
+			if (EditLandscapeLayerName("Name", LandscapeMaterialLayers::GetNodeLayerName(*Selected, Layer), Name))
+			{
+				LandscapeMaterialLayers::SetBlendLayerName(*Selected, Layer, Name);
+				MarkMaterialChanged();
+			}
+			int32 Mode = std::clamp(static_cast<int32>(std::lround(Modes[Layer])), 0, 2);
+			if (ImGui::Combo("Blend", &Mode, BlendModes, IM_ARRAYSIZE(BlendModes)))
+			{
+				Modes[Layer] = static_cast<float>(Mode);
+				MarkMaterialChanged();
+			}
+			ImGui::PopID();
+		}
+		break;
+	}
 
 	case EMaterialExpressionType::Constant2Vector:
 		if (ImGui::DragFloat2("Value", &Selected->VectorValue.X, 0.01f))

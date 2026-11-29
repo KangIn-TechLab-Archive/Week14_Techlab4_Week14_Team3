@@ -28,6 +28,7 @@ class UBlendSpace1D;
 class UBlendSpace2D;
 class UParticleSystem;
 class UPhysicsAsset;
+class ULandscapeLayerInfoObject;
 struct FSkeletalMaterialSlot;
 
 namespace fs = std::filesystem;
@@ -96,6 +97,7 @@ public:
 	static UParticleSystem* LoadParticleSystem(const FString& Path);
 	static UPhysicsAsset* LoadPhysicsAsset(const FString& Path, FString& OutError);
 	static void RegisterPhysicsAsset(const FString& Path, UPhysicsAsset* Asset);
+	static ULandscapeLayerInfoObject* LoadLandscapeLayerInfo(const FString& Path);
 	static UMaterialInterface* LoadMaterialAsset(const FString& AssetPath);
 	static bool SaveMaterialAsset(const FString& AssetPath, const UMaterialInterface& Material);
 	static void RegisterMaterialAsset(const FString& AssetPath, UMaterialInterface* Material);
@@ -121,6 +123,7 @@ private:
 	TMap<FString, UBlendSpace1D*> BlendSpaceMap;
 	TMap<FString, UBlendSpace2D*> BlendSpace2DMap;
 	TMap<FString, UParticleSystem*> ParticleSystemMap;
+	TMap<FString, ULandscapeLayerInfoObject*> LandscapeLayerInfoMap;
 	struct FLoadedPhysicsAsset
 	{
 		UPhysicsAsset* Asset = nullptr;

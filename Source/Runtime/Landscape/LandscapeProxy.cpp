@@ -5,9 +5,46 @@
 #include "LandscapeDataAccess.h"
 #include "LandscapeHeightfieldCollisionComponent.h"
 #include "LandscapeInfo.h"
+#include "LandscapeLayerInfoObject.h"
 #include "LandscapeRender.h"
 #include "Render/Texture2D.h"
 #include <algorithm>
+
+namespace
+{
+	// UE 페인트 규칙: bNoWeightBlend가 아닌 레이어들의 합을 정점마다 255로 맞춘다 (셰이더는 정규화하지 않는다)
+	void NormalizeLayerWeights(TArray<FLandscapeComponentLayerWeights>& Layers)
+	{
+		if (Layers.IsEmpty())
+		{
+			return;
+		}
+		const int32 NumVerts = Layers[0].Weights.Num();
+		for (int32 i = 0; i < NumVerts; ++i)
+		{
+			int32 Sum = 0;
+			for (const FLandscapeComponentLayerWeights& Layer : Layers)
+			{
+				if (Layer.LayerInfo && !Layer.LayerInfo->bNoWeightBlend && Layer.Weights.IsValidIndex(i))
+				{
+					Sum += Layer.Weights[i];
+				}
+			}
+			if (Sum == 0 || Sum == 255)
+			{
+				continue;
+			}
+			const float Scale = 255.0f / static_cast<float>(Sum);
+			for (FLandscapeComponentLayerWeights& Layer : Layers)
+			{
+				if (Layer.LayerInfo && !Layer.LayerInfo->bNoWeightBlend && Layer.Weights.IsValidIndex(i))
+				{
+					Layer.Weights[i] = static_cast<uint8>(std::min(255.0f, static_cast<float>(Layer.Weights[i]) * Scale + 0.5f));
+				}
+			}
+		}
+	}
+}
 
 ULandscapeInfo* ALandscapeProxy::CreateLandscapeInfo()
 {
@@ -105,7 +142,8 @@ void ALandscapeProxy::PostEditChangeProperty(const FProperty& Property)
 	// 셰이더 입력만 바뀌는 속성: 프록시를 다시 만들지 않고 UpdateRenderState만 다시 탄다
 	static const char* RenderOnlyProperties[] = {
 		"bDebugLODColor", "bDebugSplat",
-		"GrassLayer", "DirtLayer", "RockLayer", "SnowLayer", "LayerTileSize", "LayerNormalStrength" };
+		"LayerTileSize",
+		"LayerMappingRotation", "LayerMappingPanU", "LayerMappingPanV" };
 	for (const char* Name : RenderOnlyProperties)
 	{
 		if (Property.Name == Name)
@@ -206,7 +244,7 @@ void ALandscapeProxy::BuildDerivedData()
 
 		ULandscapeComponent* Render = Collision->GetRenderComponent();
 		bNeedsHeightmap |= (Render && !Render->GetHeightmap());
-		bNeedsWeightmap |= (Render && !Render->GetWeightmap());
+		bNeedsWeightmap |= (Render && !Render->HasWeightmaps());
 	}
 
 	const bool bNeedsGrid = bNeedsHeightmap || bNeedsWeightmap;
@@ -238,7 +276,8 @@ void ALandscapeProxy::BuildDerivedData()
 	}
 
 	TArray<uint8> GridWeights;
-	if (bNeedsWeightmap && !GridHeights.IsEmpty())
+	const bool bHasTargetLayers = std::any_of(TargetLayers.begin(), TargetLayers.end(), [](const ULandscapeLayerInfoObject* Info) { return Info != nullptr; });
+	if (bNeedsWeightmap && bHasTargetLayers && !GridHeights.IsEmpty())
 	{
 		bool bLoaded = false;
 		if (SplatSource == ELandscapeSplatSource::Texture)
@@ -290,12 +329,27 @@ void ALandscapeProxy::BuildDerivedData()
 				Render->ComponentSizeQuads + 1));
 		}
 
-		if (!Render->GetWeightmap() && !GridWeights.IsEmpty())
+		if (!Render->HasWeightmaps())
 		{
-			Render->SetWeightmapTexture(LandscapeRender::CreateWeightmapTexture(
-				GridWeights, GridSizeX, GridSizeY,
-				Render->SectionBaseX - GridMin.X, Render->SectionBaseY - GridMin.Y,
-				Render->ComponentSizeQuads + 1));
+			// Auto/PNG의 R,G,B,A 채널 → TargetLayers[0..3]의 레이어별 CPU 가중치 → 정규화 → 채널 할당 + 웨이트맵
+			Render->LayerWeights.Empty();
+			if (!GridWeights.IsEmpty())
+			{
+				const int32 Size = Render->ComponentSizeQuads + 1;
+				for (int32 Channel = 0; Channel < 4 && Channel < TargetLayers.Num(); ++Channel)
+				{
+					if (!TargetLayers[Channel])
+					{
+						continue;
+					}
+					FLandscapeComponentLayerWeights& Layer = Render->LayerWeights.AddDefaulted_GetRef();
+					Layer.LayerInfo = TargetLayers[Channel];
+					LandscapeRender::ExtractSectionChannel(GridWeights, GridSizeX, GridSizeY,
+						Render->SectionBaseX - GridMin.X, Render->SectionBaseY - GridMin.Y, Size, Channel, Layer.Weights);
+				}
+				NormalizeLayerWeights(Render->LayerWeights);
+			}
+			Render->RebuildWeightmapTextures();
 		}
 	}
 }
@@ -307,7 +361,7 @@ void ALandscapeProxy::RebuildWeightmaps()
 	{
 		if (Component)
 		{
-			Component->ReleaseWeightmap();
+			Component->ReleaseWeightmaps();
 		}
 	}
 	RegisterAllComponents();
@@ -328,4 +382,15 @@ void ALandscapeProxy::ClearLandscapeComponents()
 
 	LandscapeComponents.Empty();
 	CollisionComponents.Empty();
+}
+
+void ALandscapeProxy::RefreshLayerRenderState()
+{
+	for (ULandscapeComponent* Component : LandscapeComponents)
+	{
+		if (Component)
+		{
+			Component->MarkRenderStateDirty();
+		}
+	}
 }

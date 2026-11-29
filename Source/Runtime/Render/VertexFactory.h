@@ -16,11 +16,10 @@ inline constexpr uint32 SkinDeformBufferSlot = 15; // 정점 변형 델타 버�
 inline constexpr uint32 LandscapeHeightmapSlot = 19;	// VF_Landscape.hlsli의 t19
 inline constexpr uint32 LandscapeParamsSlot = 6;		// VF_Landscape.hlsli의 b6
 
-inline constexpr uint32 LandscapeWeightmapSlot = 20;	// VF_Landscape.hlsli의 t20 (픽셀)
-inline constexpr uint32 LandscapeLayerAlbedoSlot = 21;	// t21~t24 (픽셀)
-inline constexpr uint32 LandscapeLayerNormalSlot = 25;	// t25~t28 (픽셀)
-inline constexpr uint32 LandscapeLayerSamplerSlot = 4;	// s4 LinearWrap (픽셀)
-inline constexpr int32 LandscapeNumLayers = 4;
+inline constexpr uint32 LandscapeWeightmapSlot = 20;	// VF_Landscape.hlsli의 t20~t21 (픽셀). 웨이트맵 텍스처 최대 2장
+inline constexpr int32 LandscapeMaxWeightmaps = 2;
+inline constexpr int32 LandscapeMaxComponentLayers = LandscapeMaxWeightmaps * 4; // 컴포넌트당 칠할 수 있는 레이어 수
+inline constexpr int32 LandscapeMaxGraphLayers = 8; // 머티리얼 그래프 하나가 이름으로 참조할 수 있는 레이어 수
 
 enum class EVertexFactoryType : uint8
 {
@@ -156,24 +155,23 @@ private:
 class FLandscapeVertexFactory : public FVertexFactory
 {
 public:
-	void Init(FVertexBuffer* VB, FIndexBuffer* IB, UTexture2D* InHeightmap, UTexture2D* InWeightmap, FConstantBuffer* InParams)
+	void Init(FVertexBuffer* VB, FIndexBuffer* IB, UTexture2D* InHeightmap, const TArray<UTexture2D*>& InWeightmaps, FConstantBuffer* InParams)
 	{
 		VertexBuffer = VB;
 		IndexBuffer = IB;
 		Heightmap = InHeightmap;
-		Weightmap = InWeightmap;
+		for (int32 i = 0; i < LandscapeMaxWeightmaps; ++i)
+		{
+			Weightmaps[i] = InWeightmaps.IsValidIndex(i) ? InWeightmaps[i] : nullptr;
+		}
 		Params = InParams;
 	}
 	void SetIndexBuffer(FIndexBuffer* IB) { IndexBuffer = IB; }
-	void SetLayerAlbedo(int32 Index, UTexture2D* Texture) { LayerAlbedo[Index] = Texture; }
-	void SetLayerNormal(int32 Index, UTexture2D* Texture) { LayerNormal[Index] = Texture; }
 	EVertexFactoryType GetType() const override { return EVertexFactoryType::Landscape; }
 	void Bind() const override;
 
 private:
 	UTexture2D* Heightmap = nullptr;
-	UTexture2D* Weightmap = nullptr;
-	UTexture2D* LayerAlbedo[LandscapeNumLayers]{}; // AssetManager 소유 에셋 (삭제하지 않음)
-	UTexture2D* LayerNormal[LandscapeNumLayers]{};
+	UTexture2D* Weightmaps[LandscapeMaxWeightmaps]{}; // 컴포넌트 소유
 	FConstantBuffer* Params = nullptr;
 };

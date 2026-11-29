@@ -80,6 +80,10 @@ public:
 			bHeightmapImportError = false;
 			PendingSplatLandscape = nullptr;
 			PendingSplatPath.clear();
+			PendingLayerLandscape = nullptr;
+			PendingLayerIndex = -1;
+			PendingLayerPath.clear();
+			PendingLayerRebuildLandscape = nullptr;
 		}
 
 		TargetActors = std::move(Filtered);
@@ -148,6 +152,13 @@ private:
 	void ProcessPendingSplatMap();
 	ALandscapeProxy* PendingSplatLandscape = nullptr;
 	FString PendingSplatPath;
+
+	void DrawLandscapeTargetLayers(ALandscapeProxy* Landscape);
+	void ProcessPendingLandscapeLayers();
+	ALandscapeProxy* PendingLayerLandscape = nullptr;
+	int32 PendingLayerIndex = -1;       // TargetLayers.Num()이면 추가, 경로가 비면 삭제
+	FString PendingLayerPath;
+	ALandscapeProxy* PendingLayerRebuildLandscape = nullptr;
 
 	UWorld* World = nullptr;
 	FEditorUndoHistory* UndoHistory = nullptr;

@@ -28,6 +28,7 @@
 #include "Particles/ParticleSystem.h"
 #include "Particles/ParticleSystemFile.h"
 #include "Landscape/LandscapeHeightmapImport.h"
+#include "Landscape/LandscapeLayerInfoObject.h"
 #include "Particles/Module/ParticleModuleColor.h"
 #include "Particles/Module/ParticleModuleLifetime.h"
 #include "Particles/Module/ParticleModuleRequired.h"
@@ -627,6 +628,10 @@ namespace
 		{
 			return { "Sequence", IM_COL32(228, 96, 118, 255), true };
 		}
+		if (Ext == ".layerinfo")
+		{
+			return { "Layer Info", IM_COL32(120, 200, 90, 255), true };
+		}
 		if (Ext == ".particle")
 		{
 			return { "Particle", IM_COL32(242, 148, 56, 255), true };
@@ -1075,6 +1080,12 @@ void FContentDrawerPanel::RenderContents()
 				strcpy_s(NewAssetName, "NewParticleSystem");
 				bOpenCreateParticleSystem = true;
 			}
+			if (ImGui::MenuItem("Create Landscape Layer Info"))
+			{
+				strcpy_s(NewAssetName, "NewLayerInfo");
+				CreateAssetErrorMessage.clear();
+				bOpenCreateLandscapeLayerInfo = true;
+			}
 			if (ImGui::MenuItem("Create Material"))
 			{
 				strcpy_s(NewAssetName, "NewMaterial");
@@ -1158,6 +1169,7 @@ void FContentDrawerPanel::RenderContents()
 		}
 		if (bOpenCreateScene) { ImGui::OpenPopup("Create Scene"); bOpenCreateScene = false; }
 		if (bOpenCreateParticleSystem) { ImGui::OpenPopup("Create Particle System"); bOpenCreateParticleSystem = false; }
+		if (bOpenCreateLandscapeLayerInfo) { ImGui::OpenPopup("Create Landscape Layer Info"); bOpenCreateLandscapeLayerInfo = false; }
 		if (bOpenCreateMaterial) { ImGui::OpenPopup("Create Material"); bOpenCreateMaterial = false; }
 		if (bOpenCreateMaterialInstance) { ImGui::OpenPopup("Create Material Instance"); bOpenCreateMaterialInstance = false; }
 		if (bOpenCreateBlendSpace) { ImGui::OpenPopup("Create BlendSpace 1D"); bOpenCreateBlendSpace = false; }
@@ -1180,6 +1192,20 @@ void FContentDrawerPanel::RenderContents()
 			[](const fs::path& TargetPath, const FString&, FString& OutError)
 			{
 				return CreateEmptySceneFile(TargetPath, OutError);
+			});
+
+		DrawCreateAssetModal(
+			"Create Landscape Layer Info",
+			LandscapeLayerInfoFile::Extension,
+			CurrentPath,
+			NewAssetName,
+			CreateAssetErrorMessage,
+			false,
+			SkeletalMeshCandidates,
+			SelectedSkeletalMeshIndex,
+			[](const fs::path& TargetPath, const FString&, FString& OutError)
+			{
+				return LandscapeLayerInfoFile::CreateNew(TargetPath, OutError);
 			});
 
 		DrawCreateAssetModal(
@@ -1846,6 +1872,15 @@ void FContentDrawerPanel::RenderContents()
 					if (!bIsDirectory && ParticleSystemFile::IsParticleSystemPath(PathString) && ImGui::BeginDragDropSource())
 					{
 						ImGui::SetDragDropPayload(EditorDragDrop::ParticleSystem, PathString.c_str(), PathString.size() + 1);
+
+						ImGui::TextUnformatted(FilenameString.c_str());
+
+						ImGui::EndDragDropSource();
+					}
+					// 랜드스케이프 레이어 정보도 경로를 페이로드로 전달한다 (디테일 패널 Target Layers 슬롯)
+					if (!bIsDirectory && LandscapeLayerInfoFile::IsLayerInfoPath(PathString) && ImGui::BeginDragDropSource())
+					{
+						ImGui::SetDragDropPayload(EditorDragDrop::LandscapeLayerInfo, PathString.c_str(), PathString.size() + 1);
 
 						ImGui::TextUnformatted(FilenameString.c_str());
 

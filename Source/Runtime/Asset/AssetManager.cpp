@@ -37,6 +37,7 @@
 #include "Render/ImageLoader.h"
 #include "Asset/AssetLoadProfiler.h"
 #include "Core/Misc/Paths.h"
+#include "Landscape/LandscapeLayerInfoObject.h"
 #include <cctype>
 #include <limits>
 
@@ -1162,4 +1163,34 @@ FLODGenerateResult UAssetManager::GenerateStaticMeshLODs(UStaticMesh& Mesh, cons
 	Mesh.ScreenThresholds = Request.ScreenThresholds;
 	Mesh.RebuildRenderData();
 	return Result;
+}
+
+ULandscapeLayerInfoObject* UAssetManager::LoadLandscapeLayerInfo(const FString& Path)
+{
+	const FString Key = FAssetUtils::GetAssetKey(Path);
+	if (Key.empty() || !LandscapeLayerInfoFile::IsLayerInfoPath(Key))
+	{
+		return nullptr;
+	}
+	if (ULandscapeLayerInfoObject** Found = Get().LandscapeLayerInfoMap.Find(Key))
+	{
+		return *Found;
+	}
+
+	const FString FilePath = FAssetUtils::ResolveAssetFilePath(Key);
+	ULandscapeLayerInfoObject* Info = NewObject<ULandscapeLayerInfoObject>();
+	if (FilePath.empty() || !FJsonArchive::LoadObject(Info, FilePath))
+	{
+		KRS_LOG(Warning, "Failed to load Landscape Layer Info: {}", Path);
+		delete Info;
+		return nullptr;
+	}
+	Info->SetAssetPath(Key);
+	// 파일에 이름이 비어 있으면 파일 이름을 레이어 이름으로 쓴다
+	if (Info->LayerName.empty())
+	{
+		Info->LayerName = FPaths::ToUtf8(FPaths::FromUtf8(Key).stem());
+	}
+	Get().LandscapeLayerInfoMap[Key] = Info;
+	return Info;
 }

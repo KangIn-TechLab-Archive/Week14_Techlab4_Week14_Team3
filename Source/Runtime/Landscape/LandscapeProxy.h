@@ -15,6 +15,7 @@ class ULandscapeComponent;
 class ALandscape;
 class ULandscapeInfo;
 class UMaterialInterface;
+class ULandscapeLayerInfoObject;
 
 UCLASS()
 class ALandscapeProxy : public AActor
@@ -56,20 +57,18 @@ public:
 	UPROPERTY(EditAnywhere)
 	float SplatSlopeFull = 45.0f; // 이 경사 이상은 바위 100%
 
-	// 레이어 머티리얼: R=잔디, G=흙, B=바위, A=눈. 텍스처 슬롯 0 = Albedo, BaseColor = 틴트.
-	// 비어 있으면 디버그 색으로 대체. LandscapeMaterial에 그래프가 있으면 블렌딩은 그래프가 맡는다
+	// UE TargetLayers: 이 랜드스케이프에 칠할 수 있는 레이어 목록. 머티리얼 그래프 Landscape 노드가 LayerName으로 찾는다.
+	// Auto/PNG Splat의 R,G,B,A 채널은 앞의 4개 레이어에 들어간다. 디테일 패널의 Target Layers 섹션에서 편집
+	UPROPERTY()
+	TArray<ULandscapeLayerInfoObject*> TargetLayers;
 	UPROPERTY(EditAnywhere)
-	UMaterialInterface* GrassLayer = nullptr;
+	float LayerTileSize = 8.0f; // Landscape Layer Coords(Mapping Scale 0)의 기본 타일 크기 (쿼드)
 	UPROPERTY(EditAnywhere)
-	UMaterialInterface* DirtLayer = nullptr;
+	float LayerMappingRotation = 0.0f; // 레이어 UV 회전 (도). UE LandscapeLayerCoords::MappingRotation
 	UPROPERTY(EditAnywhere)
-	UMaterialInterface* RockLayer = nullptr;
+	float LayerMappingPanU = 0.0f; // 레이어 UV 이동 (타일 단위). UE MappingPanU
 	UPROPERTY(EditAnywhere)
-	UMaterialInterface* SnowLayer = nullptr;
-	UPROPERTY(EditAnywhere)
-	float LayerTileSize = 8.0f; // 레이어 텍스처 한 장이 덮는 월드 거리 (스케일 1 = 쿼드 8칸)
-	UPROPERTY(EditAnywhere)
-	float LayerNormalStrength = 1.0f; // 레이어 노멀맵 세기 (0 = 지형 노멀만, 1 = 텍스처 그대로)
+	float LayerMappingPanV = 0.0f; // UE MappingPanV
 
 	UPROPERTY()
 	TArray<ULandscapeComponent*> LandscapeComponents;
@@ -95,11 +94,15 @@ public:
 	void FlushPendingWeightmapRebuild();
 
 	void SetSplatMap(const FString& AssetPath);
+
+	// TargetLayers나 레이어 설정이 바뀌었을 때: 레이어 가중치·웨이트맵을 다시 만든다
+	void RebuildWeightmaps();
+	// 레이어 이름/디버그 색만 바뀌었을 때: 셰이더 파라미터만 다시 계산한다
+	void RefreshLayerRenderState();
 private:
 	void DestroyLandscapeInfo();
 	void RebuildComponentReferences();
 	void BuildDerivedData();
-	void RebuildWeightmaps();
 	void ClearLandscapeComponents();
 
 	bool bWeightmapRebuildPending = false;

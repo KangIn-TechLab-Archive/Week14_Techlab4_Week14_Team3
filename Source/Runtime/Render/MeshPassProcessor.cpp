@@ -126,7 +126,7 @@ namespace
 
 		for (int32 Index = 0; Index < Material.GraphTextures.Num(); ++Index)
 		{
-			Resources.Add({ 2u + static_cast<uint32>(Index), EShaderBindFlagBits::Pixel, Material.GraphTextures[Index], nullptr });
+			Resources.Add({ GetMaterialGraphTextureSlot(Index), EShaderBindFlagBits::Pixel, Material.GraphTextures[Index], nullptr });
 		}
 
 		FMeshDrawConstantBuffer& CB = ConstantBuffers.AddDefaulted_GetRef();

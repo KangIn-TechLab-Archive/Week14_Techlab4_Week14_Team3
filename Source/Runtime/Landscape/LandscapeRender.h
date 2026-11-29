@@ -35,7 +35,11 @@ namespace LandscapeRender
 
 	bool LoadSplatWeightsFromImage(const FString& Path, int32 SizeX, int32 SizeY, TArray<uint8>& OutWeights, FString& OutError);
 
-	UTexture2D* CreateWeightmapTexture(const TArray<uint8>& Weights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts);
+	// 전체 지형 RGBA 가중치(SizeX × SizeY)에서 한 섹션의 채널 하나를 정점 Size²개 배열로 꺼낸다 (Auto/PNG → 레이어별 CPU 원본)
+	void ExtractSectionChannel(const TArray<uint8>& GridWeights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 Size, int32 Channel, TArray<uint8>& OutWeights);
+
+	// RGBA8 픽셀(정점 Size²개) → 웨이트맵 텍스처 1장
+	UTexture2D* CreateWeightmapTexture(const std::vector<uint8>& Pixels, int32 Size);
 }
 
 struct FLandscapeVertex
@@ -55,13 +59,20 @@ struct FLandscapeShaderParams
 	float DebugLODColor = 0.0f;
 	int32 HeightmapOffsetX = 0;
 	int32 HeightmapOffsetY = 0;
-	int32 DebugSplat = 0;   // HLSL LandscapeHeightmapOffset.z
-	int32 LayerMask = 0;    // HLSL LandscapeHeightmapOffset.w. bit i: Albedo 있음, bit 4+i: Normal 있음, bit 8+i: Normal Y 반전
+	int32 DebugSplat = 0;     // HLSL LandscapeHeightmapOffset.z
+	int32 NumWeightmaps = 0;  // HLSL LandscapeHeightmapOffset.w. 이 컴포넌트의 웨이트맵 텍스처 수 (0~2)
 	float NeighborLODs[4]{};
-	float LayerTileSize = 8.0f;      // HLSL LandscapeLayerParams.x
-	float LayerNormalStrength = 1.0f; // HLSL LandscapeLayerParams.y
-	float Pad2[2]{};
-	float LayerTints[4][4]{};   // HLSL LandscapeLayerTints[4]. 레이어 머티리얼 BaseColor (선형)
+	float LayerTileSize = 8.0f;      // HLSL LandscapeLayerParams.x (쿼드 단위)
+	float LayerParamsPad = 0.0f;     // HLSL LandscapeLayerParams.y (미사용)
+	float SectionBaseX = 0.0f;       // HLSL LandscapeLayerParams.z. 랜드스케이프 안에서 이 섹션의 시작 쿼드
+	float SectionBaseY = 0.0f;       // HLSL LandscapeLayerParams.w
+	float LayerMapping[4]{ 1.0f, 0.0f, 0.0f, 0.0f }; // HLSL LandscapeLayerMapping. x: cos, y: sin, z: PanU, w: PanV
+	// 머티리얼 그래프 레이어 슬롯(이름 순서)마다 어느 웨이트맵의 어느 채널인지: 가중치 = dot(W0, Mask0[슬롯]) + dot(W1, Mask1[슬롯])
+	// UE LayerMask_<이름> 파라미터. 이 컴포넌트에 칠해지지 않은 레이어는 0
+	float LayerMasks0[LandscapeMaxGraphLayers][4]{};
+	float LayerMasks1[LandscapeMaxGraphLayers][4]{};
+	// 웨이트맵 채널(텍스처*4+채널)마다 레이어 디버그 색 (UE LayerUsageDebugColor)
+	float ChannelDebugColors[LandscapeMaxComponentLayers][4]{};
 };
 static_assert(sizeof(FLandscapeShaderParams) % 16 == 0);
 

@@ -7,6 +7,7 @@
 #include "Animation/AnimSequenceFile.h"
 #include "Particles/ParticleSystem.h"
 #include "Particles/ParticleSystemFile.h"
+#include "Landscape/LandscapeLayerInfoObject.h"
 
 
 FJsonArchiveInputFormatter::FJsonArchiveInputFormatter(FArchive& InInner)
@@ -251,6 +252,19 @@ void FJsonArchiveInputFormatter::Serialize(UObject*& Value)
         else
         {
             KRS_LOG(Warning, "Load: particle system '{}' not found, keeping default", AssetPath);
+        }
+        return;
+    }
+
+    if (LandscapeLayerInfoFile::IsLayerInfoPath(AssetPath))
+    {
+        if (ULandscapeLayerInfoObject* LayerInfo = UAssetManager::LoadLandscapeLayerInfo(AssetPath))
+        {
+            Value = LayerInfo;
+        }
+        else
+        {
+            KRS_LOG(Warning, "Load: landscape layer info '{}' not found, keeping default", AssetPath);
         }
         return;
     }

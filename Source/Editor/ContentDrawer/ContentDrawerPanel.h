@@ -81,6 +81,7 @@ private:
 	bool bOpenCreateFolder = false;
 	bool bOpenCreateScene = false;
 	bool bOpenCreateParticleSystem = false;
+	bool bOpenCreateLandscapeLayerInfo = false;
 	bool bOpenCreateMaterial = false;
 	bool bOpenCreateMaterialInstance = false;
 	bool bOpenCreateBlendSpace = false;

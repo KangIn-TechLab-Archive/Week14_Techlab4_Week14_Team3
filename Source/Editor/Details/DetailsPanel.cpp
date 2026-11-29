@@ -30,6 +30,7 @@
 #include "Particles/ParticleSystemFile.h"
 #include "Landscape/LandscapeProxy.h"
 #include "Landscape/LandscapeHeightmapImport.h"
+#include "Landscape/LandscapeLayerInfoObject.h"
 
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Animation/AnimSequence.h"
@@ -4491,6 +4492,7 @@ void FDetailsPanel::OnRender()
 
 		ProcessPendingHeightmapImport();
 		ProcessPendingSplatMap();
+		ProcessPendingLandscapeLayers();
 	}
 	else if (bPendingEditCommit)
 	{
@@ -4577,6 +4579,165 @@ void FDetailsPanel::DrawLandscapeImportSlot(ALandscapeProxy* Landscape)
 	}
 
 	EndPropertyGridTable();
+
+	DrawLandscapeTargetLayers(Landscape);
+}
+
+// UE Landscape 모드의 Target Layers 목록: 레이어 정보(.layerinfo) 에셋을 끌어다 놓아 추가/교체하고, 레이어 자체 설정(이름·디버그 색)도 여기서 고친다
+void FDetailsPanel::DrawLandscapeTargetLayers(ALandscapeProxy* Landscape)
+{
+	if (!ImGui::CollapsingHeader("Target Layers", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		return;
+	}
+	ImGui::TextDisabled("R,G,B,A of the Auto/PNG splat fill layers 1-4");
+
+	auto AcceptLayerInfoDrop = [](FString& OutPath)
+	{
+		bool bDropped = false;
+		if (ImGui::BeginDragDropTarget())
+		{
+			if (const ImGuiPayload* Payload = ImGui::AcceptDragDropPayload(EditorDragDrop::LandscapeLayerInfo))
+			{
+				OutPath = static_cast<const char*>(Payload->Data);
+				bDropped = true;
+			}
+			ImGui::EndDragDropTarget();
+		}
+		return bDropped;
+	};
+
+	const float ClearWidth = ImGui::GetFrameHeight();
+	for (int32 Index = 0; Index < Landscape->TargetLayers.Num(); ++Index)
+	{
+		ULandscapeLayerInfoObject* Info = Landscape->TargetLayers[Index];
+		ImGui::PushID(Index);
+
+		const FString Label = std::format("{}. {}", Index + 1, Info ? Info->LayerName : FString("(None - drop .layerinfo)"));
+		ImGui::Button(Label.c_str(), ImVec2(-(ClearWidth + ImGui::GetStyle().ItemSpacing.x), 0.0f));
+		if (Info && ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("%s", Info->GetAssetPath().c_str());
+		}
+		FString DroppedPath;
+		if (AcceptLayerInfoDrop(DroppedPath))
+		{
+			PendingLayerLandscape = Landscape;
+			PendingLayerIndex = Index;
+			PendingLayerPath = DroppedPath;
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("X", ImVec2(ClearWidth, 0.0f)))
+		{
+			PendingLayerLandscape = Landscape;
+			PendingLayerIndex = Index;
+			PendingLayerPath.clear(); // 빈 경로 = 삭제
+		}
+
+		// 레이어 정보 에셋 자체의 설정 (여러 랜드스케이프가 같이 쓰는 에셋이라 바로 파일에 저장한다)
+		if (Info)
+		{
+			ImGui::Indent();
+			char NameBuffer[64]{};
+			strncpy_s(NameBuffer, Info->LayerName.c_str(), _TRUNCATE);
+			if (ImGui::InputText("Layer Name", NameBuffer, sizeof(NameBuffer)))
+			{
+				Info->LayerName = NameBuffer;
+				Landscape->RefreshLayerRenderState(); // 그래프 노드 이름과 다시 짝지은다
+			}
+			if (ImGui::IsItemDeactivatedAfterEdit())
+			{
+				Info->Save();
+			}
+			if (ImGui::ColorEdit3("Debug Color", Info->LayerUsageDebugColor.RGBA))
+			{
+				Landscape->RefreshLayerRenderState();
+			}
+			if (ImGui::IsItemDeactivatedAfterEdit())
+			{
+				Info->Save();
+			}
+			if (ImGui::Checkbox("No Weight Blend", &Info->bNoWeightBlend))
+			{
+				Info->Save();
+				PendingLayerRebuildLandscape = Landscape; // 정규화 대상이 바뀌었다
+			}
+			ImGui::Unindent();
+		}
+		ImGui::PopID();
+	}
+
+	ImGui::Button("+ Drop .layerinfo to add", ImVec2(-1.0f, 0.0f));
+	FString DroppedPath;
+	if (AcceptLayerInfoDrop(DroppedPath))
+	{
+		PendingLayerLandscape = Landscape;
+		PendingLayerIndex = Landscape->TargetLayers.Num(); // 끝에 추가
+		PendingLayerPath = DroppedPath;
+	}
+}
+
+void FDetailsPanel::ProcessPendingLandscapeLayers()
+{
+	if (ALandscapeProxy* Landscape = PendingLayerRebuildLandscape)
+	{
+		PendingLayerRebuildLandscape = nullptr;
+		if (Landscape == TargetActor)
+		{
+			Landscape->RebuildWeightmaps();
+		}
+	}
+
+	if (!PendingLayerLandscape)
+	{
+		return;
+	}
+	ALandscapeProxy* Landscape = PendingLayerLandscape;
+	const int32 Index = PendingLayerIndex;
+	const FString Path = std::move(PendingLayerPath);
+	PendingLayerLandscape = nullptr;
+	PendingLayerIndex = -1;
+	PendingLayerPath.clear();
+
+	if (Landscape != TargetActor || Index < 0 || Index > Landscape->TargetLayers.Num())
+	{
+		return;
+	}
+
+	ULandscapeLayerInfoObject* Info = nullptr;
+	if (!Path.empty())
+	{
+		Info = UAssetManager::LoadLandscapeLayerInfo(Path);
+		if (!Info)
+		{
+			KRS_LOG(Warning, "Landscape: cannot load layer info {}", Path);
+			return;
+		}
+		for (int32 i = 0; i < Landscape->TargetLayers.Num(); ++i)
+		{
+			if (i != Index && Landscape->TargetLayers[i] == Info)
+			{
+				KRS_LOG(Warning, "Landscape: layer '{}' is already in Target Layers", Info->LayerName);
+				return;
+			}
+		}
+	}
+
+	CommitPendingObjectEdit();
+	if (Index == Landscape->TargetLayers.Num())
+	{
+		Landscape->TargetLayers.Add(Info);
+	}
+	else if (Info)
+	{
+		Landscape->TargetLayers[Index] = Info;
+	}
+	else
+	{
+		Landscape->TargetLayers.RemoveAt(Index);
+	}
+	Landscape->RebuildWeightmaps();
+	KRS_LOG(Info, "Landscape target layers: {}", Landscape->TargetLayers.Num());
 }
 
 void FDetailsPanel::ProcessPendingSplatMap()

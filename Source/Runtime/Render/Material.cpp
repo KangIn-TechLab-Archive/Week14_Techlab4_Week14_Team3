@@ -389,6 +389,7 @@ int32 UMaterial::GetExpressionInputPinCount(EMaterialExpressionType Type) const
 	case EMaterialExpressionType::CrossProduct:
 	case EMaterialExpressionType::Desaturation:
 	case EMaterialExpressionType::Step:
+	case EMaterialExpressionType::LandscapeLayerWeight:
 		return 2;
 
 	case EMaterialExpressionType::Lerp:
@@ -400,6 +401,9 @@ int32 UMaterial::GetExpressionInputPinCount(EMaterialExpressionType Type) const
 
 	case EMaterialExpressionType::SphereMask:
 		return 4;
+
+	case EMaterialExpressionType::LandscapeLayerBlend:
+		return 8;
 
 	case EMaterialExpressionType::MaterialOutput:
 		return 10;
@@ -427,6 +431,10 @@ const char* UMaterial::GetExpressionInputPinName(EMaterialExpressionType Type, i
 	static const char* SphereMaskNames[] = { "A", "B", "Radius", "Softness" };
 	static const char* ConstantBiasScaleNames[] = { "Input", "Bias", "Scale" };
 	static const char* RotatorNames[] = { "Coordinate", "Center", "Angle" };
+	static const char* LandscapeWeightNames[] = { "Base", "Layer" };
+	static const char* LandscapeBlendNames[] = {
+		"Layer 1", "Layer 2", "Layer 3", "Layer 4",
+		"Height 1", "Height 2", "Height 3", "Height 4" };
 	static const char* OutputNames[] = {
 		"Base Color",
 		"Specular Color",
@@ -501,6 +509,12 @@ const char* UMaterial::GetExpressionInputPinName(EMaterialExpressionType Type, i
 
 	case EMaterialExpressionType::Rotator:
 		return PinIndex >= 0 && PinIndex < 3 ? RotatorNames[PinIndex] : nullptr;
+
+	case EMaterialExpressionType::LandscapeLayerWeight:
+		return PinIndex >= 0 && PinIndex < 2 ? LandscapeWeightNames[PinIndex] : nullptr;
+
+	case EMaterialExpressionType::LandscapeLayerBlend:
+		return PinIndex >= 0 && PinIndex < 8 ? LandscapeBlendNames[PinIndex] : nullptr;
 	default:
 		return nullptr;
 	}
@@ -562,8 +576,26 @@ EMaterialValueType UMaterial::GetExpressionOutputType(int32 NodeId, int32 Output
 		case EMaterialExpressionType::Step:
 		case EMaterialExpressionType::Noise:
 		case EMaterialExpressionType::Time:
-		case EMaterialExpressionType::LandscapeLayerWeight:
+		case EMaterialExpressionType::LandscapeLayerSample:
 			Result = EMaterialValueType::Scalar;
+			break;
+
+		case EMaterialExpressionType::LandscapeLayerWeight:
+			// Base가 없으면 Layer 타입 그대로
+			Result = A == EMaterialValueType::Unknown ? B : ResolveMaterialBinaryType(A, B);
+			break;
+
+		case EMaterialExpressionType::LandscapeLayerBlend:
+			// 연결된 레이어 중 가장 넓은 타입 (스칼라 레이어는 벡터로 늘려 섞는다)
+			for (int32 Pin = 0; Pin < 4; ++Pin)
+			{
+				const EMaterialValueType LayerType = GetInputType(Pin);
+				if (LayerType != EMaterialValueType::Unknown &&
+					(Result == EMaterialValueType::Unknown || Result == EMaterialValueType::Scalar))
+				{
+					Result = LayerType;
+				}
+			}
 			break;
 
 		case EMaterialExpressionType::Constant2Vector:
@@ -584,7 +616,6 @@ EMaterialValueType UMaterial::GetExpressionOutputType(int32 NodeId, int32 Output
 		case EMaterialExpressionType::TextureSample:
 		case EMaterialExpressionType::TextureSampleParameter2D:
 		case EMaterialExpressionType::VertexColor:
-		case EMaterialExpressionType::LandscapeLayerSample:
 			Result = EMaterialValueType::Vector4;
 			break;
 
@@ -1039,7 +1070,7 @@ bool UMaterial::ValidateExpressionGraph(FString& OutError) const
 
 	if (TextureNodeCount > MaxMaterialGraphTextures)
 	{
-		OutError = "Material Graph supports up to 6 texture nodes.";
+		OutError = "Material Graph supports up to 12 texture nodes.";
 		return false;
 	}
 
@@ -1287,6 +1318,55 @@ bool UMaterial::ValidateExpressionGraph(FString& OutError) const
 				return false;
 			}
 			break;
+
+		case EMaterialExpressionType::LandscapeLayerWeight:
+			if (!IsConnected(Node.Id, 1))
+			{
+				OutError = "Landscape Layer Weight requires a Layer input.";
+				return false;
+			}
+			if (A != EMaterialValueType::Unknown && ResolveMaterialBinaryType(A, B) == EMaterialValueType::Unknown)
+			{
+				OutError = "Landscape Layer Weight Base and Layer must have matching types or one scalar input.";
+				return false;
+			}
+			break;
+
+		case EMaterialExpressionType::LandscapeLayerBlend:
+		{
+			EMaterialValueType LayerType = EMaterialValueType::Unknown;
+			bool bAnyLayer = false;
+			for (int32 Pin = 0; Pin < 4; ++Pin)
+			{
+				bAnyLayer |= IsConnected(Node.Id, Pin);
+				const EMaterialValueType PinType = GetInputType(Node.Id, Pin);
+				if (PinType == EMaterialValueType::Unknown || PinType == EMaterialValueType::Scalar)
+				{
+					continue;
+				}
+				if (LayerType != EMaterialValueType::Unknown && LayerType != PinType)
+				{
+					OutError = "Landscape Layer Blend layers must have matching types (or be scalar).";
+					return false;
+				}
+				LayerType = PinType;
+			}
+			if (!bAnyLayer)
+			{
+				OutError = "Landscape Layer Blend requires at least one layer input.";
+				return false;
+			}
+			for (int32 Pin = 4; Pin < 8; ++Pin)
+			{
+				const EMaterialValueType HeightType = GetInputType(Node.Id, Pin);
+				if (HeightType != EMaterialValueType::Unknown && HeightType != EMaterialValueType::Scalar)
+				{
+					OutError = "Landscape Layer Blend height inputs must be scalar.";
+					return false;
+				}
+			}
+			break;
+		}
 
 		case EMaterialExpressionType::Clamp:
 			if (!IsMaterialNumericType(A) ||
@@ -2230,5 +2310,97 @@ void UMaterial::Serialize(FStructuredArchive::FRecord Record)
 	if (Ar.IsLoading())
 	{
 		EnsureDefaultGraph();
+	}
+}
+
+namespace
+{
+	TArray<FString> SplitLandscapeBlendNames(const FString& Packed)
+	{
+		TArray<FString> Names;
+		size_t Start = 0;
+		while (Names.Num() < 4)
+		{
+			const size_t Comma = Packed.find(',', Start);
+			Names.Add(Packed.substr(Start, Comma == FString::npos ? FString::npos : Comma - Start));
+			if (Comma == FString::npos)
+			{
+				break;
+			}
+			Start = Comma + 1;
+		}
+		while (Names.Num() < 4)
+		{
+			Names.Add(FString());
+		}
+		return Names;
+	}
+}
+
+FString LandscapeMaterialLayers::GetNodeLayerName(const FMaterialExpressionNode& Node, int32 BlendLayer)
+{
+	if (Node.Type == EMaterialExpressionType::LandscapeLayerBlend)
+	{
+		const int32 Layer = std::clamp(BlendLayer, 0, 3);
+		const FString Name = SplitLandscapeBlendNames(Node.ParameterName)[Layer];
+		return Name.empty() ? FString(DefaultNames[Layer]) : Name;
+	}
+	if (!Node.ParameterName.empty())
+	{
+		return Node.ParameterName;
+	}
+	return DefaultNames[std::clamp(static_cast<int32>(std::lround(Node.ScalarValue)), 0, 3)];
+}
+
+void LandscapeMaterialLayers::SetBlendLayerName(FMaterialExpressionNode& Node, int32 BlendLayer, const FString& Name)
+{
+	TArray<FString> Names = SplitLandscapeBlendNames(Node.ParameterName);
+	for (int32 Layer = 0; Layer < 4; ++Layer)
+	{
+		if (Names[Layer].empty())
+		{
+			Names[Layer] = DefaultNames[Layer];
+		}
+	}
+	Names[std::clamp(BlendLayer, 0, 3)] = Name;
+	Node.ParameterName = Names[0] + "," + Names[1] + "," + Names[2] + "," + Names[3];
+}
+
+void UMaterial::GetLandscapeLayerNames(TArray<FString>& OutNames) const
+{
+	OutNames.Empty();
+	auto AddName = [&OutNames](const FString& Name)
+	{
+		if (Name.empty() || OutNames.Num() >= LandscapeMaxGraphLayers)
+		{
+			return;
+		}
+		for (const FString& Existing : OutNames)
+		{
+			if (Existing == Name)
+			{
+				return;
+			}
+		}
+		OutNames.Add(Name);
+	};
+
+	for (const FMaterialExpressionNode& Node : ExpressionNodes)
+	{
+		switch (Node.Type)
+		{
+		case EMaterialExpressionType::LandscapeLayerSample:
+		case EMaterialExpressionType::LandscapeLayerWeight:
+			AddName(LandscapeMaterialLayers::GetNodeLayerName(Node));
+			break;
+		case EMaterialExpressionType::LandscapeLayerBlend:
+			for (int32 Layer = 0; Layer < 4; ++Layer)
+			{
+				AddName(LandscapeMaterialLayers::GetNodeLayerName(Node, Layer));
+			}
+			break;
+		default:
+			break;
+		}
 	}
 }

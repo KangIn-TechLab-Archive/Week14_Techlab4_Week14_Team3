@@ -1,0 +1,11 @@
+{
+    "Class": "ULandscapeLayerInfoObject",
+    "Object": {
+        "Properties": {
+            "LayerName": "Grass",
+            "LayerUsageDebugColor": [0.25, 0.65, 0.2, 1.0],
+            "bNoWeightBlend": false
+        }
+    },
+    "Version": 1
+}
