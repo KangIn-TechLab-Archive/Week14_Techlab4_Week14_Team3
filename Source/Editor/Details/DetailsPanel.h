@@ -78,6 +78,8 @@ public:
 			PendingHeightmapPath.clear();
 			HeightmapImportMessage.clear();
 			bHeightmapImportError = false;
+			PendingSplatLandscape = nullptr;
+			PendingSplatPath.clear();
 		}
 
 		TargetActors = std::move(Filtered);
@@ -142,6 +144,10 @@ private:
 	FString PendingHeightmapPath;
 	FString HeightmapImportMessage;
 	bool bHeightmapImportError = false;
+
+	void ProcessPendingSplatMap();
+	ALandscapeProxy* PendingSplatLandscape = nullptr;
+	FString PendingSplatPath;
 
 	UWorld* World = nullptr;
 	FEditorUndoHistory* UndoHistory = nullptr;

@@ -6,20 +6,137 @@ struct FVertexFactoryInput
 };
 
 Texture2D<float4> LandscapeHeightmap : register(t19);
+Texture2D<float4> LandscapeWeightmap : register(t20);
+SamplerState LandscapeWeightSampler : register(s1);
+
+Texture2D LandscapeLayerAlbedo0 : register(t21); // 잔디
+Texture2D LandscapeLayerAlbedo1 : register(t22); // 흙
+Texture2D LandscapeLayerAlbedo2 : register(t23); // 바위
+Texture2D LandscapeLayerAlbedo3 : register(t24); // 눈
+Texture2D LandscapeLayerNormal0 : register(t25); // 레이어 머티리얼 텍스처 슬롯 1 (탄젠트 공간 노멀맵)
+Texture2D LandscapeLayerNormal1 : register(t26);
+Texture2D LandscapeLayerNormal2 : register(t27);
+Texture2D LandscapeLayerNormal3 : register(t28);
+SamplerState LandscapeLayerSampler : register(s4); // LinearWrap (FLandscapeVertexFactory::Bind)
 
 // FLandscapeShaderParams(LandscapeRender.h, 2단계)와 레이아웃이 같아야 한다
 cbuffer LandscapeParams : register(b6)
 {
     float4 LandscapeSectionParams; // x: 섹션 쿼드 수(63), y: LOD0 한 변 정점 수(64), z: 섹션 LOD(소수, 이웃 차이 ≤1로 보정됨), w: LOD 디버그 색 on/off
-    int4 LandscapeHeightmapOffset; // xy: 하이트맵 안에서 이 섹션의 시작 텍셀 (청크별 텍스처면 0)
+    int4 LandscapeHeightmapOffset; // xy: 하이트맵 안에서 이 섹션의 시작 텍셀, z: Splat 디버그 on/off, w: 레이어 Albedo 비트마스크
     float4 LandscapeNeighborLODs; // x: -X, y: +X, z: -Y, w: +Y 이웃 섹션 LOD (이웃이 없으면 자기 LOD)
+    float4 LandscapeLayerParams; // x: 레이어 타일 크기(월드), y: 노멀맵 세기, zw: 미사용
+    float4 LandscapeLayerTints[4]; // 레이어 머티리얼 BaseColor
 };
+
+// Uber_PS가 머티리얼 그래프 평가 전에 채운다. 그래프 함수는 Uber_PS의 지역 변수를 볼 수 없어서 static 전역으로 넘긴다
+static float4 GLandscapeGraphWeights = float4(1.0f, 0.0f, 0.0f, 0.0f);
 
 float3 LandscapeLODColor(float LOD)
 {
     const float3 Colors[4] = { float3(1.0f, 0.2f, 0.2f), float3(0.2f, 1.0f, 0.2f), float3(0.2f, 0.4f, 1.0f), float3(1.0f, 1.0f, 0.2f) };
     const int L = min((int) LOD, 2);
     return lerp(Colors[L], Colors[L + 1], saturate(LOD - (float) L));
+}
+
+float4 LandscapeSampleWeights(float2 UV01)
+{
+    const float Verts = LandscapeSectionParams.y;
+    const float2 SplatUV = UV01 * ((Verts - 1.0f) / Verts) + 0.5f / Verts;
+    const float4 W = LandscapeWeightmap.Sample(LandscapeWeightSampler, SplatUV);
+    return W / max(dot(W, 1.0f), 1.0e-4f);
+}
+
+static const float3 LandscapeLayerFallback[4] = {
+    float3(0.25f, 0.65f, 0.20f),   // 잔디
+    float3(0.55f, 0.38f, 0.20f),   // 흙
+    float3(0.50f, 0.50f, 0.50f),   // 바위
+    float3(0.95f, 0.95f, 0.98f) }; // 눈
+
+float3 LandscapeSplatDebugColor(float4 W)
+{
+    return W.r * LandscapeLayerFallback[0] + W.g * LandscapeLayerFallback[1]
+         + W.b * LandscapeLayerFallback[2] + W.a * LandscapeLayerFallback[3];
+}
+
+float3 LandscapeLayerColor(Texture2D Tex, uint Mask, uint Index, float2 TileUV)
+{
+    if ((Mask & (1u << Index)) == 0u)
+    {
+        return LandscapeLayerFallback[Index] * LandscapeLayerTints[Index].rgb;
+    }
+    // UberLit ColorTexture와 같은 감마 처리, 레이어 머티리얼 BaseColor를 틴트로 곱한다
+    return pow(max(Tex.Sample(LandscapeLayerSampler, TileUV).rgb, 0.0f), 2.2f) * LandscapeLayerTints[Index].rgb;
+}
+
+// 섹션 경계와 무관하게 이어지는 타일링 UV (Z-up이라 월드 XY가 수평면)
+float2 LandscapeLayerTileUV(float2 WorldXY)
+{
+    return WorldXY / LandscapeLayerParams.x;
+}
+
+// 레이어 하나의 Albedo (Index는 그래프 코드 생성에서 리터럴이라 분기는 컴파일 때 접힌다)
+float3 LandscapeLayerAlbedo(uint Index, float2 TileUV)
+{
+    const uint Mask = (uint) LandscapeHeightmapOffset.w;
+    if (Index == 0u) return LandscapeLayerColor(LandscapeLayerAlbedo0, Mask, 0u, TileUV);
+    if (Index == 1u) return LandscapeLayerColor(LandscapeLayerAlbedo1, Mask, 1u, TileUV);
+    if (Index == 2u) return LandscapeLayerColor(LandscapeLayerAlbedo2, Mask, 2u, TileUV);
+    return LandscapeLayerColor(LandscapeLayerAlbedo3, Mask, 3u, TileUV);
+}
+
+// W: LandscapeSampleWeights 결과(합 1), WorldXY: 픽셀 월드 위치
+float3 LandscapeBlendAlbedo(float4 W, float2 WorldXY)
+{
+    const float2 TileUV = LandscapeLayerTileUV(WorldXY);
+    return W.r * LandscapeLayerAlbedo(0u, TileUV)
+         + W.g * LandscapeLayerAlbedo(1u, TileUV)
+         + W.b * LandscapeLayerAlbedo(2u, TileUV)
+         + W.a * LandscapeLayerAlbedo(3u, TileUV);
+}
+
+// 레이어 하나의 탄젠트 공간 노멀. 노멀맵이 없으면 (0,0,1) = 지형 노멀 그대로
+float3 LandscapeLayerNormalTS(Texture2D Tex, uint Mask, uint Index, float2 TileUV)
+{
+    if ((Mask & (1u << (4u + Index))) == 0u)
+    {
+        return float3(0.0f, 0.0f, 1.0f);
+    }
+    float3 N = Tex.Sample(LandscapeLayerSampler, TileUV).xyz * 2.0f - 1.0f;
+    if ((Mask & (1u << (8u + Index))) != 0u)
+    {
+        N.y = -N.y; // 레이어 머티리얼의 FlipNormalY (OpenGL 규약 맵용)
+    }
+    N.xy *= LandscapeLayerParams.y;
+    return N;
+}
+
+// 레이어 노멀을 가중치로 섞은 탄젠트 공간 노멀 (선형 블렌드 후 정규화)
+float3 LandscapeBlendNormalTS(float4 W, float2 WorldXY)
+{
+    const float2 TileUV = LandscapeLayerTileUV(WorldXY);
+    const uint Mask = (uint) LandscapeHeightmapOffset.w;
+    const float3 N = W.r * LandscapeLayerNormalTS(LandscapeLayerNormal0, Mask, 0u, TileUV)
+                   + W.g * LandscapeLayerNormalTS(LandscapeLayerNormal1, Mask, 1u, TileUV)
+                   + W.b * LandscapeLayerNormalTS(LandscapeLayerNormal2, Mask, 2u, TileUV)
+                   + W.a * LandscapeLayerNormalTS(LandscapeLayerNormal3, Mask, 3u, TileUV);
+    return normalize(N);
+}
+
+// 머티리얼 그래프 Landscape 노드가 부르는 함수 (RenderResourceManager의 그래프 코드 생성)
+float LandscapeGraphLayerWeight(uint Index)
+{
+    return GLandscapeGraphWeights[min(Index, 3u)];
+}
+
+float4 LandscapeGraphLayerSample(uint Index, float3 WorldPosition)
+{
+    return float4(LandscapeLayerAlbedo(min(Index, 3u), LandscapeLayerTileUV(WorldPosition.xy)), 1.0f);
+}
+
+float2 LandscapeGraphLayerCoords(float3 WorldPosition)
+{
+    return LandscapeLayerTileUV(WorldPosition.xy);
 }
 
 // LandscapeDataAccess::GetLocalHeight와 같은 식이어야 CPU 질의·PhysX와 높이가 일치한다

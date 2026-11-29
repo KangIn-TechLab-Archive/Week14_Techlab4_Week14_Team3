@@ -6,6 +6,8 @@
 #include "RenderUtil.h"
 #include "Render/Material.h"
 #include "Core/Misc/Paths.h"
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -543,6 +545,22 @@ namespace
 		OutSource += "    return lerp(lerp(A, B, F.x), lerp(C, D, F.x), F.y);\n}\n";
 		OutSource += "float MaterialGraphNoise2D(float2 P)\n{\n    return MaterialGraphValueNoise(P) * 0.65f + MaterialGraphValueNoise(P * 2.03f) * 0.35f;\n}\n";
 
+		// Landscape 노드: 랜드스케이프 VF면 VF_Landscape.hlsli의 함수를 쓰고, 그 외 셰이더(스태틱 메시·파티클)에서는 기본값을 낸다
+		const bool bUsesLandscapeNodes = std::any_of(EvaluationOrder.begin(), EvaluationOrder.end(), [](const FMaterialExpressionNode* Node)
+			{
+				return Node->Type == EMaterialExpressionType::LandscapeLayerWeight ||
+					Node->Type == EMaterialExpressionType::LandscapeLayerSample ||
+					Node->Type == EMaterialExpressionType::LandscapeLayerCoords;
+			});
+		if (bUsesLandscapeNodes)
+		{
+			OutSource += "#if !VF_LANDSCAPE\n";
+			OutSource += "float LandscapeGraphLayerWeight(uint Index) { return Index == 0u ? 1.0f : 0.0f; }\n";
+			OutSource += "float4 LandscapeGraphLayerSample(uint Index, float3 WorldPosition) { return float4(1, 1, 1, 1); }\n";
+			OutSource += "float2 LandscapeGraphLayerCoords(float3 WorldPosition) { return WorldPosition.xy; }\n";
+			OutSource += "#endif\n";
+		}
+
 		OutSource += "FMaterialGraphOutput EvaluateMaterialGraph(float2 UV, float3 WorldPosition, float3 CameraVectorWS, float3 VertexNormalWS, float4 VertexColor, float Time)\n{\n";
 		OutSource += "    FMaterialGraphOutput Result = (FMaterialGraphOutput)0;\n";
 
@@ -648,6 +666,19 @@ namespace
 			case EMaterialExpressionType::Noise:
 				OutSource += "    float " + Variable + " = MaterialGraphNoise2D(" + A + ");\n";
 				break;
+			case EMaterialExpressionType::LandscapeLayerWeight:
+			case EMaterialExpressionType::LandscapeLayerSample:
+			case EMaterialExpressionType::LandscapeLayerCoords:
+			{
+				const FString LayerIndex = std::to_string(std::clamp(static_cast<int32>(std::lround(Node->ScalarValue)), 0, 3)) + "u";
+				if (Node->Type == EMaterialExpressionType::LandscapeLayerWeight)
+					OutSource += "    float " + Variable + " = LandscapeGraphLayerWeight(" + LayerIndex + ");\n";
+				else if (Node->Type == EMaterialExpressionType::LandscapeLayerSample)
+					OutSource += "    float4 " + Variable + " = LandscapeGraphLayerSample(" + LayerIndex + ", WorldPosition);\n";
+				else
+					OutSource += "    float2 " + Variable + " = LandscapeGraphLayerCoords(WorldPosition);\n";
+				break;
+			}
 			case EMaterialExpressionType::Clamp:
 				OutSource += "    " + FString(HlslType) + " " + Variable + " = clamp(" + A + ", " + GetGraphInputVariable(Material, Node->Id, 1, OutputType) + ", " + GetGraphInputVariable(Material, Node->Id, 2, OutputType) + ");\n";
 				break;

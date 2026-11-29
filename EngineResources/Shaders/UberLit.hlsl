@@ -418,12 +418,40 @@ FUberOutput Uber_PS(VS_OUT Input)
 	const FPrimitiveSceneData Prim = PrimitiveSceneData[Input.ObjectIds.x];
 #endif
 	FUberOutput Output;
+#if VF_LANDSCAPE
+    // ResolveMaterialUV가 덮어쓰기 전 섹션 0~1 UV로 읽어야 웨이트맵과 위치가 맞는다. 디버그·Albedo·Normal이 같이 쓴다
+    const float4 LandscapeWeights = LandscapeSampleWeights(Input.UV);
+    GLandscapeGraphWeights = LandscapeWeights;
+    if (LandscapeHeightmapOffset.z != 0)
+    {
+        // LOD 색 디버그가 켜져 있으면 Input.Color에 LOD 색이 들어와 Splat 위에 겹쳐 보인다 (꺼져 있으면 흰색)
+        const float3 SplatColor = LandscapeSplatDebugColor(LandscapeWeights);
+        const float Shade = 0.35f + 0.65f * saturate(dot(normalize(Input.WorldNormal), normalize(float3(0.4f, 0.3f, 0.85f))));
+        Output.LitColor = float4(SplatColor * Shade * Input.Color.rgb, 1.0f);
+        return Output;
+    }
+#endif
     float3 ProjectedT, ProjectedB;
     float2 DynamicUVOffset = UVTransform.xy + UVScrollAndFlags.xy * ViewTimeParams.x;
     Input.UV = ResolveMaterialUV(Input.UV, Input.MaterialWorldPos, Input.WorldNormal,
         Input.MaterialLocalPos, Input.MaterialLocalNormal, Prim.LocalToWorld,
         UVTransform.zw, DynamicUVOffset, WorldUVParams.xy, WorldUVParams.z > 0.5f, ProjectedT, ProjectedB);
     float3 ShadingNormal = GetShadingNormal(Input, ProjectedT, ProjectedB);
+#if VF_LANDSCAPE && !defined(MATERIAL_GRAPH_HAS_NORMAL)
+    // 레이어 노멀맵을 가중치로 섞어 지형 TBN으로 변환한다 (T = +X 투영, B = cross(N, T) → 월드 +Y = 타일 UV +v)
+    if (((uint) LandscapeHeightmapOffset.w & 0xF0u) != 0u)
+    {
+        const float3 LandscapeN = normalize(Input.WorldNormal);
+        float3 LandscapeT = Input.WorldTangent.xyz - LandscapeN * dot(LandscapeN, Input.WorldTangent.xyz);
+        if (dot(LandscapeT, LandscapeT) > 1.0e-8f)
+        {
+            LandscapeT = normalize(LandscapeT);
+            const float3 LandscapeB = cross(LandscapeN, LandscapeT) * Input.WorldTangent.w;
+            const float3 LayerNormal = LandscapeBlendNormalTS(LandscapeWeights, Input.MaterialWorldPos.xy);
+            ShadingNormal = normalize(LandscapeT * LayerNormal.x + LandscapeB * LayerNormal.y + LandscapeN * LayerNormal.z);
+        }
+    }
+#endif
 #if VIEW_MODE_WORLD_NORMAL
     Output.LitColor = float4(ShadingNormal * 0.5f + 0.5f, 1.0f);
 #else
@@ -527,6 +555,15 @@ FUberOutput Uber_PS(VS_OUT Input)
         SurfaceColor = Input.Color;
     }
     float3 Albedo = SurfaceColor.rgb * BaseColor.rgb;
+#endif
+
+#if VF_LANDSCAPE && !defined(MATERIAL_GRAPH_HAS_BASE_COLOR)
+    // 그래프가 Base Color를 정하면 그래프 결과(Landscape 노드로 직접 섞은 값)를 그대로 쓴다
+    if (LandscapeHeightmapOffset.w != 0)
+    {
+        // Input.Color = LOD 디버그 색(평소 흰색) → 텍스처 위에서도 LOD 색을 확인할 수 있다
+        Albedo = LandscapeBlendAlbedo(LandscapeWeights, Input.MaterialWorldPos.xy) * Input.Color.rgb;
+    }
 #endif
 
 #if defined(MATERIAL_GRAPH_HAS_METALLIC) || defined(MATERIAL_GRAPH_HAS_ROUGHNESS)

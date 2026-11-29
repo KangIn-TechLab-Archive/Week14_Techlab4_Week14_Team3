@@ -77,7 +77,11 @@ enum class EMaterialExpressionType : uint8
 	Rotator = 44,
 	Step = 45,
 	Noise = 46,
-	Count = 47
+	// Landscape 전용 (ScalarValue = 레이어 번호 0~3: 잔디/흙/바위/눈). 다른 VF에서는 기본값을 낸다
+	LandscapeLayerWeight = 47, // float: 웨이트맵 가중치
+	LandscapeLayerSample = 48, // float4: 레이어 머티리얼 Albedo (타일링 UV, 틴트 포함)
+	LandscapeLayerCoords = 49, // float2: 레이어 타일링 UV (월드 XY / LayerTileSize)
+	Count = 50
 };
 
 enum class EMaterialValueType : uint8

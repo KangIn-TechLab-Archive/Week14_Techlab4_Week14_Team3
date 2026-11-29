@@ -102,16 +102,53 @@ void ALandscapeProxy::PostEditChangeProperty(const FProperty& Property)
 {
 	Super::PostEditChangeProperty(Property);
 
-	if (Property.Name == "bDebugLODColor")
+	// 셰이더 입력만 바뀌는 속성: 프록시를 다시 만들지 않고 UpdateRenderState만 다시 탄다
+	static const char* RenderOnlyProperties[] = {
+		"bDebugLODColor", "bDebugSplat",
+		"GrassLayer", "DirtLayer", "RockLayer", "SnowLayer", "LayerTileSize", "LayerNormalStrength" };
+	for (const char* Name : RenderOnlyProperties)
 	{
-		for (ULandscapeComponent* Component : LandscapeComponents)
+		if (Property.Name == Name)
 		{
-			if (Component)
+			for (ULandscapeComponent* Component : LandscapeComponents)
 			{
-				Component->MarkRenderStateDirty();
+				if (Component)
+				{
+					Component->MarkRenderStateDirty();
+				}
 			}
+			break;
 		}
 	}
+
+	static const char* SplatProperties[] = {
+		"SplatSource", "SplatMapPath", "SplatHeightLow", "SplatHeightHigh",
+		"SplatBlendWidth", "SplatSlopeStart", "SplatSlopeFull" };
+	for (const char* Name : SplatProperties)
+	{
+		if (Property.Name == Name)
+		{
+			bWeightmapRebuildPending = true;
+			break;
+		}
+	}
+}
+
+void ALandscapeProxy::FlushPendingWeightmapRebuild()
+{
+	if (!bWeightmapRebuildPending)
+	{
+		return;
+	}
+	bWeightmapRebuildPending = false;
+	RebuildWeightmaps();
+}
+
+void ALandscapeProxy::SetSplatMap(const FString& AssetPath)
+{
+	SplatMapPath = AssetPath;
+	SplatSource = AssetPath.empty() ? ELandscapeSplatSource::Auto : ELandscapeSplatSource::Texture;
+	RebuildWeightmaps();
 }
 
 void ALandscapeProxy::DestroyLandscapeInfo()
@@ -153,6 +190,7 @@ void ALandscapeProxy::RebuildComponentReferences()
 void ALandscapeProxy::BuildDerivedData()
 {
 	bool bNeedsHeightmap = false;
+	bool bNeedsWeightmap = false;
 	FIntPoint GridMin{ INT32_MAX, INT32_MAX };
 	FIntPoint GridMax{ INT32_MIN, INT32_MIN };
 	for (auto* Collision : CollisionComponents)
@@ -168,12 +206,14 @@ void ALandscapeProxy::BuildDerivedData()
 
 		ULandscapeComponent* Render = Collision->GetRenderComponent();
 		bNeedsHeightmap |= (Render && !Render->GetHeightmap());
+		bNeedsWeightmap |= (Render && !Render->GetWeightmap());
 	}
 
+	const bool bNeedsGrid = bNeedsHeightmap || bNeedsWeightmap;
 	TArray<uint16> GridHeights;
-	const int32 GridSizeX = bNeedsHeightmap ? GridMax.X - GridMin.X + 1 : 0;
-	const int32 GridSizeY = bNeedsHeightmap ? GridMax.Y - GridMin.Y + 1 : 0;
-	if (bNeedsHeightmap)
+	const int32 GridSizeX = bNeedsGrid ? GridMax.X - GridMin.X + 1 : 0;
+	const int32 GridSizeY = bNeedsGrid ? GridMax.Y - GridMin.Y + 1 : 0;
+	if (bNeedsGrid)
 	{
 		GridHeights.SetNum(GridSizeX * GridSizeY);
 		std::ranges::fill(GridHeights, static_cast<uint16>(LandscapeDataAccess::MidValue));
@@ -194,6 +234,31 @@ void ALandscapeProxy::BuildDerivedData()
 					GridHeights[(OffsetY + Y) * GridSizeX + (OffsetX + X)] = Collision->CollisionHeightData[Y * Vertices + X];
 				}
 			}
+		}
+	}
+
+	TArray<uint8> GridWeights;
+	if (bNeedsWeightmap && !GridHeights.IsEmpty())
+	{
+		bool bLoaded = false;
+		if (SplatSource == ELandscapeSplatSource::Texture)
+		{
+			FString Error;
+			bLoaded = LandscapeRender::LoadSplatWeightsFromImage(SplatMapPath, GridSizeX, GridSizeY, GridWeights, Error);
+			if (!bLoaded)
+			{
+				KRS_LOG(Warning, "[Landscape] {} -> falling back to Auto", Error);
+			}
+		}
+		if(!bLoaded)
+		{
+			LandscapeRender::FSplatAutoSettings Settings;
+			Settings.HeightLow = SplatHeightLow;
+			Settings.HeightHigh = SplatHeightHigh;
+			Settings.BlendWidth = SplatBlendWidth;
+			Settings.SlopeStartDeg = SplatSlopeStart;
+			Settings.SlopeFullDeg = SplatSlopeFull;
+			LandscapeRender::BuildAutoSplatWeights(GridHeights, GridSizeX, GridSizeY, Settings, GridWeights);
 		}
 	}
 
@@ -224,7 +289,28 @@ void ALandscapeProxy::BuildDerivedData()
 				Render->SectionBaseX - GridMin.X, Render->SectionBaseY - GridMin.Y,
 				Render->ComponentSizeQuads + 1));
 		}
+
+		if (!Render->GetWeightmap() && !GridWeights.IsEmpty())
+		{
+			Render->SetWeightmapTexture(LandscapeRender::CreateWeightmapTexture(
+				GridWeights, GridSizeX, GridSizeY,
+				Render->SectionBaseX - GridMin.X, Render->SectionBaseY - GridMin.Y,
+				Render->ComponentSizeQuads + 1));
+		}
 	}
+}
+
+void ALandscapeProxy::RebuildWeightmaps()
+{
+	UnregisterAllComponents();
+	for (ULandscapeComponent* Component : LandscapeComponents)
+	{
+		if (Component)
+		{
+			Component->ReleaseWeightmap();
+		}
+	}
+	RegisterAllComponents();
 }
 
 void ALandscapeProxy::ClearLandscapeComponents()

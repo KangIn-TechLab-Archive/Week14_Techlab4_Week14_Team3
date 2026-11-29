@@ -139,6 +139,12 @@ namespace
 			return "Camera Vector WS";
 		case EMaterialExpressionType::VertexNormalWS:
 			return "Vertex Normal WS";
+		case EMaterialExpressionType::LandscapeLayerWeight:
+			return "Landscape Layer Weight";
+		case EMaterialExpressionType::LandscapeLayerSample:
+			return "Landscape Layer Sample";
+		case EMaterialExpressionType::LandscapeLayerCoords:
+			return "Landscape Layer Coords";
 		case EMaterialExpressionType::MaterialOutput:
 			return "Material Output";
 		default:
@@ -318,10 +324,25 @@ namespace
 		case EMaterialExpressionType::Constant4Vector:
 		case EMaterialExpressionType::ScalarParameter:
 		case EMaterialExpressionType::VectorParameter:
+		case EMaterialExpressionType::LandscapeLayerWeight:
+		case EMaterialExpressionType::LandscapeLayerSample:
 			return true;
 		default:
 			return false;
 		}
+	}
+
+	// Landscape 노드의 레이어 번호(ScalarValue)를 이름으로 고르는 콤보. 바뀌면 true
+	bool EditLandscapeLayerIndex(float& ScalarValue)
+	{
+		static const char* LayerNames[] = { "Grass (R)", "Dirt (G)", "Rock (B)", "Snow (A)" };
+		int32 Index = std::clamp(static_cast<int32>(std::lround(ScalarValue)), 0, 3);
+		if (ImGui::Combo("Layer", &Index, LayerNames, IM_ARRAYSIZE(LayerNames)))
+		{
+			ScalarValue = static_cast<float>(Index);
+			return true;
+		}
+		return false;
 	}
 
 	ImVec2 GetMaterialNodeSize(const UMaterial& Material, const FMaterialExpressionNode& Node)
@@ -865,6 +886,14 @@ void FMaterialEditorPanel::DrawMaterialGraphPalette(UMaterial& Material)
 		ImGui::TreePop();
 	}
 
+	if (ImGui::TreeNodeEx("Landscape", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		AddItem("Landscape Layer Weight", EMaterialExpressionType::LandscapeLayerWeight);
+		AddItem("Landscape Layer Sample", EMaterialExpressionType::LandscapeLayerSample);
+		AddItem("Landscape Layer Coords", EMaterialExpressionType::LandscapeLayerCoords);
+		ImGui::TreePop();
+	}
+
 	if (ImGui::TreeNodeEx("Math", ImGuiTreeNodeFlags_DefaultOpen))
 	{
 		AddItem("Add", EMaterialExpressionType::Add);
@@ -1159,6 +1188,11 @@ void FMaterialEditorPanel::DrawMaterialGraphCanvas(UMaterial& Material)
 				bValueChanged = ImGui::DragFloat("Value", &Node.ScalarValue, 0.01f);
 				break;
 
+			case EMaterialExpressionType::LandscapeLayerWeight:
+			case EMaterialExpressionType::LandscapeLayerSample:
+				bValueChanged = EditLandscapeLayerIndex(Node.ScalarValue);
+				break;
+
 			case EMaterialExpressionType::Constant2Vector:
 				bValueChanged = ImGui::DragFloat2("Value", &Node.VectorValue.X, 0.01f);
 				break;
@@ -1428,6 +1462,14 @@ void FMaterialEditorPanel::DrawMaterialGraphDetails(UMaterial& Material)
 	{
 	case EMaterialExpressionType::Constant:
 		if (ImGui::DragFloat("Value", &Selected->ScalarValue, 0.01f))
+		{
+			MarkMaterialChanged();
+		}
+		break;
+
+	case EMaterialExpressionType::LandscapeLayerWeight:
+	case EMaterialExpressionType::LandscapeLayerSample:
+		if (EditLandscapeLayerIndex(Selected->ScalarValue))
 		{
 			MarkMaterialChanged();
 		}

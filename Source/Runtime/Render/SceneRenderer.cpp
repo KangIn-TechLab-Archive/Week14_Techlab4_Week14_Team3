@@ -1385,6 +1385,19 @@ void FSceneRenderer::GatherViewVisibilityAndDynamicElements(FScene& Scene, FScen
 		TArray<FMeshBatch>& DynamicBatches = Collector.GetMeshBatchesMutable();
 		for (FMeshBatch& Batch : DynamicBatches)
 		{
+			// 랜드스케이프는 섹션마다 배치 1개, 인스턴싱 없음 → 배치 수 = Base 패스 draw call 수
+			// 프록시에 RenderState가 없어 위의 LOD/삼각형 집계에서 빠지므로 여기서 더한다
+			if (Batch.bIsLandscape)
+			{
+				++RenderStats.LandscapeSectionsDrawn;
+				++RenderStats.LandscapeLODCounts[std::min<uint32>(Batch.LODIndex, 3u)];
+				for (const FMeshBatchElement& Element : Batch.Elements)
+				{
+					RenderStats.LandscapeTriangles += Element.IndexCount / 3;
+					RenderStats.Triangles += Element.IndexCount / 3;
+				}
+			}
+
 			if (Batch.bIsParticle || !Batch.bUsesGPUScene)
 				continue;
 

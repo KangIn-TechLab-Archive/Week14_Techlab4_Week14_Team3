@@ -46,6 +46,10 @@ struct FRenderStats
 	uint32 DecalBroadTests = 0;
 	uint32 DecalOBBTreeTested = 0;
 
+	uint32 LandscapeSectionsDrawn = 0; // 메인 뷰에서 그린 섹션 수 = 랜드스케이프 Base 패스 draw call 수
+	uint32 LandscapeLODCounts[4]{};
+	uint64 LandscapeTriangles = 0;
+
 	uint32 CascadeViewsRedrawn = 0;
 	uint32 CascadeViewsCached = 0;
 

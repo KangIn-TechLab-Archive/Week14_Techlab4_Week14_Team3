@@ -21,6 +21,7 @@
 #include "Render/SkeletalMeshObject.h"
 #include "Components/SkinnedMeshComponent.h"
 #include "Components/ParticleSystemComponent.h"
+#include "Landscape/LandscapeComponent.h"
 #include "Particles/ParticleEmitterInstance.h"
 #include "Editor/Gizmo/Gizmo.h"
 #include "Input/InputSystem.h"
@@ -558,6 +559,21 @@ const FRenderStats& Stats = RenderData.RenderStats;
 		Lines.Add({ std::format("  Particles {} / {} ({:.1f} %)", Active, Capacity,
 			Capacity > 0 ? 100.0 * static_cast<double>(Active) / static_cast<double>(Capacity) : 0.0), ValueColor });
 		Lines.Add({ std::format("  Memory {:.1f} KB", static_cast<double>(MemoryBytes) / 1024.0), ValueColor });
+	}
+
+	if (FStatOverlay::IsEnabled(EStatFlags::Landscape)) {
+		// 전체 섹션 = 등록된 컴포넌트 수 (섹션 1개 = 컴포넌트 1개), Drawn = 이 뷰에서 컬링을 통과해 그린 섹션
+		uint32 TotalSections = 0;
+		for (TObjectIterator<ULandscapeComponent> It; It; ++It)
+			if (It->IsRegistered()) ++TotalSections;
+
+		Lines.Add({ "Landscape", TitleColor });
+		Lines.Add({ std::format("  Sections {} / Drawn {} (Culled {})", TotalSections, Stats.LandscapeSectionsDrawn,
+			TotalSections - std::min(TotalSections, Stats.LandscapeSectionsDrawn)), ValueColor });
+		Lines.Add({ std::format("  Draw Calls (Base) {}", Stats.LandscapeSectionsDrawn), ValueColor });
+		Lines.Add({ std::format("  LOD0 {}  LOD1 {}  LOD2 {}  LOD3 {}", Stats.LandscapeLODCounts[0],
+			Stats.LandscapeLODCounts[1], Stats.LandscapeLODCounts[2], Stats.LandscapeLODCounts[3]), ValueColor });
+		Lines.Add({ std::format("  Triangles {}", Stats.LandscapeTriangles), ValueColor });
 	}
 
 	if (FStatOverlay::IsEnabled(EStatFlags::Physics)) {

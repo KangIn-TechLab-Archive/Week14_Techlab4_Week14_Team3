@@ -68,6 +68,7 @@ void FViewportsPanel::DrawShowMenu()
             { "Skinning", "stat skinning", EStatFlags::Skinning },
             { "Particle", "stat particle", EStatFlags::Particle },
             { "Physics", "stat physics", EStatFlags::Physics },
+            { "Landscape", "stat landscape", EStatFlags::Landscape },
         };
         FString Message;
         if (IconMenuItem(nullptr, "Hide All", false, EIndicator::None))

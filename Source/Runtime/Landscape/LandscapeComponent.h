@@ -39,6 +39,10 @@ public:
 	UTexture2D* GetHeightmap() const { return HeightmapTexture; }
 	void SetHeightmapTexture(UTexture2D* InHeightmapTexture) { HeightmapTexture = InHeightmapTexture; }
 
+	UTexture2D* GetWeightmap() const { return WeightmapTexture; }
+	void SetWeightmapTexture(UTexture2D* InWeightmapTexture) { WeightmapTexture = InWeightmapTexture; }
+	void ReleaseWeightmap() { delete WeightmapTexture; WeightmapTexture = nullptr; }
+
 	ULandscapeInfo* GetLandscapeInfo() const;
 	ALandscapeProxy* GetLandscapeProxy() const;
 
@@ -55,4 +59,6 @@ private:
 	ULandscapeHeightfieldCollisionComponent* CollisionComponentRef = nullptr;
 	UPROPERTY(VisibleAnywhere, Transient)
 	UTexture2D* HeightmapTexture = nullptr;
+	UPROPERTY(VisibleAnywhere, Transient)
+	UTexture2D* WeightmapTexture = nullptr;
 };

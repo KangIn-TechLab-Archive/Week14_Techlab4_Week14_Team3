@@ -1,16 +1,18 @@
 #include "EnginePCH.h"
 #include "LandscapeRender.h"
-
+#include "Core/Misc/Paths.h"
+#include "Asset/AssetUtils.h"
+#include "Render/ImageLoader.h"
 #include "LandscapeComponent.h"
 #include "LandscapeDataAccess.h"
 #include "LandscapeProxy.h"
 #include "Asset/AssetManager.h"
 #include "Render/Buffer.h"
 #include "Render/Material.h"
+#include "Render/MaterialRenderProxy.h"
 #include "Render/RenderCommand.h"
 #include "Render/Texture2D.h"
 #include <algorithm>
-#include <cfloat>
 #include <memory>
 
 namespace
@@ -37,6 +39,80 @@ namespace
     FIntPoint OffsetKey(FIntPoint Key, const FIntPoint& Offset)
     {
         return { Key.X + Offset.X, Key.Y + Offset.Y };
+    }
+
+    float SmoothStep(float Edge0, float Edge1, float X)
+    {
+        if (Edge1 <= Edge0)
+        {
+            return X >= Edge1 ? 1.0f : 0.0f;
+        }
+        const float T = std::clamp((X - Edge0) / (Edge1 - Edge0), 0.0f, 1.0f);
+        return T * T * (3.0f - 2.0f * T);
+    }
+
+    // 액터 설정 중 렌더에만 쓰이는 값 → 셰이더 파라미터와 VF 텍스처. 생성자와 UpdateRenderState가 같이 쓴다
+    // 레이어 머티리얼에서 Albedo(텍스처 슬롯 0)와 BaseColor 틴트를 꺼낸다. 셰이딩은 랜드스케이프 셰이더가 한다
+    void ApplyLandscapeRenderSettings(const ALandscapeProxy* Landscape, FLandscapeShaderParams& Params, FLandscapeVertexFactory& VF)
+    {
+        const UMaterialInterface* const Layers[LandscapeNumLayers] = {
+            Landscape ? Landscape->GrassLayer : nullptr,
+            Landscape ? Landscape->DirtLayer : nullptr,
+            Landscape ? Landscape->RockLayer : nullptr,
+            Landscape ? Landscape->SnowLayer : nullptr };
+
+        Params.LayerMask = 0;
+        for (int32 i = 0; i < LandscapeNumLayers; ++i)
+        {
+            UTexture2D* Albedo = nullptr;
+            UTexture2D* Normal = nullptr;
+            bool bFlipNormalY = false;
+            FVector4 Tint(1.0f, 1.0f, 1.0f, 1.0f);
+            if (Layers[i])
+            {
+                FMaterialRenderProxy LayerProxy;
+                Layers[i]->GetRenderProxy(LayerProxy);
+                Albedo = LayerProxy.Textures.IsValidIndex(0) ? LayerProxy.Textures[0] : nullptr;
+                Normal = LayerProxy.Textures.IsValidIndex(1) ? LayerProxy.Textures[1] : nullptr; // 슬롯 1 = 노멀맵 (UberLit과 같은 규칙)
+                bFlipNormalY = LayerProxy.bFlipNormalY;
+                Tint = LayerProxy.BaseColor;
+            }
+
+            VF.SetLayerAlbedo(i, Albedo);
+            VF.SetLayerNormal(i, Normal);
+            if (Albedo)
+            {
+                Params.LayerMask |= (1 << i);
+            }
+            if (Normal)
+            {
+                Params.LayerMask |= (1 << (4 + i));
+            }
+            if (bFlipNormalY)
+            {
+                Params.LayerMask |= (1 << (8 + i));
+            }
+            Params.LayerTints[i][0] = Tint.X;
+            Params.LayerTints[i][1] = Tint.Y;
+            Params.LayerTints[i][2] = Tint.Z;
+            Params.LayerTints[i][3] = Tint.W;
+        }
+        Params.DebugLODColor = (Landscape && Landscape->bDebugLODColor) ? 1.0f : 0.0f;
+        Params.DebugSplat = (Landscape && Landscape->bDebugSplat) ? 1 : 0;
+        Params.LayerTileSize = Landscape ? std::max(Landscape->LayerTileSize, 0.01f) : 8.0f;
+        Params.LayerNormalStrength = Landscape ? std::max(Landscape->LayerNormalStrength, 0.0f) : 1.0f;
+    }
+
+    void LogSplatCoverage(const char* Source, const TArray<uint8>& Weights, int32 SizeX, int32 SizeY)
+    {
+        double Sum[4]{};
+        for (int32 i = 0; i < Weights.Num(); i += 4)
+        {
+            for (int32 c = 0; c < 4; ++c) Sum[c] += Weights[i + c];
+        }
+        const double Inv = 100.0 / (255.0 * static_cast<double>(std::max(SizeX * SizeY, 1)));
+        KRS_LOG(Info, "[Landscape] Splat {}: {}x{}, Grass {:.1f}% Dirt {:.1f}% Rock {:.1f}% Snow {:.1f}%",
+            Source, SizeX, SizeY, Sum[0] * Inv, Sum[1] * Inv, Sum[2] * Inv, Sum[3] * Inv);
     }
 }
 
@@ -93,7 +169,11 @@ FLandscapeSharedBuffers::FLandscapeSharedBuffers(int32 InSubsectionSizeVerts)
     KRS_LOG(Info, "[Landscape] SharedBuffers: {} verts/side, {} LODs, {} total verts, {} total indices", SubsectionSizeVerts, GetNumLODs(), Vertices.size(), Indices.size());
 }
 
-FLandscapeSharedBuffers::~FLandscapeSharedBuffers() = default;
+FLandscapeSharedBuffers::~FLandscapeSharedBuffers()
+{
+    // 마지막 섹션 프록시가 사라져야 불린다. 레벨 전환마다 한 번 찍히면 공유 VB/IB가 해제된 것
+    KRS_LOG(Info, "[Landscape] SharedBuffers released: {} verts/side", SubsectionSizeVerts);
+}
 
 UTexture2D* LandscapeRender::CreateHeightmapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts)
 {
@@ -153,26 +233,155 @@ UTexture2D* LandscapeRender::CreateHeightmapTexture(const TArray<uint16>& Height
     return UTexture2D::CreateDynamicTextureMips(static_cast<uint32>(Size), static_cast<uint32>(Size), Mips);
 }
 
-FBox LandscapeRender::CalcSectionLocalBox(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SectionSizeQuads)
+void LandscapeRender::BuildAutoSplatWeights(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, const FSplatAutoSettings& Settings, TArray<uint8>& OutWeights)
 {
-    float MinZ = FLT_MAX;
-    float MaxZ = -FLT_MAX;
-    const int32 EndX = std::min(BaseX + SectionSizeQuads, SizeX - 1);
-    const int32 EndY = std::min(BaseY + SectionSizeQuads, SizeY - 1);
-    for (int32 Y = BaseY; Y <= EndY; ++Y)
+    OutWeights.SetNum(SizeX * SizeY * 4);
+
+    uint16 MinRaw = UINT16_MAX;
+    uint16 MaxRaw = 0;
+    for (uint16 H : Heights)
     {
-        for (int32 X = BaseX; X <= EndX; ++X)
+        MinRaw = std::min(MinRaw, H);
+        MaxRaw = std::max(MaxRaw, H);
+    }
+    const float InvRange = (MaxRaw > MinRaw) ? 1.0f / static_cast<float>(MaxRaw - MinRaw) : 0.0f;
+
+    auto LocalAt = [&](int32 X, int32 Y) -> float
         {
-            const float Z = LandscapeDataAccess::GetLocalHeight(Heights[Y * SizeX + X]);
-            MinZ = std::min(MinZ, Z);
-            MaxZ = std::max(MaxZ, Z);
+            return LandscapeDataAccess::GetLocalHeight(Heights[Y * SizeX + X]);
+        };
+
+    const float W = Settings.BlendWidth;
+
+    for (int32 Y = 0; Y < SizeY; ++Y)
+    {
+        for (int32 X = 0; X < SizeX; ++X)
+        {
+            const float HeightN = static_cast<float>(Heights[Y * SizeX + X] - MinRaw) * InvRange;
+            
+            const int32 X0 = std::max(X - 1, 0), X1 = std::min(X + 1, SizeX - 1);
+            const int32 Y0 = std::max(Y - 1, 0), Y1 = std::min(Y + 1, SizeY - 1);
+            const float DhDx = (LocalAt(X1, Y) - LocalAt(X0, Y)) / static_cast<float>(std::max(X1 - X0, 1));
+            const float DhDy = (LocalAt(X, Y1) - LocalAt(X, Y0)) / static_cast<float>(std::max(Y1 - Y0, 1));
+            const FVector N = FVector(-DhDx, -DhDy, 1.0f).Normalized();
+            const float SlopeDeg = std::acos(std::clamp(N.Z, -1.0f, 1.0f)) * (180.0f / PI);
+
+            const float Snow = SmoothStep(Settings.HeightHigh - W, Settings.HeightHigh + W, HeightN);
+            const float Dirt = SmoothStep(Settings.HeightLow - W, Settings.HeightLow + W, HeightN) * (1.0f - Snow);
+            const float Grass = 1.0f - Snow - Dirt;
+            const float Rock = SmoothStep(Settings.SlopeStartDeg, Settings.SlopeFullDeg, SlopeDeg);
+            const float Keep = 1.0f - Rock;
+            const float Layer[4] = { Grass * Keep, Dirt * Keep, Rock, Snow * Keep };
+
+            uint8* P = &OutWeights[(Y * SizeX + X) * 4];
+            for (int32 i = 0; i < 4; ++i)
+            {
+                P[i] = static_cast<uint8>(std::clamp(Layer[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+            }
         }
     }
 
-    FBox Box;
-    Box.Min = FVector(0.0f, 0.0f, MinZ);
-    Box.Max = FVector(static_cast<float>(SectionSizeQuads), static_cast<float>(SectionSizeQuads), MaxZ);
-    return Box;
+    LogSplatCoverage("Auto", OutWeights, SizeX, SizeY);
+}
+
+bool LandscapeRender::LoadSplatWeightsFromImage(const FString& Path, int32 SizeX, int32 SizeY, TArray<uint8>& OutWeights, FString& OutError)
+{
+    if (Path.empty())
+    {
+        OutError = "SplatMapPath is empty";
+        return false;
+    }
+
+    const FString Resolved = FAssetUtils::ResolveAssetFilePath(Path);
+    const FImageData Image = ImageLoader::Load(Resolved);
+    if (!Image.IsValid() || Image.BytesPerPixel != 4 || Image.Width == 0 || Image.Height == 0)
+    {
+        OutError = std::format("Failed to load splat map: {}", Resolved);
+        return false;
+    }
+
+    const int32 W = static_cast<int32>(Image.Width);
+    const int32 H = static_cast<int32>(Image.Height);
+    const uint8* Src = Image.Pixels.GetData();
+
+    bool bHasAlpha = false;
+    for (int32 i = 3; i < Image.Pixels.Num(); i += 4)
+    {
+        if (Src[i] != 255)
+        {
+            bHasAlpha = true;
+            break;
+        }
+    }
+
+    auto At = [&](int32 X, int32 Y, int32 C) -> float
+        {
+            return static_cast<float>(Src[(Y * W + X) * 4 + C]);
+        };
+
+    OutWeights.SetNum(SizeX * SizeY * 4);
+    for (int32 Y = 0; Y < SizeY; ++Y)
+    {
+        for (int32 X = 0; X < SizeX; ++X)
+        {
+            const float U = SizeX > 1 ? static_cast<float>(X) * static_cast<float>(W - 1) / static_cast<float>(SizeX - 1) : 0.0f;
+            const float V = SizeY > 1 ? static_cast<float>(Y) * static_cast<float>(H - 1) / static_cast<float>(SizeY - 1) : 0.0f;
+            const int32 X0 = static_cast<int32>(U), X1 = std::min(X0 + 1, W - 1);
+            const int32 Y0 = static_cast<int32>(V), Y1 = std::min(Y0 + 1, H - 1);
+            const float TX = U - static_cast<float>(X0);
+            const float TY = V - static_cast<float>(Y0);
+
+            float Layer[4];
+            float Sum = 0.0f;
+            for (int32 c = 0; c < 4; ++c)
+            {
+                const float Top = At(X0, Y0, c) + (At(X1, Y0, c) - At(X0, Y0, c)) * TX;
+                const float Bottom = At(X0, Y1, c) + (At(X1, Y1, c) - At(X0, Y1, c)) * TX;
+                Layer[c] = (c == 3 && !bHasAlpha) ? 0.0f : Top + (Bottom - Top) * TY;
+                Sum += Layer[c];
+            }
+
+            uint8* P = &OutWeights[(Y * SizeX + X) * 4];
+            if (Sum <= 0.0f)
+            {
+                P[0] = 255; 
+                P[1] = 0; 
+                P[2] = 0; 
+                P[3] = 0;
+                continue;
+            }
+            for (int32 c = 0; c < 4; ++c)
+            {
+                P[c] = static_cast<uint8>(Layer[c] / Sum * 255.0f + 0.5f);
+            }
+        }
+    }
+
+    if (W != SizeX || H != SizeY)
+    {
+        KRS_LOG(Warning, "[Landscape] Splat map {}x{} resampled to grid {}x{}", W, H, SizeX, SizeY);
+    }
+    LogSplatCoverage("Texture", OutWeights, SizeX, SizeY);
+    return true;
+}
+
+UTexture2D* LandscapeRender::CreateWeightmapTexture(const TArray<uint8>& Weights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts)
+{
+    const int32 Size = SubsectionSizeVerts;
+    std::vector<std::vector<uint8>> Mips;
+    std::vector<uint8>& Pixels = Mips.emplace_back(static_cast<size_t>(Size * Size * 4));
+
+    for (int32 Y = 0; Y < Size; ++Y)
+    {
+        for (int32 X = 0; X < Size; ++X)
+        {
+            const int32 GX = std::clamp(BaseX + X, 0, SizeX - 1);
+            const int32 GY = std::clamp(BaseY + Y, 0, SizeY - 1);
+            std::memcpy(&Pixels[static_cast<size_t>((Y * Size + X) * 4)], &Weights[(GY * SizeX + GX) * 4], 4);
+        }
+    }
+
+    return UTexture2D::CreateDynamicTextureMips(static_cast<uint32>(Size), static_cast<uint32>(Size), Mips);
 }
 
 FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
@@ -208,13 +417,15 @@ FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
     Params.SectionSizeQuads = static_cast<float>(InComponent->ComponentSizeQuads);
     Params.SubsectionSizeVerts = static_cast<float>(SubsectionSizeVerts);
     Params.SectionLOD = 0.0f;
-    Params.DebugLODColor = (Landscape && Landscape->bDebugLODColor) ? 1.0f : 0.0f;
     ParamsBuffer = RenderCommand::CreateConstantBuffer(sizeof(FLandscapeShaderParams));
+
+    VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(), InComponent->GetHeightmap(), InComponent->GetWeightmap(), ParamsBuffer.get());
+    ApplyLandscapeRenderSettings(Landscape, Params, VertexFactory);
+    CachedMaterialRevision = UMaterialInterface::GetRenderDataRevision();
+
     RenderCommand::UpdateBufferData(ParamsBuffer.get(), &Params, sizeof(Params));
     CachedParams = Params;
 
-    VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(), InComponent->GetHeightmap(), ParamsBuffer.get());
-    
     Material = (Landscape && Landscape->LandscapeMaterial) ? Landscape->LandscapeMaterial : UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");
 }
 
@@ -233,11 +444,13 @@ void FLandscapeSceneProxy::UpdateRenderState()
 
     const ULandscapeComponent* LandscapeComponent = static_cast<ULandscapeComponent*>(GetComponent());
     const ALandscapeProxy* Landscape = LandscapeComponent ? LandscapeComponent->GetLandscapeProxy() : nullptr;
-    const float DebugLODColor = (Landscape && Landscape->bDebugLODColor) ? 1.0f : 0.0f;
-    if (ParamsBuffer && CachedParams.DebugLODColor != DebugLODColor)
+
+    FLandscapeShaderParams Params = CachedParams;
+    ApplyLandscapeRenderSettings(Landscape, Params, VertexFactory);
+    if (ParamsBuffer && std::memcmp(&Params, &CachedParams, sizeof(Params)) != 0)
     {
-        CachedParams.DebugLODColor = DebugLODColor;
-        RenderCommand::UpdateBufferData(ParamsBuffer.get(), &CachedParams, sizeof(CachedParams));
+        CachedParams = Params;
+        RenderCommand::UpdateBufferData(ParamsBuffer.get(), &Params, sizeof(Params));
     }
 }
 
@@ -250,6 +463,16 @@ void FLandscapeSceneProxy::GetDynamicMeshElements(const FViewContext& View, FMes
 
     float SectionLOD = ComputeFractionalLOD(View);
     FLandscapeShaderParams Params = CachedParams;
+
+    // 레이어 머티리얼의 텍스처·틴트가 머티리얼 에디터에서 바뀌면 액터 속성 변경 없이도 따라간다
+    const uint64 MaterialRevision = UMaterialInterface::GetRenderDataRevision();
+    if (MaterialRevision != CachedMaterialRevision)
+    {
+        CachedMaterialRevision = MaterialRevision;
+        const ULandscapeComponent* LandscapeComponent = static_cast<const ULandscapeComponent*>(GetComponent());
+        ApplyLandscapeRenderSettings(LandscapeComponent ? LandscapeComponent->GetLandscapeProxy() : nullptr, Params, VertexFactory);
+    }
+
     if (RenderSystem)
     {
         RenderSystem->UpdateLODs(View);
@@ -279,6 +502,7 @@ void FLandscapeSceneProxy::GetDynamicMeshElements(const FViewContext& View, FMes
     Batch.LODIndex = static_cast<uint8>(LOD);
     Batch.bCastShadow = bCastsShadow;
     Batch.bUsesGPUScene = true;
+    Batch.bIsLandscape = true;
 
     FMeshBatchElement& Element = Batch.Elements.AddDefaulted_GetRef();
     Element.Proxy = this;

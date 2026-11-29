@@ -22,8 +22,20 @@ namespace LandscapeRender
 	// 노멀은 전체 배열 기준 중앙차분이라 이웃 섹션과 경계가 일치한다.
 	UTexture2D* CreateHeightmapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts);
 
-	// VB에 높이가 없으므로 컬링용 바운드는 CPU 높이 min/max로 직접 만든다 (섹션 로컬 좌표)
-	FBox CalcSectionLocalBox(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SectionSizeQuads);
+	struct FSplatAutoSettings
+	{
+		float HeightLow = 0.3f;
+		float HeightHigh = 0.7f;
+		float BlendWidth = 0.05f;
+		float SlopeStartDeg = 30.0f;
+		float SlopeFullDeg = 45.0f;
+	};
+
+	void BuildAutoSplatWeights(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, const FSplatAutoSettings& Settings, TArray<uint8>& OutWeights);
+
+	bool LoadSplatWeightsFromImage(const FString& Path, int32 SizeX, int32 SizeY, TArray<uint8>& OutWeights, FString& OutError);
+
+	UTexture2D* CreateWeightmapTexture(const TArray<uint8>& Weights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts);
 }
 
 struct FLandscapeVertex
@@ -43,8 +55,13 @@ struct FLandscapeShaderParams
 	float DebugLODColor = 0.0f;
 	int32 HeightmapOffsetX = 0;
 	int32 HeightmapOffsetY = 0;
-	int32 Pad1[2]{};
+	int32 DebugSplat = 0;   // HLSL LandscapeHeightmapOffset.z
+	int32 LayerMask = 0;    // HLSL LandscapeHeightmapOffset.w. bit i: Albedo 있음, bit 4+i: Normal 있음, bit 8+i: Normal Y 반전
 	float NeighborLODs[4]{};
+	float LayerTileSize = 8.0f;      // HLSL LandscapeLayerParams.x
+	float LayerNormalStrength = 1.0f; // HLSL LandscapeLayerParams.y
+	float Pad2[2]{};
+	float LayerTints[4][4]{};   // HLSL LandscapeLayerTints[4]. 레이어 머티리얼 BaseColor (선형)
 };
 static_assert(sizeof(FLandscapeShaderParams) % 16 == 0);
 
@@ -106,7 +123,9 @@ public:
 private:
 	TSharedPtr<FLandscapeSharedBuffers> SharedBuffers;
 	TUniquePtr<FConstantBuffer> ParamsBuffer;
-	FLandscapeVertexFactory VertexFactory;
+	// 레이어 머티리얼이 편집되면(전역 렌더 데이터 개정 번호 증가) 매 프레임 확인해서 다시 적용하므로 mutable
+	mutable FLandscapeVertexFactory VertexFactory;
+	mutable uint64 CachedMaterialRevision = 0;
 	UMaterialInterface* Material = nullptr;
 
 	float LOD0ScreenSizeSq = 0.25f;

@@ -2262,7 +2262,18 @@ namespace
 
 			if (PropertyClass == UMaterial::StaticClass() || PropertyClass == UMaterialInterface::StaticClass())
 			{
-				return DrawTextureSlot(reinterpret_cast<UMaterialInterface**>(ObjPtr), 0);
+				UMaterialInterface** MaterialPtr = reinterpret_cast<UMaterialInterface**>(ObjPtr);
+				// 랜드스케이프는 머티리얼 에셋 자체를 고른다 (레이어 머티리얼·그래프 머티리얼).
+				// 기존 텍스처 슬롯은 속성마다 같은 ID를 써서 여러 개가 나란히 있으면 ID 충돌이 난다
+				if (Object && Object->IsA<ALandscapeProxy>())
+				{
+					ImGui::PushID(Label);
+					const bool bPicked = DrawMaterialPicker(*MaterialPtr, *MaterialPtr != nullptr, false, "##LayerMaterial",
+						[MaterialPtr](UMaterialInterface* Picked) { *MaterialPtr = Picked; });
+					ImGui::PopID();
+					return bPicked;
+				}
+				return DrawTextureSlot(MaterialPtr, 0);
 			}
 			else if (PropertyClass == UFont::StaticClass())
 			{
@@ -4236,6 +4247,17 @@ void FDetailsPanel::OnRender()
 		{
 			CommitPendingObjectEdit();
 		}
+
+		if (!ImGui::IsAnyItemActive())
+		{
+			for (AActor* Actor : TargetActors)
+			{
+				if (ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(Actor))
+				{
+					Landscape->FlushPendingWeightmapRebuild();
+				}
+			}
+		}
 	}
 	else if (TargetActor)
 	{
@@ -4459,7 +4481,16 @@ void FDetailsPanel::OnRender()
 			PendingDeleteComponent = nullptr;
 		}
 
+		if (!ImGui::IsAnyItemActive())
+		{
+			if (ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(TargetActor))
+			{
+				Landscape->FlushPendingWeightmapRebuild();
+			}
+		}
+
 		ProcessPendingHeightmapImport();
+		ProcessPendingSplatMap();
 	}
 	else if (bPendingEditCommit)
 	{
@@ -4508,7 +4539,66 @@ void FDetailsPanel::DrawLandscapeImportSlot(ALandscapeProxy* Landscape)
 		}
 	}
 
+	ImGui::TableNextRow();
+	ImGui::TableSetColumnIndex(0);
+	DrawPropertyGridLabel("Splat Map");
+	ImGui::TableSetColumnIndex(1);
+
+	const bool bHasSplat = Landscape->SplatSource == ELandscapeSplatSource::Texture && !Landscape->SplatMapPath.empty();
+	const FString SplatLabel = (bHasSplat
+		? FPaths::ToUtf8(FPaths::FromUtf8(Landscape->SplatMapPath).filename())
+		: FString("Drop .png (Auto)")) + "##SplatDrop";
+	const float ClearWidth = ImGui::GetFrameHeight();
+	ImGui::Button(SplatLabel.c_str(), ImVec2(bHasSplat ? -(ClearWidth + ImGui::GetStyle().ItemSpacing.x) : -1.0f, 0.0f));
+	if (bHasSplat && ImGui::IsItemHovered())
+	{
+		ImGui::SetTooltip("%s", Landscape->SplatMapPath.c_str());
+	}
+	if (ImGui::BeginDragDropTarget())
+	{
+		if (const ImGuiPayload* Payload = ImGui::AcceptDragDropPayload(EditorDragDrop::Texture))
+		{
+			if (const UTexture2D* Dropped = *static_cast<UTexture2D* const*>(Payload->Data))
+			{
+				PendingSplatLandscape = Landscape;
+				PendingSplatPath = Dropped->GetPath();
+			}
+		}
+		ImGui::EndDragDropTarget();
+	}
+	if (bHasSplat)
+	{
+		ImGui::SameLine();
+		if (ImGui::Button("X##ClearSplat", ImVec2(ClearWidth, 0.0f)))
+		{
+			PendingSplatLandscape = Landscape;
+			PendingSplatPath.clear();
+		}
+	}
+
 	EndPropertyGridTable();
+}
+
+void FDetailsPanel::ProcessPendingSplatMap()
+{
+	if (!PendingSplatLandscape)
+	{
+		return;
+	}
+
+	ALandscapeProxy* Landscape = PendingSplatLandscape;
+	const FString Path = std::move(PendingSplatPath);
+	PendingSplatLandscape = nullptr;
+	PendingSplatPath.clear();
+
+	if (Landscape != TargetActor)
+	{
+		return;
+	}
+
+	CommitPendingObjectEdit();
+	Landscape->SetSplatMap(Path);
+	KRS_LOG(Info, "Landscape splat map: {}", Path.empty() ? FString("Auto") : Path);
 }
 
 void FDetailsPanel::ProcessPendingHeightmapImport()

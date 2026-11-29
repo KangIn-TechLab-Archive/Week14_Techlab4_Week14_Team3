@@ -562,11 +562,13 @@ EMaterialValueType UMaterial::GetExpressionOutputType(int32 NodeId, int32 Output
 		case EMaterialExpressionType::Step:
 		case EMaterialExpressionType::Noise:
 		case EMaterialExpressionType::Time:
+		case EMaterialExpressionType::LandscapeLayerWeight:
 			Result = EMaterialValueType::Scalar;
 			break;
 
 		case EMaterialExpressionType::Constant2Vector:
 		case EMaterialExpressionType::TextureCoordinate:
+		case EMaterialExpressionType::LandscapeLayerCoords:
 			Result = EMaterialValueType::Vector2;
 			break;
 
@@ -582,6 +584,7 @@ EMaterialValueType UMaterial::GetExpressionOutputType(int32 NodeId, int32 Output
 		case EMaterialExpressionType::TextureSample:
 		case EMaterialExpressionType::TextureSampleParameter2D:
 		case EMaterialExpressionType::VertexColor:
+		case EMaterialExpressionType::LandscapeLayerSample:
 			Result = EMaterialValueType::Vector4;
 			break;
 

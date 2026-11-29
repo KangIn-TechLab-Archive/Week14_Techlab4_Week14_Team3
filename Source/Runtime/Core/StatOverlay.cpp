@@ -86,7 +86,7 @@ bool FStatOverlay::ExecCommand(const FString& CommandLine, FString& OutMessage)
 	if (EqualsIgnoreCase(Arg, "all"))
 	{
 		Flags = EStatFlags::FPS | EStatFlags::Memory | EStatFlags::Profile | EStatFlags::Light | EStatFlags::Decal
-			| EStatFlags::Skinning | EStatFlags::Particle | EStatFlags::Physics;
+			| EStatFlags::Skinning | EStatFlags::Particle | EStatFlags::Physics | EStatFlags::Landscape;
 		OutMessage = "stat all: all overlays enabled";
 		return true;
 	}
@@ -108,11 +108,13 @@ bool FStatOverlay::ExecCommand(const FString& CommandLine, FString& OutMessage)
 		Target = EStatFlags::Particle;
 	else if (EqualsIgnoreCase(Arg, "physics"))
 		Target = EStatFlags::Physics;
+	else if (EqualsIgnoreCase(Arg, "landscape"))
+		Target = EStatFlags::Landscape;
 
 
 	if (Target == EStatFlags::None)
 	{
-		OutMessage = std::format("stat: unknown stat '{}'. Available: fps, memory, profile, light, decal, skinning, particle, physics, all, none", Arg);
+		OutMessage = std::format("stat: unknown stat '{}'. Available: fps, memory, profile, light, decal, skinning, particle, physics, landscape, all, none", Arg);
 		return true;
 	}
 
