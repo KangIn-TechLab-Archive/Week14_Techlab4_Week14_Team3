@@ -174,10 +174,23 @@ void RenderCommand::DrawIndexed(uint32 IndexCount, uint32 StartIndexLocation, in
 
 void RenderCommand::UpdateBufferData(FBuffer* InBuffer, const void* Data, uint32 DataSize)
 {
+	if (!InBuffer || !InBuffer->GetBuffer() || !Data || DataSize == 0)
+	{
+		return;
+	}
+	if (InBuffer->GetBufferSize() != 0 && DataSize > InBuffer->GetBufferSize())
+	{
+		KRS_LOG(Error, "[RenderCommand] UpdateBufferData: {} bytes into a {}-byte buffer, skipped", DataSize, InBuffer->GetBufferSize());
+		return;
+	}
 	ID3D11Buffer* Buffer = InBuffer->GetBuffer();
-
-	D3D11_MAPPED_SUBRESOURCE MappedResource;
-	RenderDevice->GetContext()->Map(Buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &MappedResource);
+	D3D11_MAPPED_SUBRESOURCE MappedResource{};
+	const HRESULT Result = RenderDevice->GetContext()->Map(Buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &MappedResource);
+	if (FAILED(Result) || !MappedResource.pData)
+	{
+		KRS_LOG(Error, "[RenderCommand] UpdateBufferData: Map failed (0x{:08X})", static_cast<uint32>(Result));
+		return;
+	}
 	std::memcpy(MappedResource.pData, Data, DataSize);
 	RenderDevice->GetContext()->Unmap(Buffer, 0);
 }

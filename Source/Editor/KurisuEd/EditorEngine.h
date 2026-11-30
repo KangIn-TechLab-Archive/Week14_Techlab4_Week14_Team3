@@ -206,6 +206,9 @@ private:
 	TArray<FEditorViewportClient*> AllViewportClients;
 	FOutlinerPanel* OutlinerPanel = nullptr;
 	FWorldSettingsPanel* WorldSettingsPanel = nullptr;
+	class FLandscapeModePanel* LandscapeModePanel = nullptr;
+	// Landscape 모드의 편집 대상: 선택한 랜드스케이프, 없으면 레벨의 첫 랜드스케이프 (PIE 중에는 없음)
+	class ALandscapeProxy* ResolveLandscapeTarget() const;
 	FContentDrawerPanel* ContentDrawerPanel = nullptr;
 	FSequencerPanel* SequencerPanel = nullptr;
 	TUniquePtr<FMaterialEditorPanel> MaterialEditorPanel;
