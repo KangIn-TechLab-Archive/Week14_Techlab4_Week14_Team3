@@ -694,3 +694,14 @@ const FNavPathDebugData* FNavigationSystem::GetPathDebugData() const
 
 	return &*LastPathDebug;
 }
+
+void FNavigationSystem::MarkPathBlocked(
+	uint32 FollowerId, uint64 MoveRequestId, const FVector& Position)
+{
+	if (!LastPathDebug || LastPathDebug->Result.NavMeshVersion != NavMeshVersion)
+		return;
+
+	auto& Debug = *LastPathDebug;
+	if (Debug.FollowerId == FollowerId && Debug.MoveRequestId == MoveRequestId)
+		Debug.BlockedPosition = Position;
+}

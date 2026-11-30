@@ -13,11 +13,13 @@
 
 #include "Components/SkinnedMeshComponent.h"
 #include "Components/ParticleSystemComponent.h"
+#include "Components/PathFollowingComponent.h"
 #include "Particles/ParticleEmitterInstance.h"
 #include "Particles/ParticleTypes.h"
 #include "UObject/UObjectIterator.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
 
 #include "Navigation/NavGeometry.h"
 
@@ -962,6 +964,37 @@ void FOutputLogPanel::RegisterCommands()
 				Result.NavMeshVersion);
 
 			Navigation.SetPathDebugData({ Request, std::move(Result) });
+			return true;
+		});
+	Add("NavMove", "NavMove gx gy gz",
+		[](const TArray<FString>& Args, const FString&)
+		{
+			if (Args.Num() != 4)
+				return false;
+
+			float Goal[3]{};
+			for (int32 Index = 0; Index < 3; ++Index)
+			{
+				if (!ParseNumber(Args[Index + 1], Goal[Index]) || !std::isfinite(Goal[Index]))
+					return false;
+			}
+
+			const auto* Context = GEditor && GEditor->IsPlaying()
+				? GEditor->GetWorldContextFromPIEInstance(0)
+				: nullptr;
+			UWorld* World = Context ? Context->World() : nullptr;
+			auto* Character = World ? Cast<ACharacter>(World->GetPlayerPawn()) : nullptr;
+			auto* Follower = Character ? Character->GetPathFollowingComponent() : nullptr;
+
+			if (!Follower)
+			{
+				FLog::Log(ELogVerbosity::Warning,
+					"NavMove: PIE player has no path following component");
+				return true;
+			}
+
+			const auto Status = Follower->RequestMoveTo(FVector(Goal[0], Goal[1], Goal[2]));
+			FLog::Log(ELogVerbosity::Info, "NavMove: {}", GetNavPathStatusName(Status));
 			return true;
 		});
 #endif

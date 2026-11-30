@@ -79,19 +79,22 @@ public:
 
 protected:
 	// UE: 입력 벡터를 가속도로 바꾼 뒤 PerformMovement
-	void ControlledCharacterMove(const FVector& InputVector, float DeltaTime);
+	void ControlledCharacterMove(
+		const FVector& InputVector, 
+		float DeltaTime,
+		std::optional<float> PathSpeedLimit);
 	// 걷기 중에는 Z 입력을 버린다
 	FVector ConstrainInputAcceleration(const FVector& InputAcceleration) const;
 	// 크기 1 이하로 자른 입력 × MaxAcceleration
 	FVector ScaleInputAcceleration(const FVector& InputAcceleration) const;
 
-	void PerformMovement(float DeltaTime);
+	void PerformMovement(float DeltaTime, std::optional<float> PathSpeedLimit);
 	// UE: 메시에 루트 모션이 있으면 입력 대신 그 이동량으로 Actor를 옮긴다. 적용했으면 true
 	bool ApplyRootMotion(float DeltaTime);
 	void CalcVelocity(float DeltaTime, float Friction, float BrakingDeceleration);
 
 	// Walking: 수평 이동
-	void PhysWalking(float DeltaTime);
+	void PhysWalking(float DeltaTime, std::optional<float> PathSpeedLimit);
 	// Falling: 공중 제어 + 중력. 바닥에 닿으면 착지
 	void PhysFalling(float DeltaTime);
 	// 걷는 중 이동이 끝난 뒤 바닥에 발을 붙인다. 바닥이 없으면 Falling

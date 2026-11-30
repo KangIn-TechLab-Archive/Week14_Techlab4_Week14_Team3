@@ -96,7 +96,9 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 		Result.Status = ENavPathStatus::QueryFailed;
 	}
 
-	Navigation.SetPathDebugData({ Query, Result });
+	const uint64 RequestId =
+		Result.Status == ENavPathStatus::Success ? ++LastRequestId : 0;
+	Navigation.SetPathDebugData({ Query, Result, GetUUID(), RequestId });
 	if (Result.Status != ENavPathStatus::Success)
 		return Result.Status;
 
@@ -204,6 +206,9 @@ void UPathFollowingComponent::OnMovementUpdated(
 	{
 		KRS_LOG(Info, "Navigation: blocked at ({}, {}, {})",
 			Feet->X, Feet->Y, Feet->Z);
+		if (UWorld* World = GetWorld())
+			World->GetNavigationSystem().MarkPathBlocked(
+				GetUUID(), Path.RequestId, *Feet);
 		FinishMove(ENavMoveState::Blocked);
 	}
 }

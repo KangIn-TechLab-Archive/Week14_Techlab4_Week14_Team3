@@ -190,6 +190,13 @@ void FNavigationDebugOverlayRenderer::DrawNavigationPath(const FNavPathDebugData
 			LineBatcher->AddLine(Requested, Projected, RequestedColor);
 	}
 
+	if (Debug.BlockedPosition)
+	{
+		const FVector4 BlockedColor(1.0f, 0.15f, 0.1f, 1.0f);
+		LineBatcher->AddSphere(
+			*Debug.BlockedPosition + MarkerOffset, 0.12f, BlockedColor, 8);
+	}
+
 	LineBatcher->OnRender(ViewProjection, EDepthStencilState::ReadOnly);
 	LineBatcher->BeginFrame();
 }

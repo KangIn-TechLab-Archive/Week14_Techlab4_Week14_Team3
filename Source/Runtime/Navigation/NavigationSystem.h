@@ -61,6 +61,10 @@ struct FNavPathDebugData
 {
 	FPathFindingQuery Query;
 	FPathFindingResult Result;
+
+	uint32 FollowerId = 0;
+	uint64 MoveRequestId = 0;
+	std::optional<FVector> BlockedPosition;
 };
 
 class FNavigationSystem
@@ -91,6 +95,8 @@ public:
 	FPathFindingResult FindPath(const FPathFindingQuery& Request) const;
 	void SetPathDebugData(FNavPathDebugData Data);
 	const FNavPathDebugData* GetPathDebugData() const;
+	
+	void MarkPathBlocked(uint32 FollowerId, uint64 MoveRequestId, const FVector& Position);
 
 private:
 
