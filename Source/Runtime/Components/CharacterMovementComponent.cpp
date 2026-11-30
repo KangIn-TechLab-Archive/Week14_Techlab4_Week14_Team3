@@ -57,7 +57,7 @@ void UCharacterMovementComponent::TickComponent(float DeltaTime)
 }
 
 void UCharacterMovementComponent::ControlledCharacterMove(
-	const FVector& InputVector, 
+	const FVector& InputVector,
 	float DeltaTime,
 	std::optional<float> PathSpeedLimit)
 {
@@ -108,8 +108,14 @@ void UCharacterMovementComponent::PhysWalking(float DeltaTime, std::optional<flo
 		Velocity = Velocity.GetClampedToMaxSize(*PathSpeedLimit);
 
 	const FVector Delta = Velocity * DeltaTime;
-	if (Delta.SizeSquared() > SMALL_NUMBER)
-		SafeMoveWithSlide(Delta, UpdatedComponent->GetWorldRotation());
+	if (Delta.SizeSquared() <= SMALL_NUMBER)
+		return;
+
+	const FRotator Rotation = UpdatedComponent->GetWorldRotation();
+	if (UsesPhysXGroundMovement())
+		MoveAlongGeometryFloor(Delta, Rotation);
+	else
+		SafeMoveWithSlide(Delta, Rotation);
 }
 
 void UCharacterMovementComponent::PhysFalling(float DeltaTime)
@@ -124,7 +130,9 @@ void UCharacterMovementComponent::PhysFalling(float DeltaTime)
 
 	const FRotator Rotation = UpdatedComponent->GetWorldRotation();
 	const FVector Horizontal = Velocity * DeltaTime;
-	if (Horizontal.SizeSquared() > SMALL_NUMBER)
+	const bool bUseGeometry = UsesPhysXGroundMovement();
+
+	if (!bUseGeometry && Horizontal.SizeSquared() > SMALL_NUMBER)
 		SafeMoveWithSlide(Horizontal, Rotation);   // 벽에 막히면 미끄러진다 (Velocity.Z는 아직 0)
 
 	// 수직: 중력 적분 (사다리꼴)
@@ -132,6 +140,12 @@ void UCharacterMovementComponent::PhysFalling(float DeltaTime)
 	const float NewVerticalSpeed = std::max(VerticalSpeed + GravityZ * DeltaTime, -TerminalVelocity * CmToWorld);
 	const float DeltaZ = 0.5f * (VerticalSpeed + NewVerticalSpeed) * DeltaTime;
 	Velocity.Z = NewVerticalSpeed;
+
+	if (bUseGeometry)
+	{
+		MoveInAirWithGeometry(Horizontal + FVector(0.0f, 0.0f, DeltaZ), Rotation);
+		return;
+	}
 
 	if (DeltaZ > 0.0f)
 	{
@@ -159,6 +173,12 @@ void UCharacterMovementComponent::PhysFalling(float DeltaTime)
 
 void UCharacterMovementComponent::MaintainFloor()
 {
+	if (UsesPhysXGroundMovement())
+	{
+		MaintainGeometryFloor();
+		return;
+	}
+
 	if (!CanUseFloor()) return;
 
 	FHitResult Floor;
@@ -242,7 +262,23 @@ std::optional<FVector> UCharacterMovementComponent::GetNavigationFeetLocation() 
 	if (!Capsule)
 		return std::nullopt;
 
-	return Capsule->GetWorldLocation()
+	const FVector Center = Capsule->GetWorldLocation();
+
+	if (UsesPhysXGroundMovement() && IsMovingOnGround())
+	{
+		FHitResult Floor;
+		if (FindGeometryFloor(Center, GetStepHeightWorld() + 0.03f, Floor))
+		{
+			const FVector Offset = Center - Floor.ImpactPoint;
+			const FVector& N = Floor.ImpactNormal;
+			const float SurfaceZ =
+				Floor.ImpactPoint.Z - (N.X * Offset.X + N.Y * Offset.Y) / N.Z;
+
+			return FVector(Center.X, Center.Y, SurfaceZ);
+		}
+	}
+
+	return Center
 		- FVector(0.0f, 0.0f, Capsule->GetScaledCapsuleHalfHeight());
 }
 
@@ -283,9 +319,17 @@ bool UCharacterMovementComponent::ApplyRootMotion(float DeltaTime)
 	const FRotator NewRotation = NewQuat.ToFRotator();
 
 	if (Move.SizeSquared() > SMALL_NUMBER)
-		SafeMoveWithSlide(Move, NewRotation);   // Sweep: 벽에 막힌다
+	{
+
+		if (UsesPhysXGroundMovement())
+			MoveAlongGeometryFloor(Move, NewRotation);
+		else
+			SafeMoveWithSlide(Move, NewRotation);   // Sweep: 벽에 막힌다
+	}
 	else
+	{
 		MoveUpdatedComponent(FVector::ZeroVector, NewRotation, false, nullptr);
+	}
 
 	UpdateComponentVelocity();
 	return true;

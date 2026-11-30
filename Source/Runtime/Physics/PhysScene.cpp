@@ -17,7 +17,18 @@
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Core/Windows/WindowsPlatformTime.h"
+#include "Collision/HitResult.h"
+#include "GameFramework/Actor.h"
+
+#include <PxShape.h>
+#include <geometry/PxCapsuleGeometry.h>
+#include <geometry/PxMeshQuery.h>
+#include <geometry/PxTriangle.h>
+#include <geometry/PxTriangleMeshGeometry.h>
 #include <PxRigidDynamic.h>
+
+#include <algorithm>
+#include <cmath>
 
 using namespace physx;
 
@@ -205,6 +216,49 @@ namespace
 
 	private:
 		FPhysScene* Scene = nullptr;
+	};
+
+	class FCharacterSweepFilter final : public PxQueryFilterCallback
+	{
+	public:
+		explicit FCharacterSweepFilter(const AActor* InIgnoreActor)
+			: IgnoreActor(InIgnoreActor)
+		{
+		}
+
+		PxQueryHitType::Enum preFilter(
+			const PxFilterData&,
+			const PxShape* Shape,
+			const PxRigidActor* Actor,
+			PxHitFlags&) override
+		{
+			if (!Actor || !Shape ||
+				Shape->getFlags().isSet(PxShapeFlag::eTRIGGER_SHAPE))
+			{
+				return PxQueryHitType::eNONE;
+			}
+
+			const auto* Body = static_cast<const FBodyInstance*>(Actor->userData);
+			const UPrimitiveComponent* Component = Body ? Body->OwnerComponent : nullptr;
+			const AActor* Owner = Component ? Component->GetOwner() : nullptr;
+
+			if (!Owner || Owner == IgnoreActor || !Owner->GetActorEnableCollision())
+				return PxQueryHitType::eNONE;
+
+			return PxQueryHitType::eBLOCK;
+		}
+
+		PxQueryHitType::Enum postFilter(
+			const PxFilterData&,
+			const PxQueryHit&,
+			const PxShape*,
+			const PxRigidActor*) override
+		{
+			return PxQueryHitType::eBLOCK;
+		}
+
+	private:
+		const AActor* IgnoreActor;
 	};
 }
 
@@ -460,6 +514,93 @@ void FPhysScene::UnregisterClothComponent(UClothComponent* Component)
 		}
 		ClothComponents.Remove(Component);
 	}
+}
+
+bool FPhysScene::SweepCharacterCapsule(
+	const FVector& Start,
+	const FVector& Delta,
+	float Radius,
+	float HalfHeight,
+	const AActor* IgnoreActor,
+	FHitResult& OutHit)
+{
+	OutHit = FHitResult(1.0f);
+	OutHit.Init(Start, Start + Delta);
+
+	const float Length = Delta.Size();
+	if (!Scene || !std::isfinite(Length) || Length <= SMALL_NUMBER ||
+		!std::isfinite(Radius) || !std::isfinite(HalfHeight) ||
+		Radius <= 0.0f || HalfHeight < Radius)
+	{
+		return false;
+	}
+
+	const PxVec3 Origin = K2PVector(Start);
+	if (!Origin.isFinite())
+		return false;
+
+	const PxCapsuleGeometry Capsule(Radius, HalfHeight - Radius);
+	const PxQuat Upright(-PxHalfPi, PxVec3(0.0f, 1.0f, 0.0f));
+	const PxTransform Pose(Origin, Upright);
+	const PxVec3 Direction = K2PVector(Delta / Length);
+
+	PxQueryFilterData QueryFilter;
+	QueryFilter.flags = PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER;
+
+	FCharacterSweepFilter Filter(IgnoreActor);
+	PxSweepBuffer Buffer;
+
+	FPhysSceneReadLock Lock(*this);
+	if (!Scene->sweep(
+		Capsule, Pose, Direction, Length, Buffer,
+		PxHitFlag::eDEFAULT, QueryFilter, &Filter)
+		|| !Buffer.hasBlock)
+	{
+		return false;
+	}
+
+	const PxSweepHit& Hit = Buffer.block;
+	OutHit.bBlockingHit = true;
+	OutHit.bStartPenetrating = Hit.hadInitialOverlap();
+	OutHit.Distance = std::clamp(Hit.distance, 0.0f, Length);
+	OutHit.Time = OutHit.Distance / Length;
+	OutHit.Location = Start + Delta * OutHit.Time;
+	OutHit.ImpactPoint = Hit.flags.isSet(PxHitFlag::ePOSITION)
+		? P2KVector(Hit.position)
+		: OutHit.Location;
+	OutHit.Normal = P2KVector(Hit.normal).GetSafeNormal();
+	OutHit.ImpactNormal = OutHit.Normal;
+	OutHit.FaceIndex = Hit.flags.isSet(PxHitFlag::eFACE_INDEX)
+		? static_cast<int32>(Hit.faceIndex)
+		: INDEX_NONE;
+
+	if (Hit.actor)
+	{
+		const auto* Body = static_cast<const FBodyInstance*>(Hit.actor->userData);
+		OutHit.HitComponent = Body ? Body->OwnerComponent : nullptr;
+	}
+
+	if (!OutHit.bStartPenetrating && Hit.actor && Hit.shape &&
+		OutHit.FaceIndex != INDEX_NONE &&
+		Hit.shape->getGeometry().getType() == PxGeometryType::eTRIANGLEMESH)
+	{
+		const auto& Mesh = static_cast<const PxTriangleMeshGeometry&>(
+			Hit.shape->getGeometry());
+		const PxTransform ShapePose =
+			Hit.actor->getGlobalPose() * Hit.shape->getLocalPose();
+
+		PxTriangle Triangle;
+		PxMeshQuery::getTriangle(Mesh, ShapePose, Hit.faceIndex, Triangle);
+
+		PxVec3 TriangleNormal;
+		Triangle.normal(TriangleNormal);
+		const FVector SurfaceNormal = P2KVector(TriangleNormal).GetSafeNormal();
+
+		if (SurfaceNormal.SizeSquared() > SMALL_NUMBER)
+			OutHit.ImpactNormal = SurfaceNormal;
+	}
+
+	return true;
 }
 
 void FPhysScene::DispatchPendingEvents()

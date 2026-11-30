@@ -99,16 +99,33 @@ namespace
 
 	FNavAgentProperties ReadBuildAgent(const ULevel& Level)
 	{
-		const AMyCharacter* Character = nullptr;
+		const ACharacter* Character = nullptr;
+		const AMyCharacter* LegacyCharacter = nullptr;
+
 		for (AActor* Actor : Level.GetActors())
 		{
-			const auto* Candidate = Cast<AMyCharacter>(Actor);
-			if (Candidate && Candidate->GetCapsuleComponent() &&
-				Candidate->GetCharacterMovement())
+			const auto* Candidate = Cast<ACharacter>(Actor);
+			if (!Candidate || !Candidate->GetCapsuleComponent() || 
+				!Candidate->GetCharacterMovement())
+			{
+				continue;
+			}
+
+			if (Candidate->GetCharacterMovement()->bUsePhysXGroundMovement)
 			{
 				Character = Candidate;
 				break;
 			}
+
+			if (!LegacyCharacter)
+			{
+				LegacyCharacter = Cast<AMyCharacter>(Candidate);
+			}
+		}
+
+		if (!Character)
+		{
+			Character = LegacyCharacter;
 		}
 
 		if (!Character)
@@ -123,7 +140,15 @@ namespace
 		FNavAgentProperties Agent;
 		Agent.AgentRadius = Capsule->GetScaledCapsuleRadius();
 		Agent.AgentHeight = 2.0f * Capsule->GetScaledCapsuleHalfHeight();
-		Agent.MaxStepHeight = Movement->MaxStepHeight * CmToWorld;
+		Agent.MaxStepHeight = std::isfinite(Movement->MaxStepHeight)
+			? std::max(0.0f, Movement->MaxStepHeight * CmToWorld)
+			: 0.0f;
+		Agent.WalkbleFloorAngle = Movement->GetWalkableFloorAngle();
+
+		KRS_LOG(Info, "Build Navigation: radius={}, height={}, slope={}, step={}",
+			Agent.AgentRadius, Agent.AgentHeight,
+			Agent.WalkbleFloorAngle, Agent.MaxStepHeight);
+
 		return Agent;
 	}
 

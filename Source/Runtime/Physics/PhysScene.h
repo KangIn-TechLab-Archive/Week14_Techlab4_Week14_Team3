@@ -7,10 +7,12 @@
 
 struct FPhysicsSettings;
 class UWorld;
+class AActor;
 class UPrimitiveComponent;
 class USkeletalMeshComponent;
 class UClothComponent;
 struct FBodyInstance;
+struct FHitResult;
 
 namespace physx {
 	class PxScene;
@@ -122,6 +124,14 @@ public:
 	void QueueContactImpact(const FPhysicsContactImpact& Impact);
 	void RegisterClothComponent(UClothComponent* Component);
 	void UnregisterClothComponent(UClothComponent* Component);
+
+	bool SweepCharacterCapsule(
+		const FVector& Start,
+		const FVector& Delta,
+		float Radius,
+		float HalfHeigth,
+		const AActor* IgnoreActor,
+		FHitResult& OutHit);
 
 private:
 	void SyncComponentsToBodies();
