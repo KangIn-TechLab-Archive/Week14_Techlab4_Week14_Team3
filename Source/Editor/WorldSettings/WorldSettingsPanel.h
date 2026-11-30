@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Editor/EditorUI/EditorPanel.h"
+#include "Navigation/NavAgentPreset.h"
 
 class UWorld;
 
@@ -16,9 +17,18 @@ public:
 	const char* GetPanelName() const override { return "World Settings"; }
 	bool IsFocused() const override { return bFocused; }
 
-	void SetWorld(UWorld* InWorld) { World = InWorld; }
+	void SetWorld(UWorld* InWorld);
+	FGuid GetSelectedNavPreset() const { return SelectedPreset; }
 
 private:
+	void DrawNavigationSettings();
+
 	UWorld* World = nullptr;
 	bool bFocused = false;
+	bool bCaptureBuildDebug = false;
+	bool bPresetEditRejected = false;
+	FGuid SelectedPreset;
+	FNavAgentPreset DraftPreset;
+	uint64 DraftRevision = 0;
+	char DraftName[256]{};
 };

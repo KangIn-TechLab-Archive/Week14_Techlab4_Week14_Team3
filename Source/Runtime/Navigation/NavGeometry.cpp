@@ -8,8 +8,14 @@
 #include <utility>
 
 #if !defined(ENGINE_SHIPPING)
+#include "Asset/AssetManager.h"
 #include "Components/SceneComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor/StaticMeshActor.h"
 #include "Render/GeometryGenerator.h"
+#include "Render/Mesh.h"
+#include "Serialization/JsonArchive.h"
 #include "UObject/UObjectGlobals.h"
 #include <DetourNavMeshQuery.h>
 #include <Recast.h>
@@ -235,6 +241,108 @@ bool Navigation::RunNavigationSmokeTest()
 	Plane->Indices[0] = static_cast<uint32>(Plane->Vertices.Num());
 	Check(ConvertStaticMesh(*Plane, FMatrix::Identity).Triangles.Num() == 3,
 		"invalid index skips only triangle");
+
+	if (!GEngine)
+	{
+		Check(false, "running engine required for multi-agent smoke test");
+		return false;
+	}
+	const auto DestroyWorld = [](UWorld* TestWorld) { GEngine->DestroyWorld(TestWorld); };
+	using FTestWorld = std::unique_ptr<UWorld, decltype(DestroyWorld)>;
+	FTestWorld TestWorld(UWorld::CreateWorld(EWorldType::Editor, false), DestroyWorld);
+	auto* Floor = TestWorld->SpawnActor<AStaticMeshActor>();
+	auto* FloorMesh = UAssetManager::GetAssetByPath<UStaticMesh>("Plane");
+	Check(Floor && FloorMesh, "multi-agent floor fixture");
+	if (!Floor || !FloorMesh)
+		return false;
+	Floor->GetRootComponent()->SetRelativeScale3D(FVector(16.0f, 16.0f, 1.0f));
+	auto* FloorComponent = Floor->GetStaticMeshComponent();
+	FloorComponent->SetStaticMesh(FloorMesh);
+
+	auto& System = TestWorld->GetNavigationSystem();
+	System.InitializeSettings(*TestWorld);
+	const FGuid SmallId = System.GetSettings().DefaultPresetId;
+	const FGuid LargeId = System.AddPreset(*TestWorld);
+	const FGuid WideId = System.AddPreset(*TestWorld);
+	const FGuid TallId = System.AddPreset(*TestWorld);
+	const auto Configure = [&](const FGuid& Id, const FNavAgentProperties& Agent)
+	{
+		FNavAgentPreset Preset = *System.FindPreset(Id);
+		Preset.Agent = Agent;
+		Check(System.UpdatePreset(*TestWorld, Preset), "apply smoke test preset");
+	};
+	const FNavAgentProperties Small{0.25f, 1.20f, 30.0f, 0.0f};
+	const FNavAgentProperties Large{0.50f, 2.00f, 45.0f, 0.45f};
+	const FNavAgentProperties Wide{0.40f, 1.30f, 30.0f, 0.0f};
+	const FNavAgentProperties Tall{0.30f, 1.80f, 30.0f, 0.0f};
+	Configure(SmallId, Small);
+	Configure(LargeId, Large);
+	Configure(WideId, Wide);
+	Configure(TallId, Tall);
+
+	FNavAgentSelection Selection;
+	Selection.Agent = Small;
+	Check(System.ResolveNavData(Selection).Status == ENavPathStatus::PresetNotBuilt, "compatible preset needs a bake");
+	Check(System.BuildNavigation(*TestWorld), "build four presets from one floor");
+	Check(System.GetNavData(SmallId) && System.GetNavData(LargeId) &&
+		System.GetNavData(SmallId) != System.GetNavData(LargeId), "presets own independent meshes");
+	const auto SmallHandle = System.ResolveNavData(Selection).Handle;
+	Check(SmallHandle.PresetId == SmallId, "exact agent match");
+	Selection.Agent = FNavAgentProperties{0.24f, 1.10f, 30.0f, 0.0f};
+	Check(System.ResolveNavData(Selection).Handle == SmallHandle, "different agents share the same compatible mesh");
+	Selection.Agent = FNavAgentProperties{0.26f, 1.25f, 30.0f, 0.0f};
+	Check(System.ResolveNavData(Selection).Handle.PresetId == TallId, "cross-dimension fit uses relative excess");
+	Selection.Agent = FNavAgentProperties{0.39f, 1.28f, 30.0f, 0.0f};
+	Check(System.ResolveNavData(Selection).Handle.PresetId == WideId, "single compatible preset");
+	Selection.Agent = FNavAgentProperties{0.60f, 2.10f, 45.0f, 0.45f};
+	Check(System.ResolveNavData(Selection).Status == ENavPathStatus::NoCompatiblePreset, "oversized agent rejected");
+	Selection.Agent = Large;
+	Selection.Agent->MaxStepHeight = 0.0f;
+	Selection.ExplicitPreset = LargeId;
+	Check(System.ResolveNavData(Selection).Status == ENavPathStatus::IncompatiblePreset, "zero-step agent rejects climbing bake");
+	Selection.Agent = Large;
+	const FPathFindingQuery Request{FVector(-2.0f, 0.0f, 0.0f), FVector(2.0f, 0.0f, 0.0f), Selection};
+	const auto InitialPath = System.FindPath(Request);
+	Check(InitialPath.Status == ENavPathStatus::Success, "explicit mesh finds path");
+	Check(System.BuildNavigationForPreset(*TestWorld, SmallId), "rebuild only small preset");
+	Check(System.IsNavDataCurrent(InitialPath.NavData), "unrelated rebuild preserves large handle");
+	FloorComponent->bCanEverAffectNavigation = false;
+	Check(!System.BuildNavigationForPreset(*TestWorld, SmallId) &&
+		System.GetBuildState(SmallId) == ENavBuildState::Failed &&
+		System.IsNavDataCurrent(InitialPath.NavData), "failed rebuild invalidates only its target");
+	FloorComponent->bCanEverAffectNavigation = true;
+	Check(System.BuildNavigationForPreset(*TestWorld, LargeId) &&
+		!System.IsNavDataCurrent(InitialPath.NavData), "rebuilding the active preset invalidates its old generation");
+
+	System.RemovePreset(*TestWorld, WideId);
+	Selection.ExplicitPreset = WideId;
+	Check(System.ResolveNavData(Selection).Status == ENavPathStatus::PresetNotFound, "removed explicit preset is reported");
+	FNavAgentPreset Disabled = *System.FindPreset(TallId);
+	Disabled.bEnabled = false;
+	Check(System.UpdatePreset(*TestWorld, Disabled), "disable preset");
+	Selection.ExplicitPreset = TallId;
+	Check(System.ResolveNavData(Selection).Status == ENavPathStatus::PresetDisabled, "disabled explicit preset is reported");
+
+	const FGuid TiedId = System.AddPreset(*TestWorld, LargeId);
+	Check(System.BuildNavigationForPreset(*TestWorld, TiedId), "build equivalent preset");
+	Selection.ExplicitPreset.reset();
+	const FGuid ExpectedTie = TiedId.ToString() < LargeId.ToString() ? TiedId : LargeId;
+	Check(System.ResolveNavData(Selection).Handle.PresetId == ExpectedTie, "equivalent presets are ordered by GUID");
+
+	TArray<uint8> Scene;
+	FTestWorld Reloaded(UWorld::CreateWorld(EWorldType::Editor, false), DestroyWorld);
+	Check(FJsonArchive::SaveWorldToBytes(TestWorld.get(), Scene) &&
+		FJsonArchive::LoadWorldFromBytes(Reloaded.get(), Scene), "multi-agent scene round trip");
+	const auto& Restored = Reloaded->GetNavigationSystem();
+	Check(Restored.GetSettings().DefaultPresetId == SmallId &&
+		Restored.FindPath(Request).Status == ENavPathStatus::Success &&
+		!Restored.GetNavData(SmallId) &&
+		Restored.ResolveNavData(Selection).Handle.PresetId == ExpectedTie,
+		"scene restores ready and unbuilt presets independently");
+	FTestWorld PIE(UWorld::GetDuplicatedWorldForPIE(TestWorld.get()), DestroyWorld);
+	const auto& Duplicated = PIE->GetNavigationSystem();
+	Check(Duplicated.FindPath(Request).Status == ENavPathStatus::Success &&
+		Duplicated.GetNavData(LargeId) != System.GetNavData(LargeId), "PIE owns a separate restored mesh");
 
 	if (bPassed)
 	{

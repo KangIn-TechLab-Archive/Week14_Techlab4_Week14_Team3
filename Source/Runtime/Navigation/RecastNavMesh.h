@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "Core/Misc/Guid.h"
 #include "GameFramework/Actor.h"
 #include "RecastNavMesh.generated.h"
 
@@ -30,7 +31,7 @@ private:
 	friend class FNavigationSystem;
 
 	static ARecastNavMesh* InstallBakedNavMesh(
-		UWorld& World, ARecastNavMesh* ExistingNavMesh, FNavMeshBake Bake);
+		UWorld& World, ARecastNavMesh* ExistingNavMesh, const FGuid& PresetId, FNavMeshBake Bake);
 
 	static TUniquePtr<FNavMeshData> CreateNavMeshData(FNavMeshBake Bake);
 	bool InitializeFromStoredBake();
@@ -38,5 +39,8 @@ private:
 
 	void ClearNavMeshData();
 
+	FGuid PresetId;
+	bool bLegacyBake = false;
+	bool bHasStoredBake = false;
 	TUniquePtr<FNavMeshData> RecastNavMeshImpl;
 };

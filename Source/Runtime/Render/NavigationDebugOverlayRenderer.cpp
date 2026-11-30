@@ -61,14 +61,14 @@ void FNavigationDebugOverlayRenderer::DrawMeshBuffer(FVertexBuffer* Buffer,
 }
 
 void FNavigationDebugOverlayRenderer::DrawNavigation(const FNavMeshDebugGeometry& Geometry,
-	const FMatrix& ViewProjection)
+	const FMatrix& ViewProjection, const FVector4& Color, bool bDrawFaces, float HeightOffset)
 {
 	if (!MeshPipelineState.Shader || !IsBufferReady(MeshBuffer.get()) ||
 		!IsBufferReady(MeshConstants.get()))
 		return;
 
 	RenderCommand::UpdateBufferData(MeshConstants.get(), &ViewProjection, sizeof(ViewProjection));
-	const FVector DrawOffset(0.0f, 0.0f, 0.02f);
+	const FVector DrawOffset(0.0f, 0.0f, HeightOffset);
 	const auto Draw = [&](const TArray<FVector>& Positions,
 		EPrimitiveTopology Topology, int32 VerticesPerPrimitive, const FVector4& Color)
 	{
@@ -88,8 +88,9 @@ void FNavigationDebugOverlayRenderer::DrawNavigation(const FNavMeshDebugGeometry
 		}
 	};
 
-	Draw(Geometry.FaceVertices, EPrimitiveTopology::TriangleList, 3, FVector4(0.10f, 0.85f, 0.28f, 0.28f));
-	Draw(Geometry.BoundaryVertices, EPrimitiveTopology::LineList, 2, FVector4(0.16f, 1.00f, 0.35f, 1.00f));
+	if (bDrawFaces)
+		Draw(Geometry.FaceVertices, EPrimitiveTopology::TriangleList, 3, FVector4(Color.X, Color.Y, Color.Z, Color.W * 0.28f));
+	Draw(Geometry.BoundaryVertices, EPrimitiveTopology::LineList, 2, Color);
 }
 
 void FNavigationDebugOverlayRenderer::DrawNavigationBuildDebug(const FNavMeshBuildDebugOverlay& Overlay,

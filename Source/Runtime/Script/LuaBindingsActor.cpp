@@ -91,7 +91,13 @@ namespace LuaBindingsDetail
 			"StartProjectionFailed", ENavPathStatus::StartProjectionFailed,
 			"GoalProjectionFailed", ENavPathStatus::GoalProjectionFailed,
 			"PartialPath", ENavPathStatus::PartialPath,
-			"QueryFailed", ENavPathStatus::QueryFailed);
+			"QueryFailed", ENavPathStatus::QueryFailed,
+			"InvalidAgent", ENavPathStatus::InvalidAgent,
+			"NoCompatiblePreset", ENavPathStatus::NoCompatiblePreset,
+			"PresetNotBuilt", ENavPathStatus::PresetNotBuilt,
+			"PresetNotFound", ENavPathStatus::PresetNotFound,
+			"PresetDisabled", ENavPathStatus::PresetDisabled,
+			"IncompatiblePreset", ENavPathStatus::IncompatiblePreset);
 
 		Lua.new_usertype<FLuaActorRef>("Actor",
 			sol::no_constructor, // 액터는 Lua에서 생성할 수 없음

@@ -21,7 +21,7 @@
 
 namespace
 {
-	constexpr int32 CurrentNavMeshDataVersion = 2;
+	constexpr int32 CurrentNavMeshDataVersion = 3;
 	constexpr int32 MaxBakedTiles = 1 << DT_TILE_BITS;
 	constexpr size_t MaxTileBytes = (std::numeric_limits<int32>::max)() / 2;
 
@@ -407,12 +407,30 @@ void ARecastNavMesh::Serialize(FStructuredArchive::FRecord Record)
 		Field.GetValue() << Version;
 
 	if (bLoading)
+	{
 		RecastNavMeshImpl.reset();
+		PresetId = {};
+		bLegacyBake = Version == 2;
+		bHasStoredBake = Version != 0;
+	}
 
 	if (Version == 0)
 		return;
 
-	if (Version != CurrentNavMeshDataVersion)
+	if (Version >= CurrentNavMeshDataVersion)
+	{
+		FString IdString = bLoading ? FString{} : PresetId.ToString();
+		auto IdField = Record.TryEnterField("NavMeshPresetId", bWrite);
+		if (IdField)
+			IdField.GetValue() << IdString;
+		if (bLoading && (!IdField || !FNavAgentPreset::ParseId(IdString, PresetId) || !PresetId.IsValid()))
+		{
+			KRS_LOG(Warning, "Navigation: invalid preset ID on {}", GetName());
+			return;
+		}
+	}
+
+	if (Version != 2 && Version != CurrentNavMeshDataVersion)
 	{
 		KRS_LOG(Warning, "Navigation: bake version {} on {} requires a rebuild",
 			Version, GetName());
@@ -545,7 +563,7 @@ TUniquePtr<FNavMeshData> ARecastNavMesh::CreateNavMeshData(FNavMeshBake Bake)
 }
 
 ARecastNavMesh* ARecastNavMesh::InstallBakedNavMesh(
-	UWorld& World, ARecastNavMesh* ExistingNavMesh, FNavMeshBake Bake)
+	UWorld& World, ARecastNavMesh* ExistingNavMesh, const FGuid& PresetId, FNavMeshBake Bake)
 {
 	auto Data = CreateNavMeshData(std::move(Bake));
 	if (!Data)
@@ -553,10 +571,15 @@ ARecastNavMesh* ARecastNavMesh::InstallBakedNavMesh(
 
 	ARecastNavMesh* NavMesh = ExistingNavMesh;
 	if (!NavMesh)
-		NavMesh = World.SpawnActor<ARecastNavMesh>(FName("RecastNavMesh-Default"));
+		NavMesh = World.SpawnActor<ARecastNavMesh>(FName(("RecastNavMesh-" + PresetId.ToString()).c_str()));
 
 	if (NavMesh)
+	{
+		NavMesh->PresetId = PresetId;
+		NavMesh->bHasStoredBake = true;
+		NavMesh->bLegacyBake = false;
 		NavMesh->RecastNavMeshImpl = std::move(Data);
+	}
 
 	return NavMesh;
 }
@@ -582,6 +605,8 @@ const FNavMeshBake* ARecastNavMesh::GetBake() const
 void ARecastNavMesh::ClearNavMeshData()
 {
 	RecastNavMeshImpl.reset();
+	bHasStoredBake = false;
+	bLegacyBake = false;
 }
 
 const FNavMeshDebugGeometry* ARecastNavMesh::GetDebugGeometry() const

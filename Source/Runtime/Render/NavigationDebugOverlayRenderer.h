@@ -16,7 +16,8 @@ class FNavigationDebugOverlayRenderer
 public:
 	void Init();
 
-	void DrawNavigation(const FNavMeshDebugGeometry& Geometry, const FMatrix& ViewProjection);
+	void DrawNavigation(const FNavMeshDebugGeometry& Geometry, const FMatrix& ViewProjection,
+		const FVector4& Color, bool bDrawFaces, float HeightOffset);
 	void DrawNavigationBuildDebug(const FNavMeshBuildDebugOverlay& Overlay, const FMatrix& ViewProjection);
 	void DrawNavigationPath(const FNavPathDebugData& Debug, const FMatrix& ViewProjection,
 		uint32 ViewportWidth, uint32 ViewportHeight, float PathWidthPx, FLineBatcher* LineBatcher);

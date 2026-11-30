@@ -341,6 +341,7 @@ void UWorld::ClearWorld()
 	FlushPendingDestroyActors();
 
 	NavigationSystem.ResetNavigation();
+	NavigationSystem.ClearSceneSettings();
 
 	EndPlay();
 
@@ -1020,7 +1021,7 @@ void UWorld::Serialize(FStructuredArchive::FRecord Record)
 {
 	Super::Serialize(Record);   // "Properties"
 
-	FArchive& Ar = Record.GetUnderlyingArchive();
+	NavigationSystem.SerializeSettings(Record);
 	PersistentLevel->Serialize(Record.EnterRecord("PersistentLevel"));
 }
 

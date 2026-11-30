@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 
 namespace
 {
@@ -109,6 +110,129 @@ namespace
 bool FWorldSettingsPanel::Init()
 {
 	return true;
+}
+
+void FWorldSettingsPanel::SetWorld(UWorld* InWorld)
+{
+	if (World != InWorld)
+	{
+		World = InWorld;
+		SelectedPreset = {};
+		DraftRevision = 0;
+	}
+}
+
+void FWorldSettingsPanel::DrawNavigationSettings()
+{
+	auto& Navigation = World->GetNavigationSystem();
+	const auto& Settings = Navigation.GetSettings();
+	const auto* Default = Navigation.FindPreset(Settings.DefaultPresetId);
+	if (ImGui::BeginCombo("Default Agent", Default ? Default->Name.c_str() : "None"))
+	{
+		if (ImGui::Selectable("None", !Default))
+			Navigation.SetDefaultPreset({});
+		for (const auto& Preset : Settings.Presets)
+		{
+			ImGui::PushID(Preset.Id.ToString().c_str());
+			if (ImGui::Selectable(Preset.Name.c_str(), Preset.Id == Settings.DefaultPresetId))
+				Navigation.SetDefaultPreset(Preset.Id);
+			ImGui::PopID();
+		}
+		ImGui::EndCombo();
+	}
+
+	if (!Navigation.FindPreset(SelectedPreset))
+		SelectedPreset = Default ? Default->Id : (Settings.Presets.IsEmpty() ? FGuid{} : Settings.Presets[0].Id);
+	if (ImGui::Button("Add"))
+		SelectedPreset = Navigation.AddPreset(*World);
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!SelectedPreset.IsValid());
+	if (ImGui::Button("Duplicate"))
+		SelectedPreset = Navigation.AddPreset(*World, SelectedPreset);
+	ImGui::SameLine();
+	if (ImGui::Button("Delete"))
+	{
+		Navigation.RemovePreset(*World, SelectedPreset);
+		SelectedPreset = {};
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	if (ImGui::Button("Build All"))
+		Navigation.BuildNavigation(*World, bCaptureBuildDebug, SelectedPreset);
+	ImGui::SameLine();
+	const auto* BuildPreset = Navigation.FindPreset(SelectedPreset);
+	ImGui::BeginDisabled(!BuildPreset || !BuildPreset->bEnabled);
+	if (ImGui::Button("Build Selected"))
+		Navigation.BuildNavigationForPreset(*World, SelectedPreset, bCaptureBuildDebug);
+	ImGui::EndDisabled();
+	ImGui::Checkbox("Capture Build Debug", &bCaptureBuildDebug);
+
+	if (ImGui::BeginTable("NavigationPresets", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH))
+	{
+		ImGui::TableSetupColumn("Name");
+		ImGui::TableSetupColumn("Enabled");
+		ImGui::TableSetupColumn("Color");
+		ImGui::TableSetupColumn("Status");
+		ImGui::TableHeadersRow();
+		for (const auto& Preset : Settings.Presets)
+		{
+			ImGui::PushID(Preset.Id.ToString().c_str());
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			if (ImGui::Selectable(Preset.Name.c_str(), Preset.Id == SelectedPreset))
+				SelectedPreset = Preset.Id;
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(Preset.bEnabled ? "Yes" : "No");
+			ImGui::TableNextColumn();
+			const auto& Color = Preset.DebugColor;
+			ImGui::ColorButton("##Color", ImVec4(Color.X, Color.Y, Color.Z, Color.W), ImGuiColorEditFlags_NoTooltip);
+			ImGui::TableNextColumn();
+			switch (Navigation.GetBuildState(Preset.Id))
+			{
+			case ENavBuildState::Ready: ImGui::Text("Ready (%d tiles)", Navigation.GetTileCount(Preset.Id)); break;
+			case ENavBuildState::NeedsRebuild: ImGui::TextUnformatted("Needs Rebuild"); break;
+			case ENavBuildState::Failed: ImGui::TextUnformatted("Build Failed"); break;
+			case ENavBuildState::Disabled: ImGui::TextUnformatted("Disabled"); break;
+			}
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+
+	const auto* Preset = Navigation.FindPreset(SelectedPreset);
+	if (!Preset)
+		return;
+	if (DraftPreset.Id != SelectedPreset || DraftRevision != Navigation.GetRegistryRevision())
+	{
+		DraftPreset = *Preset;
+		DraftRevision = Navigation.GetRegistryRevision();
+		std::snprintf(DraftName, sizeof(DraftName), "%s", Preset->Name.c_str());
+		bPresetEditRejected = false;
+	}
+	ImGui::Separator();
+	ImGui::InputText("Name", DraftName, sizeof(DraftName));
+	ImGui::Checkbox("Enabled", &DraftPreset.bEnabled);
+	ImGui::ColorEdit4("Debug Color", &DraftPreset.DebugColor.X);
+	ImGui::DragFloat("Radius (m)", &DraftPreset.Agent.AgentRadius, 0.01f);
+	ImGui::DragFloat("Height (m)", &DraftPreset.Agent.AgentHeight, 0.01f);
+	ImGui::DragFloat("Max Step (m)", &DraftPreset.Agent.MaxStepHeight, 0.01f);
+	ImGui::DragFloat("Max Slope (deg)", &DraftPreset.Agent.WalkbleFloorAngle, 0.5f);
+	if (ImGui::TreeNode("Advanced Build Settings"))
+	{
+		ImGui::DragFloat("Cell Size (m)", &DraftPreset.Settings.CellSize, 0.005f, 0.0f, 0.0f, "%.3f");
+		ImGui::DragFloat("Cell Height (m)", &DraftPreset.Settings.CellHeight, 0.005f, 0.0f, 0.0f, "%.3f");
+		ImGui::DragInt("Tile Size (cells)", &DraftPreset.Settings.TileSizeCells);
+		ImGui::TreePop();
+	}
+	if (ImGui::Button("Apply Preset"))
+	{
+		DraftPreset.Name = DraftName;
+		bPresetEditRejected = !Navigation.UpdatePreset(*World, DraftPreset);
+	}
+	if (bPresetEditRejected)
+		ImGui::TextWrapped("Enter a unique name and dimensions that fit the selected voxel sizes.");
+	if (ImGui::SmallButton("Copy Preset GUID"))
+		ImGui::SetClipboardText(Preset->Id.ToString().c_str());
 }
 
 void FWorldSettingsPanel::Tick(float /*DeltaTime*/)
@@ -252,6 +376,9 @@ void FWorldSettingsPanel::OnRender()
 			ImGui::EndTable();
 		}
 	}
+
+	if (ImGui::CollapsingHeader("Navigation"))
+		DrawNavigationSettings();
 
 	ImGui::EndDisabled();
 

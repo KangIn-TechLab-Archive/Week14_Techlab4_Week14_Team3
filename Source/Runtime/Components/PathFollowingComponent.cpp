@@ -68,8 +68,65 @@ UPathFollowingComponent::ResolveCharacterMovement() const
 	return Character ? Character->GetCharacterMovement() : nullptr;
 }
 
+std::optional<FNavAgentProperties> UPathFollowingComponent::GetCollisionAgent() const
+{
+	const auto* Movement = ResolveCharacterMovement();
+	return Movement ? Movement->GetNavigationAgentProperties() : std::nullopt;
+}
+
+FNavAgentSelection UPathFollowingComponent::GetAgentSelection(
+	const std::optional<FNavAgentProperties>& CollisionAgent) const
+{
+	FNavAgentSelection Selection;
+	Selection.bRequiresAgent = true;
+	Selection.Agent = CollisionAgent;
+	if (Navigation.SelectionMode == ENavAgentSelectionMode::ExplicitPreset)
+	{
+		FGuid Id;
+		FNavAgentPreset::ParseId(Navigation.PresetId, Id);
+		Selection.ExplicitPreset = Id;
+	}
+	if (Selection.Agent && !Navigation.bUpdateWithCollision)
+	{
+		if (!std::isfinite(Navigation.AgentRadius) || !std::isfinite(Navigation.AgentHeight) ||
+			Navigation.AgentRadius < Selection.Agent->AgentRadius ||
+			Navigation.AgentHeight < Selection.Agent->AgentHeight)
+		{
+			Selection.Agent.reset();
+		}
+		else
+		{
+			Selection.Agent->AgentRadius = Navigation.AgentRadius;
+			Selection.Agent->AgentHeight = Navigation.AgentHeight;
+		}
+	}
+	return Selection;
+}
+
+FNavDataResolution UPathFollowingComponent::GetResolvedNavData() const
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+		return {};
+
+	const auto& System = World->GetNavigationSystem();
+	const auto Selection = GetAgentSelection(GetCollisionAgent());
+	if (ActivePath && ActivePath->Selection == Selection && System.IsNavDataCurrent(ActivePath->NavData))
+		return {ENavPathStatus::Success, ActivePath->NavData};
+
+	if (CachedRegistryRevision != System.GetRegistryRevision() || CachedSelection != Selection)
+	{
+		CachedRegistryRevision = System.GetRegistryRevision();
+		CachedSelection = Selection;
+		CachedResolution = System.ResolveNavData(Selection);
+	}
+	return CachedResolution;
+}
+
 ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 {
+	// A replan can pass the active path's goal. Keep it before CancelMove clears the path.
+	const FVector RequestedGoal = Goal;
 	CancelMove();
 
 	UWorld* World = GetWorld();
@@ -82,12 +139,14 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 		return ENavPathStatus::QueryFailed;
 	}
 
+	const auto Collision = Movement->GetNavigationAgentProperties();
+	const auto Selection = GetAgentSelection(Collision);
 	const auto Feet = Movement->GetNavigationFeetLocation();
 	if (!Feet)
-		return ENavPathStatus::QueryFailed;
+		return ENavPathStatus::InvalidAgent;
 
 	FNavigationSystem& Navigation = World->GetNavigationSystem();
-	const FPathFindingQuery Query{ *Feet, Goal };
+	const FPathFindingQuery Query{ *Feet, RequestedGoal, Selection };
 	FPathFindingResult Result = Navigation.FindPath(Query);
 
 	if (Result.Status == ENavPathStatus::Success &&
@@ -105,8 +164,11 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 	FActivePath& Path = ActivePath.emplace();
 	Path.Corners = std::move(Result.Corners);
 	Path.ProjectedGoal = *Result.ProjectedGoal;
-	Path.NavMeshVersion = Result.NavMeshVersion;
-	Path.RequestId = ++LastRequestId;
+	Path.NavData = Result.NavData;
+	Path.Selection = Selection;
+	Path.CollisionAgent = Collision;
+	Path.RequestedGoal = RequestedGoal;
+	Path.RequestId = RequestId;
 	Path.AdvanceReachedCorners(*Feet);
 	Path.ProgressReferenceDistance =
 		HorizontalOffset(*Feet, Path.GetCurrentTarget()).Size();
@@ -122,8 +184,7 @@ std::optional<FPathMoveIntent> UPathFollowingComponent::PrepareMove(
 		return std::nullopt;
 
 	const UWorld* World = GetWorld();
-	if (!World ||
-		World->GetNavigationSystem().GetNavMeshVersion() != ActivePath->NavMeshVersion)
+	if (!World || World->GetNavigationSystem().GetLevelGeneration() != ActivePath->NavData.LevelGeneration)
 	{
 		FinishMove(ENavMoveState::Cancelled);
 		return std::nullopt;
@@ -131,6 +192,14 @@ std::optional<FPathMoveIntent> UPathFollowingComponent::PrepareMove(
 
 	if (!Movement.IsMovingOnGround())
 		return std::nullopt;
+
+	const auto Collision = Movement.GetNavigationAgentProperties();
+	if (!World->GetNavigationSystem().IsNavDataCurrent(ActivePath->NavData) ||
+		ActivePath->CollisionAgent != Collision || ActivePath->Selection != GetAgentSelection(Collision))
+	{
+		if (RequestMoveTo(ActivePath->RequestedGoal) != ENavPathStatus::Success)
+			return std::nullopt;
+	}
 
 	const auto Feet = Movement.GetNavigationFeetLocation();
 	if (!Feet)
@@ -238,5 +307,6 @@ void UPathFollowingComponent::EndPlay()
 void UPathFollowingComponent::OnUnregister()
 {
 	CancelMove();
+	CachedRegistryRevision = 0;
 	Super::OnUnregister();
 }

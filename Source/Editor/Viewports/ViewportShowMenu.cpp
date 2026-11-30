@@ -4,6 +4,8 @@
 #include "Editor/Settings/EditorSettings.h"
 #include "Editor/Viewports/ViewportToolbarWidgets.h"
 #include "Components/SkinnedMeshComponent.h"
+#include "Components/PathFollowingComponent.h"
+#include "Editor/KurisuEd/Editor.h"
 #include "Core/StatOverlay.h"
 #include "Engine/World.h"
 
@@ -31,6 +33,9 @@ void FViewportsPanel::DrawShowMenu()
         Settings.bShowVignette = Defaults.bShowVignette;
         Settings.bShowCameraOverlay = Defaults.bShowCameraOverlay;
 		Settings.bShowNavigation = Defaults.bShowNavigation;
+		Settings.bShowNavigationPath = Defaults.bShowNavigationPath;
+		Settings.NavigationAgentSelection = Defaults.NavigationAgentSelection;
+		Settings.NavigationPresetId = {};
 		Settings.NavigationDrawMode = Defaults.NavigationDrawMode;
 		Settings.NavigationPathWidthPx = Defaults.NavigationPathWidthPx;
     }
@@ -95,13 +100,68 @@ void FViewportsPanel::DrawShowMenu()
     if (BeginShowIconMenu("Navigation", "Navigation"))
     {
         Flag(nullptr, "Show Navigation", Settings.bShowNavigation);
+        Flag(nullptr, "Show Path", Settings.bShowNavigationPath);
+
+        const auto* Navigation = World ? &World->GetNavigationSystem() : nullptr;
+        FGuid DisplayPreset;
+        const char* AgentLabel = "Default";
+        switch (Settings.NavigationAgentSelection)
+        {
+        case ENavDebugAgentSelection::Default:
+            if (Navigation)
+                DisplayPreset = Navigation->GetSettings().DefaultPresetId;
+            break;
+        case ENavDebugAgentSelection::Preset:
+            DisplayPreset = Settings.NavigationPresetId;
+            if (const auto* Preset = Navigation ? Navigation->FindPreset(DisplayPreset) : nullptr)
+                AgentLabel = Preset->Name.c_str();
+            else
+                AgentLabel = "Missing Preset";
+            break;
+        case ENavDebugAgentSelection::All:
+            AgentLabel = "All";
+            break;
+        case ENavDebugAgentSelection::SelectedCharacter:
+            AgentLabel = "Selected Character";
+            if (const auto* Follower = GEditor ? GEditor->GetSelectedNavigationFollower(World) : nullptr)
+                DisplayPreset = Follower->GetResolvedNavData().Handle.PresetId;
+            break;
+        }
+        if (ImGui::BeginCombo("Agent", AgentLabel))
+        {
+            const auto Option = [&](const char* Label, ENavDebugAgentSelection Mode)
+            {
+                if (ImGui::Selectable(Label, Mode == Settings.NavigationAgentSelection))
+                    Settings.NavigationAgentSelection = Mode;
+            };
+            Option("Default", ENavDebugAgentSelection::Default);
+            Option("All", ENavDebugAgentSelection::All);
+            Option("Selected Character", ENavDebugAgentSelection::SelectedCharacter);
+            if (Navigation)
+            {
+                ImGui::Separator();
+                for (const auto& Preset : Navigation->GetSettings().Presets)
+                {
+                    ImGui::PushID(Preset.Id.ToString().c_str());
+                    if (ImGui::Selectable(Preset.Name.c_str(), Settings.NavigationAgentSelection ==
+                        ENavDebugAgentSelection::Preset && Settings.NavigationPresetId == Preset.Id))
+                    {
+                        Settings.NavigationAgentSelection = ENavDebugAgentSelection::Preset;
+                        Settings.NavigationPresetId = Preset.Id;
+                    }
+                    ImGui::PopID();
+                }
+            }
+            ImGui::EndCombo();
+        }
+
         ImGui::SetNextItemWidth(EditorStyle::Scale(120.0f));
         ImGui::SliderFloat("Path Width", &Settings.NavigationPathWidthPx,
             FSceneRenderOptions::MinNavigationPathWidthPx, FSceneRenderOptions::MaxNavigationPathWidthPx,
             "%.1f px", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Separator();
 
-        const auto* Capture = World ? World->GetNavigationSystem().GetBuildDebugData() : nullptr;
+        const auto* Capture = Navigation && DisplayPreset.IsValid() ? Navigation->GetBuildDebugData(DisplayPreset) : nullptr;
 
         const auto HasMode = [Capture](ENavMeshDrawMode Mode)
             {

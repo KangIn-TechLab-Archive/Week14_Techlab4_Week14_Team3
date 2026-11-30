@@ -13,6 +13,7 @@
 #include "Math/EngineMath.h"
 #include "Math/Box.h"
 #include "Render/Mesh.h"
+#include "Serialization/StructuredArchiveSlots.h"
 #include "Landscape/LandscapeDataAccess.h"
 #include "Landscape/LandscapeHeightfieldCollisionComponent.h"
 
@@ -31,6 +32,8 @@
 #include <vector>
 #include <utility>
 #include <chrono>
+#include <cctype>
+#include <tuple>
 
 namespace
 {
@@ -327,14 +330,16 @@ namespace
 
 		const auto* Capsule = Character->GetCapsuleComponent();
 		const auto* Movement = Character->GetCharacterMovement();
+		if (const auto Agent = Movement->GetNavigationAgentProperties())
+			return *Agent;
 
 		FNavAgentProperties Agent;
 		Agent.AgentRadius = Capsule->GetScaledCapsuleRadius();
 		Agent.AgentHeight = 2.0f * Capsule->GetScaledCapsuleHalfHeight();
-		Agent.MaxStepHeight = std::isfinite(Movement->MaxStepHeight)
-			? std::max(0.0f, Movement->MaxStepHeight * CmToWorld)
+		Agent.MaxStepHeight = 0.0f;
+		Agent.WalkbleFloorAngle = std::isfinite(Movement->WalkableFloorZ)
+			? (std::min)(89.0f, std::acos(std::clamp(Movement->WalkableFloorZ, 0.0f, 1.0f)) * (180.0f / PI))
 			: 0.0f;
-		Agent.WalkbleFloorAngle = Movement->GetWalkableFloorAngle();
 
 		KRS_LOG(Info, "Build Navigation: radius={}, height={}, slope={}, step={}",
 			Agent.AgentRadius, Agent.AgentHeight,
@@ -692,34 +697,6 @@ namespace
 		return ENavTileBuildResult::Built;
 	}
 
-	ARecastNavMesh* FindPersistentNavData(const UWorld& World)
-	{
-		const ULevel* Level = World.GetPersistentLevel();
-		if (!Level || World.GetCurrentLevel() != Level)
-		{
-			return nullptr;
-		}
-
-		ARecastNavMesh* Result = nullptr;
-		for (AActor* Actor : Level->GetActors())
-		{
-			auto* NavMesh = Cast<ARecastNavMesh>(Actor);
-			if (!NavMesh || World.IsPendingDestroy(NavMesh))
-				continue;
-
-			if (Result)
-			{
-				KRS_LOG(Warning, "Navigation: multiplr RecastNavMesh actors; using {}",
-					Result->GetName());
-				break;
-			}
-
-			Result = NavMesh;
-		}
-
-		return Result;
-	}
-
 	struct FNavProjection
 	{
 		dtStatus Status = DT_FAILURE;
@@ -778,175 +755,663 @@ namespace
 }
 
 
-bool FNavigationSystem::BuildNavigation(UWorld& World, bool bCaptureBuildDebug)
+namespace
 {
-	BuildDebugData.reset();
+	constexpr FGuid DefaultPresetId{0x6A9B7110, 0xD7DB4A7C, 0x8B15936B, 0x36837E45};
 
+	auto GuidOrder(const FGuid& Id)
+	{
+		return std::tuple(Id.A, Id.B, Id.C, Id.D);
+	}
+
+	bool FitsAgent(const FNavAgentProperties& Preset, const FNavAgentProperties& Agent)
+	{
+		return Preset.AgentRadius >= Agent.AgentRadius && Preset.AgentHeight >= Agent.AgentHeight &&
+			Preset.MaxStepHeight <= Agent.MaxStepHeight && Preset.WalkbleFloorAngle <= Agent.WalkbleFloorAngle;
+	}
+
+	auto MatchScore(const FNavAgentPreset& Preset, const FNavAgentProperties& Agent)
+	{
+		const auto& P = Preset.Agent;
+		const double Radius = (double(P.AgentRadius) - Agent.AgentRadius) / (std::max)(double(Agent.AgentRadius), 1e-6);
+		const double Height = (double(P.AgentHeight) - Agent.AgentHeight) / Agent.AgentHeight;
+		return std::tuple(P != Agent, (std::max)(Radius, Height), Radius + Height,
+			-P.MaxStepHeight, -P.WalkbleFloorAngle, GuidOrder(Preset.Id));
+	}
+
+	bool IsValidAgent(const FNavAgentProperties& Agent)
+	{
+		return std::isfinite(Agent.AgentRadius) && Agent.AgentRadius >= 0.0f &&
+			std::isfinite(Agent.AgentHeight) && Agent.AgentHeight > 0.0f &&
+			std::isfinite(Agent.MaxStepHeight) && Agent.MaxStepHeight >= 0.0f &&
+			std::isfinite(Agent.WalkbleFloorAngle) &&
+			Agent.WalkbleFloorAngle >= 0.0f && Agent.WalkbleFloorAngle <= 90.0f;
+	}
+
+	bool IsValidBuildInput(const FNavAgentPreset& Preset)
+	{
+		const auto& Agent = Preset.Agent;
+		const auto& Settings = Preset.Settings;
+		if (!IsValidAgent(Agent) || Agent.WalkbleFloorAngle >= 90.0f ||
+			!std::isfinite(Settings.CellSize) || Settings.CellSize <= 0.0f ||
+			!std::isfinite(Settings.CellHeight) || Settings.CellHeight <= 0.0f ||
+			Settings.TileSizeCells < 1 || Settings.TileSizeCells > 2048 ||
+			12.0f / Settings.CellSize >= static_cast<float>((std::numeric_limits<int32>::max)()))
+			return false;
+
+		const float Height = std::ceil(ToVoxelUnits(Agent.AgentHeight, Settings.CellHeight));
+		const float Radius = std::ceil(ToVoxelUnits(Agent.AgentRadius, Settings.CellSize));
+		const float Climb = std::floor(ToVoxelUnits(Agent.MaxStepHeight, Settings.CellHeight));
+		return Height >= 3 && Height <= 255 && Radius >= 0 && Radius <= 127 && Climb >= 0 && Climb <= 255;
+	}
+
+	FString NormalizePresetName(FString Name)
+	{
+		const auto Begin = Name.find_first_not_of(" \t\r\n");
+		if (Begin == FString::npos)
+			return {};
+		return Name.substr(Begin, Name.find_last_not_of(" \t\r\n") - Begin + 1);
+	}
+
+	bool SamePresetName(const FString& Left, const FString& Right)
+	{
+		return std::equal(Left.begin(), Left.end(), Right.begin(), Right.end(),
+			[](unsigned char A, unsigned char B) { return std::tolower(A) == std::tolower(B); });
+	}
+
+	TArray<ARecastNavMesh*> PersistentNavActors(const UWorld& World)
+	{
+		TArray<ARecastNavMesh*> Actors;
+		if (const ULevel* Level = World.GetPersistentLevel())
+		{
+			for (AActor* Actor : Level->GetActors())
+			{
+				if (auto* Mesh = Cast<ARecastNavMesh>(Actor); Mesh && !World.IsPendingDestroy(Mesh))
+					Actors.Add(Mesh);
+			}
+		}
+		return Actors;
+	}
+}
+
+const char* GetNavPathStatusName(ENavPathStatus Status)
+{
+	switch (Status)
+	{
+	case ENavPathStatus::Success: return "Success";
+	case ENavPathStatus::NoNavMesh: return "NoNavMesh";
+	case ENavPathStatus::StartProjectionFailed: return "StartProjectionFailed";
+	case ENavPathStatus::GoalProjectionFailed: return "GoalProjectionFailed";
+	case ENavPathStatus::PartialPath: return "PartialPath";
+	case ENavPathStatus::QueryFailed: return "QueryFailed";
+	case ENavPathStatus::InvalidAgent: return "InvalidAgent";
+	case ENavPathStatus::NoCompatiblePreset: return "NoCompatiblePreset";
+	case ENavPathStatus::PresetNotBuilt: return "PresetNotBuilt";
+	case ENavPathStatus::PresetNotFound: return "PresetNotFound";
+	case ENavPathStatus::PresetDisabled: return "PresetDisabled";
+	case ENavPathStatus::IncompatiblePreset: return "IncompatiblePreset";
+	}
+	return "Unknown";
+}
+
+const FNavAgentPreset* FNavigationSystem::FindPreset(const FGuid& Id) const
+{
+	for (const auto& Preset : Settings.Presets)
+		if (Preset.Id == Id)
+			return &Preset;
+	return nullptr;
+}
+
+const FNavigationSystem::FEntry* FNavigationSystem::FindEntry(const FGuid& Id) const
+{
+	for (const auto& Entry : Entries)
+		if (Entry.Id == Id)
+			return &Entry;
+	return nullptr;
+}
+
+FNavigationSystem::FEntry& FNavigationSystem::GetOrAddEntry(const FGuid& Id)
+{
+	for (auto& Entry : Entries)
+		if (Entry.Id == Id)
+			return Entry;
+	return Entries[Entries.Add(FEntry{Id})];
+}
+
+void FNavigationSystem::InitializeSettings(const UWorld& World)
+{
+	if (bHasSettings || !World.GetPersistentLevel())
+		return;
+	bHasSettings = true;
+	FNavAgentPreset Preset;
+	Preset.Id = DefaultPresetId;
+	Preset.Name = "Default";
+	Preset.Agent = ReadBuildAgent(*World.GetPersistentLevel());
+	Preset.Agent.WalkbleFloorAngle = (std::min)(Preset.Agent.WalkbleFloorAngle, 89.0f);
+	Settings.DefaultPresetId = Preset.Id;
+	Settings.Presets.Add(std::move(Preset));
+	++RegistryRevision;
+}
+
+FGuid FNavigationSystem::AddPreset(const UWorld& World, const FGuid& DuplicateId)
+{
+	InitializeSettings(World);
+	FNavAgentPreset NewPreset;
+	if (DuplicateId.IsValid())
+	{
+		const auto* Source = FindPreset(DuplicateId);
+		if (!Source)
+			return {};
+		NewPreset = *Source;
+	}
+	else if (const auto* Default = FindPreset(Settings.DefaultPresetId))
+	{
+		NewPreset.Agent = Default->Agent;
+		NewPreset.Settings = Default->Settings;
+	}
+
+	const FString BaseName = DuplicateId.IsValid() ? NewPreset.Name + " Copy" : "Agent";
+	NewPreset.Name = BaseName;
+	for (int32 Suffix = 2; std::any_of(Settings.Presets.begin(), Settings.Presets.end(),
+		[&](const FNavAgentPreset& P) { return SamePresetName(P.Name, NewPreset.Name); }); ++Suffix)
+		NewPreset.Name = BaseName + " " + std::to_string(Suffix);
+
+	do
+	{
+		NewPreset.Id = FGuid::NewGuid();
+	} while (NewPreset.Id == DefaultPresetId || FindPreset(NewPreset.Id));
+	const FGuid Id = NewPreset.Id;
+	Settings.Presets.Add(std::move(NewPreset));
+	++RegistryRevision;
+	return Id;
+}
+
+bool FNavigationSystem::UpdatePreset(UWorld& World, const FNavAgentPreset& Preset)
+{
+	FNavAgentPreset Updated = Preset;
+	Updated.Name = NormalizePresetName(Updated.Name);
+	if (Updated.Name.empty() || !IsValidBuildInput(Updated))
+		return false;
+
+	for (const auto& Other : Settings.Presets)
+		if (Other.Id != Updated.Id && SamePresetName(Other.Name, Updated.Name))
+			return false;
+
+	for (auto& Current : Settings.Presets)
+	{
+		if (Current.Id != Updated.Id)
+			continue;
+		const bool bInvalidate = Current.Agent != Updated.Agent || Current.Settings != Updated.Settings ||
+			Current.bEnabled != Updated.bEnabled;
+		Current = std::move(Updated);
+		if (bInvalidate)
+			InvalidatePreset(World, Current.Id, ENavBuildState::NeedsRebuild);
+		else
+			++RegistryRevision;
+		return true;
+	}
+	return false;
+}
+
+void FNavigationSystem::RemovePreset(UWorld& World, const FGuid& Id)
+{
+	for (int32 Index = 0; Index < Settings.Presets.Num(); ++Index)
+	{
+		if (Settings.Presets[Index].Id != Id)
+			continue;
+		Settings.Presets.RemoveAt(Index);
+		if (Settings.DefaultPresetId == Id)
+			Settings.DefaultPresetId = {};
+		InvalidatePreset(World, Id, ENavBuildState::NeedsRebuild);
+		for (auto* Actor : PersistentNavActors(World))
+			if (Actor->PresetId == Id)
+				World.DestroyActor(Actor);
+		for (int32 EntryIndex = 0; EntryIndex < Entries.Num(); ++EntryIndex)
+		{
+			if (Entries[EntryIndex].Id == Id)
+			{
+				Entries.RemoveAt(EntryIndex);
+				break;
+			}
+		}
+		break;
+	}
+}
+
+void FNavigationSystem::SetDefaultPreset(const FGuid& Id)
+{
+	if ((!Id.IsValid() || FindPreset(Id)) && Id != Settings.DefaultPresetId)
+	{
+		Settings.DefaultPresetId = Id;
+		++RegistryRevision;
+	}
+}
+
+void FNavigationSystem::SerializeSettings(FStructuredArchive::FRecord Record)
+{
+	const bool bLoading = Record.GetUnderlyingArchive().IsLoading();
+	if (bLoading)
+		ClearSceneSettings();
+
+	auto Field = Record.TryEnterField("NavigationSettings", bHasSettings);
+	if (!Field)
+		return;
+	bHasSettings = true;
+
+	auto Data = Field.GetValue().EnterRecord();
+	FString DefaultId = bLoading ? FString{} : Settings.DefaultPresetId.ToString();
+	Data << SA_VALUE("DefaultPresetId", DefaultId);
+	if (bLoading)
+		FNavAgentPreset::ParseId(DefaultId, Settings.DefaultPresetId);
+
+	int32 Count = Settings.Presets.Num();
+	auto Presets = Data.EnterArray("Presets", Count);
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		FNavAgentPreset Loaded;
+		auto& Preset = bLoading ? Loaded : Settings.Presets[Index];
+		FString Id = bLoading ? FString{} : Preset.Id.ToString();
+		auto Item = Presets.EnterElement().EnterRecord();
+		Item << SA_VALUE("Id", Id) << SA_VALUE("Name", Preset.Name) << SA_VALUE("Enabled", Preset.bEnabled)
+			<< SA_VALUE("ColorR", Preset.DebugColor.X) << SA_VALUE("ColorG", Preset.DebugColor.Y)
+			<< SA_VALUE("ColorB", Preset.DebugColor.Z) << SA_VALUE("ColorA", Preset.DebugColor.W)
+			<< SA_VALUE("AgentRadius", Preset.Agent.AgentRadius) << SA_VALUE("AgentHeight", Preset.Agent.AgentHeight)
+			<< SA_VALUE("WalkableFloorAngle", Preset.Agent.WalkbleFloorAngle) << SA_VALUE("MaxStepHeight", Preset.Agent.MaxStepHeight)
+			<< SA_VALUE("CellSize", Preset.Settings.CellSize) << SA_VALUE("CellHeight", Preset.Settings.CellHeight)
+			<< SA_VALUE("TileSizeCells", Preset.Settings.TileSizeCells);
+		if (bLoading)
+		{
+			Preset.Name = NormalizePresetName(Preset.Name);
+			if (!FNavAgentPreset::ParseId(Id, Preset.Id) || !Preset.Id.IsValid() || FindPreset(Preset.Id) || Preset.Name.empty())
+			{
+				KRS_LOG(Warning, "Navigation: ignored invalid or duplicate preset {}", Id);
+				continue;
+			}
+			Settings.Presets.Add(std::move(Loaded));
+		}
+	}
+	if (bLoading && !FindPreset(Settings.DefaultPresetId))
+		Settings.DefaultPresetId = {};
+}
+
+void FNavigationSystem::ClearSceneSettings()
+{
+	Settings = {};
+	bHasSettings = false;
+	++RegistryRevision;
+}
+
+const ARecastNavMesh* FNavigationSystem::GetNavData(const FGuid& Id) const
+{
+	const auto* Entry = FindEntry(Id);
+	return Entry ? Entry->Actor : nullptr;
+}
+
+ENavBuildState FNavigationSystem::GetBuildState(const FGuid& Id) const
+{
+	if (const auto* Preset = FindPreset(Id); Preset && !Preset->bEnabled)
+		return ENavBuildState::Disabled;
+	const auto* Entry = FindEntry(Id);
+	return Entry ? Entry->State : ENavBuildState::NeedsRebuild;
+}
+
+int32 FNavigationSystem::GetTileCount(const FGuid& Id) const
+{
+	const auto* Actor = GetNavData(Id);
+	const auto* Bake = Actor ? Actor->GetBake() : nullptr;
+	return Bake ? Bake->Tiles.Num() : 0;
+}
+
+bool FNavigationSystem::IsNavDataCurrent(const FNavDataHandle& Handle) const
+{
+	const auto* Entry = FindEntry(Handle.PresetId);
+	return Handle.LevelGeneration == LevelGeneration && Entry && Entry->Actor &&
+		Entry->Generation == Handle.MeshGeneration;
+}
+
+void FNavigationSystem::RegisterNavData(ARecastNavMesh& Actor)
+{
+	auto& Entry = GetOrAddEntry(Actor.PresetId);
+	Entry.Actor = &Actor;
+	Entry.State = ENavBuildState::Ready;
+	Entry.Generation = ++NextMeshGeneration;
+	Entry.LastPath.reset();
+	++RegistryRevision;
+}
+
+void FNavigationSystem::InvalidatePreset(UWorld& World, const FGuid& Id, ENavBuildState State)
+{
+	auto& Entry = GetOrAddEntry(Id);
+	Entry.Actor = nullptr;
+	Entry.State = State;
+	Entry.LastPath.reset();
+	if (CapturedPreset == Id)
+	{
+		BuildDebugData.reset();
+		CapturedPreset = {};
+	}
+	for (auto* Actor : PersistentNavActors(World))
+		if (Actor->PresetId == Id)
+			Actor->ClearNavMeshData();
+	++RegistryRevision;
+}
+
+bool FNavigationSystem::BuildNavigation(UWorld& World, bool bCaptureBuildDebug, FGuid CapturePreset)
+{
+	InitializeSettings(World);
+	TArray<FGuid> Ids;
+	for (const auto& Preset : Settings.Presets)
+		if (Preset.bEnabled)
+			Ids.Add(Preset.Id);
+
+	if (!Ids.Contains(CapturePreset))
+		CapturePreset = Settings.DefaultPresetId;
+	if (!Ids.Contains(CapturePreset) && !Ids.IsEmpty())
+		CapturePreset = Ids[0];
+	return BuildPresets(World, Ids, bCaptureBuildDebug ? CapturePreset : FGuid{});
+}
+
+bool FNavigationSystem::BuildNavigationForPreset(UWorld& World, const FGuid& Id, bool bCaptureBuildDebug)
+{
+	InitializeSettings(World);
+	const auto* Preset = FindPreset(Id);
+	return Preset && Preset->bEnabled && BuildPresets(World, {Id}, bCaptureBuildDebug ? Id : FGuid{});
+}
+
+bool FNavigationSystem::BuildPresets(UWorld& World, const TArray<FGuid>& Ids, FGuid CaptureId)
+{
 	const ULevel* Level = World.GetCurrentLevel();
 	if (!Level || Level != World.GetPersistentLevel())
 		return ReportNavBuildFailure("persistent level");
-
-	const auto Start = std::chrono::steady_clock::now();
-	ARecastNavMesh* ExistingNavMesh = FindPersistentNavData(World);
-
-	const bool bCapture =
-		bCaptureBuildDebug && World.GetWorldType() == EWorldType::Editor;
-	TUniquePtr<FNavMeshBuildDebugCapture> Capture;
-	if (bCapture)
-		Capture = MakeUnique<FNavMeshBuildDebugCapture>();
-
-	const auto FailBuild = [&]()
-		{
-			if (ExistingNavMesh)
-				ExistingNavMesh->ClearNavMeshData();
-
-			ResetNavigation();
-			BuildDebugData = std::move(Capture);
-			return false;
-		};
+	if (Ids.IsEmpty())
+		return ReportNavBuildFailure("no enabled agent presets");
 
 	TArray<FNavBuildSource> Sources;
 	FBox Bounds{};
-	if (!CollectComponents(World, *Level, Sources, Bounds))
+	const bool bHasGeometry = CollectComponents(World, *Level, Sources, Bounds);
+	const auto ExistingActors = PersistentNavActors(World);
+	bool bAllSucceeded = true;
+	for (const FGuid& Id : Ids)
 	{
-		ReportNavBuildFailure("empty geometry");
-		return FailBuild();
-	}
+		const auto& Preset = *FindPreset(Id);
+		const auto Start = std::chrono::steady_clock::now();
+		TUniquePtr<FNavMeshBuildDebugCapture> Capture;
+		if (Id == CaptureId && World.GetWorldType() == EWorldType::Editor)
+			Capture = MakeUnique<FNavMeshBuildDebugCapture>();
 
-	FNavMeshBake Bake;
-	Bake.Agent = ReadBuildAgent(*Level);
-
-	FNavTileGrid Grid;
-	if (!MakeTileGrid(Bounds, Bake.Settings, Grid))
-	{
-		ReportNavBuildFailure("tile grid");
-		return FailBuild();
-	}
-	Bake.Origin = Grid.Origin;
-
-	for (int32 TileY = 0; TileY < Grid.CountY; ++TileY)
-	{
-		for (int32 TileX = 0; TileX < Grid.CountX; ++TileX)
+		FNavMeshBake Bake;
+		Bake.Agent = Preset.Agent;
+		Bake.Settings = Preset.Settings;
+		FNavTileGrid Grid;
+		bool bValid = bHasGeometry && IsValidBuildInput(Preset) && MakeTileGrid(Bounds, Bake.Settings, Grid);
+		if (bValid)
 		{
-			TUniquePtr<FNavMeshBuildDebugData> TileCapture;
-			if (Capture && Capture->CanCaptureTile())
-				TileCapture = MakeUnique<FNavMeshBuildDebugData>();
+			Bake.Origin = Grid.Origin;
+			for (int32 Y = 0; bValid && Y < Grid.CountY; ++Y)
+			{
+				for (int32 X = 0; X < Grid.CountX; ++X)
+				{
+					TUniquePtr<FNavMeshBuildDebugData> TileCapture;
+					if (Capture && Capture->CanCaptureTile())
+						TileCapture = MakeUnique<FNavMeshBuildDebugData>();
+					bool bHasCoreSpans = false;
+					TArray<uint8> Bytes;
+					const auto Result = BuildTile(Sources, Grid, X, Y, Bake.Agent, Bake.Settings,
+						Bytes, TileCapture.get(), Capture ? &bHasCoreSpans : nullptr);
+					if (Capture && bHasCoreSpans)
+						Capture->RecordTile(X, Y, std::move(TileCapture));
+					if (Result == ENavTileBuildResult::Failed)
+					{
+						bValid = false;
+						break;
+					}
+					if (Result == ENavTileBuildResult::Built)
+						Bake.Tiles.Add(std::move(Bytes));
+				}
+			}
+			if (Capture && bValid)
+				Capture->FinishTileScan();
+		}
 
-			bool bHasCoreSpans = false;
-			TArray<uint8> Bytes;
-			const auto Result = BuildTile(
-				Sources, Grid, TileX, TileY, Bake.Agent, Bake.Settings,
-				Bytes, TileCapture.get(), Capture ? &bHasCoreSpans : nullptr);
+		ARecastNavMesh* Existing = nullptr;
+		for (auto* Actor : ExistingActors)
+			if (Actor->PresetId == Id && (!Existing || Actor == GetNavData(Id)))
+				Existing = Actor;
 
-			if (Capture && bHasCoreSpans)
-				Capture->RecordTile(TileX, TileY, std::move(TileCapture));
+		const int32 TileCount = Bake.Tiles.Num();
+		ARecastNavMesh* Installed = bValid && TileCount > 0
+			? ARecastNavMesh::InstallBakedNavMesh(World, Existing, Id, std::move(Bake))
+			: nullptr;
+		if (CapturedPreset == Id)
+		{
+			BuildDebugData.reset();
+			CapturedPreset = {};
+		}
+		if (Installed)
+		{
+			for (auto* Actor : ExistingActors)
+				if (Actor != Installed && Actor->PresetId == Id)
+					Actor->ClearNavMeshData();
 
-			if (Result == ENavTileBuildResult::Failed)
-				return FailBuild();
-
-			if (Result == ENavTileBuildResult::Built)
-				Bake.Tiles.Add(std::move(Bytes));
+			RegisterNavData(*Installed);
+			KRS_LOG(Info, "Build Navigation [{}]: {} tiles in {:.3f}s",
+				Preset.Name, TileCount, std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count());
+		}
+		else
+		{
+			KRS_LOG(Warning, "Build Navigation [{}] failed: {}", Preset.Name,
+				!bHasGeometry ? "no geometry" : !bValid ? "invalid build inputs or tile build failed" :
+				TileCount == 0 ? "no walkable tiles" : "Detour installation failed");
+			InvalidatePreset(World, Id, ENavBuildState::Failed);
+			bAllSucceeded = false;
+		}
+		if (Capture)
+		{
+			BuildDebugData = std::move(Capture);
+			CapturedPreset = Id;
 		}
 	}
-
-	if (Capture)
-		Capture->FinishTileScan();
-
-	if (Bake.Tiles.IsEmpty())
-	{
-		ReportNavBuildFailure("no walkable tiles");
-		return FailBuild();
-	}
-
-	const int32 TileCount = Bake.Tiles.Num();
-	ARecastNavMesh* Installed = ARecastNavMesh::InstallBakedNavMesh(
-		World, ExistingNavMesh, std::move(Bake));
-	if (!Installed)
-	{
-		ReportNavBuildFailure("Detour installation");
-		return FailBuild();
-	}
-
-	MainNavData = Installed;
-	++NavMeshVersion;
-	BuildDebugData = std::move(Capture);
-
-	const double Seconds = std::chrono::duration<double>(
-		std::chrono::steady_clock::now() - Start).count();
-	KRS_LOG(Info, "Build Navigation: {} tiles on {} x {} grid, {} seconds, version {}",
-		TileCount, Grid.CountX, Grid.CountY, Seconds, NavMeshVersion);
-
-	return true;
+	return bAllSucceeded;
 }
 
 void FNavigationSystem::RestoreNavigation(const UWorld& World)
 {
-	ARecastNavMesh* NavMesh = FindPersistentNavData(World);
-	if (!NavMesh || !NavMesh->InitializeFromStoredBake())
-	{
-		ResetNavigation();
+	if (!World.GetPersistentLevel() || World.GetCurrentLevel() != World.GetPersistentLevel())
 		return;
-	}
 
-	if (MainNavData != NavMesh)
+	auto Actors = PersistentNavActors(World);
+	if (!bHasSettings)
 	{
-		MainNavData = NavMesh;
-		++NavMeshVersion;
-		KRS_LOG(Info, "Navigation: restored baked tile on {}", NavMesh->GetName());
+		std::sort(Actors.begin(), Actors.end(), [](const ARecastNavMesh* A, const ARecastNavMesh* B)
+		{
+			const FString AName = A->GetName();
+			const FString BName = B->GetName();
+			return std::tuple(AName != "RecastNavMesh-Default", AName) <
+				std::tuple(BName != "RecastNavMesh-Default", BName);
+		});
+
+		const auto LegacyCount = std::count_if(Actors.begin(), Actors.end(),
+			[](const ARecastNavMesh* Actor) { return Actor->bLegacyBake; });
+		if (LegacyCount > 1)
+			KRS_LOG(Warning, "Navigation: found {} legacy bakes, using the first valid default", LegacyCount);
+
+		for (auto* Actor : Actors)
+		{
+			if (!Actor->bLegacyBake || !Actor->InitializeFromStoredBake())
+				continue;
+			const auto& Bake = *Actor->GetBake();
+			FNavAgentPreset Preset;
+			Preset.Id = DefaultPresetId;
+			Preset.Name = "Default";
+			Preset.Agent = Bake.Agent;
+			Preset.Settings = Bake.Settings;
+			Settings.DefaultPresetId = Preset.Id;
+			Settings.Presets.Add(std::move(Preset));
+			bHasSettings = true;
+			Actor->PresetId = DefaultPresetId;
+			Actor->bLegacyBake = false;
+			KRS_LOG(Info, "Navigation: restored legacy bake on {}", Actor->GetName());
+			break;
+		}
+	}
+	for (auto* Actor : Actors)
+		if (Actor->bLegacyBake || (Actor->bHasStoredBake && !FindPreset(Actor->PresetId)))
+			Actor->ClearNavMeshData();
+
+	for (const auto& Preset : Settings.Presets)
+	{
+		ARecastNavMesh* Found = nullptr;
+		bool bDuplicate = false;
+		for (auto* Actor : Actors)
+		{
+			if (!Actor->bHasStoredBake || Actor->PresetId != Preset.Id)
+				continue;
+			bDuplicate = Found != nullptr;
+			Found = Actor;
+			if (bDuplicate)
+				break;
+		}
+
+		if (!Found)
+			continue;
+
+		const auto* Bake = Found->GetBake();
+		if (!Preset.bEnabled || bDuplicate || !Bake || Bake->Agent != Preset.Agent || Bake->Settings != Preset.Settings ||
+			!Found->InitializeFromStoredBake())
+		{
+			auto& Entry = GetOrAddEntry(Preset.Id);
+			Entry.Actor = nullptr;
+			Entry.LastPath.reset();
+			Entry.State = ENavBuildState::Failed;
+			if (Preset.bEnabled)
+				KRS_LOG(Warning, "Navigation: bake for {} is duplicate, stale or invalid", Preset.Name);
+			for (auto* Actor : Actors)
+				if (Actor->PresetId == Preset.Id)
+					Actor->ClearNavMeshData();
+			++RegistryRevision;
+		}
+		else if (GetNavData(Preset.Id) != Found)
+		{
+			RegisterNavData(*Found);
+		}
 	}
 }
 
 void FNavigationSystem::CopyBuildDebugFrom(const FNavigationSystem& Source)
 {
-	BuildDebugData = MainNavData && Source.MainNavData && Source.BuildDebugData
-		? Source.BuildDebugData->CloneForWorld()
-		: nullptr;
+	CapturedPreset = GetNavData(Source.CapturedPreset) && Source.GetNavData(Source.CapturedPreset)
+		? Source.CapturedPreset : FGuid{};
+	BuildDebugData = CapturedPreset.IsValid() && Source.BuildDebugData
+		? Source.BuildDebugData->CloneForWorld() : nullptr;
 }
 
 void FNavigationSystem::UnregisterNavData(const AActor* Actor)
 {
-	if (Actor && MainNavData == Actor)
-		ResetNavigation();
+	for (auto& Entry : Entries)
+	{
+		if (!Actor || Entry.Actor != Actor)
+			continue;
+		Entry.Actor = nullptr;
+		Entry.State = ENavBuildState::NeedsRebuild;
+		Entry.LastPath.reset();
+		if (CapturedPreset == Entry.Id)
+		{
+			BuildDebugData.reset();
+			CapturedPreset = {};
+		}
+		++RegistryRevision;
+		break;
+	}
 }
 
 void FNavigationSystem::ResetNavigation()
 {
+	Entries.Reset();
 	BuildDebugData.reset();
-
-	if (MainNavData)
-	{
-		MainNavData = nullptr;
-		++NavMeshVersion;
-	}
+	CapturedPreset = {};
+	++LevelGeneration;
+	++RegistryRevision;
 }
 
-const FNavMeshDebugGeometry* FNavigationSystem::GetDebugGeometry() const
+const FNavMeshDebugGeometry* FNavigationSystem::GetDebugGeometry(const FGuid& Id) const
 {
-	return MainNavData ? MainNavData->GetDebugGeometry() : nullptr;
+	const auto* Actor = GetNavData(Id);
+	return Actor ? Actor->GetDebugGeometry() : nullptr;
+}
+
+const FNavMeshBuildDebugCapture* FNavigationSystem::GetBuildDebugData(const FGuid& Id) const
+{
+	return Id == CapturedPreset ? BuildDebugData.get() : nullptr;
+}
+
+FNavDataResolution FNavigationSystem::ResolveNavData(const FNavAgentSelection& Selection) const
+{
+	if ((Selection.bRequiresAgent && !Selection.Agent) || (Selection.Agent && !IsValidAgent(*Selection.Agent)))
+		return {ENavPathStatus::InvalidAgent};
+
+	const auto ResolvePreset = [&](const FNavAgentPreset& Preset) -> FNavDataResolution
+	{
+		if (!Preset.bEnabled)
+			return {ENavPathStatus::PresetDisabled};
+		if (Selection.Agent && !FitsAgent(Preset.Agent, *Selection.Agent))
+			return {ENavPathStatus::IncompatiblePreset};
+		const auto* Entry = FindEntry(Preset.Id);
+		if (!Entry || !Entry->Actor)
+			return {ENavPathStatus::PresetNotBuilt};
+		return {ENavPathStatus::Success, {Preset.Id, LevelGeneration, Entry->Generation}};
+	};
+
+	if (Selection.ExplicitPreset || !Selection.Agent)
+	{
+		const auto* Preset = FindPreset(Selection.ExplicitPreset.value_or(Settings.DefaultPresetId));
+		if (Selection.ExplicitPreset)
+			return Preset ? ResolvePreset(*Preset) : FNavDataResolution{ENavPathStatus::PresetNotFound};
+		if (Preset)
+		{
+			const auto Resolution = ResolvePreset(*Preset);
+			if (Resolution.Status == ENavPathStatus::Success)
+				return Resolution;
+		}
+		return {ENavPathStatus::NoNavMesh};
+	}
+
+	const FNavAgentPreset* Best = nullptr;
+	bool bHasCompatiblePreset = false;
+	for (const auto& Preset : Settings.Presets)
+	{
+		if (!Preset.bEnabled || !FitsAgent(Preset.Agent, *Selection.Agent))
+			continue;
+		bHasCompatiblePreset = true;
+		if (GetNavData(Preset.Id) && (!Best || MatchScore(Preset, *Selection.Agent) < MatchScore(*Best, *Selection.Agent)))
+			Best = &Preset;
+	}
+	if (Best)
+		return ResolvePreset(*Best);
+	return {bHasCompatiblePreset ? ENavPathStatus::PresetNotBuilt : ENavPathStatus::NoCompatiblePreset};
 }
 
 FPathFindingResult FNavigationSystem::FindPath(
 	const FPathFindingQuery& Request) const
 {
 	FPathFindingResult Result;
-	Result.NavMeshVersion = GetNavMeshVersion();
+
 
 	if (!IsFiniteNavPoint(Request.Start) || !IsFiniteNavPoint(Request.Goal))
 	{
 		return Result;
 	}
 
-	const dtNavMeshQuery* Query =
-		MainNavData ? MainNavData->GetNavMeshQuery() : nullptr;
-
-	if (!Query)
+	const auto Resolution = ResolveNavData(Request.Selection);
+	if (Resolution.Status != ENavPathStatus::Success)
 	{
-		Result.Status = ENavPathStatus::NoNavMesh;
+		Result.Status = Resolution.Status;
 		return Result;
 	}
-
-	const FNavMeshBake* Bake = MainNavData->GetBake();
-	if (!Bake)
+	Result.NavData = Resolution.Handle;
+	const ARecastNavMesh* NavData = GetNavData(Result.NavData.PresetId);
+	const dtNavMeshQuery* Query = NavData->GetNavMeshQuery();
+	const FNavMeshBake* Bake = NavData->GetBake();
+	if (!Query || !Bake)
 		return Result;
 
 	const float Horizontal =
@@ -1041,24 +1506,26 @@ FPathFindingResult FNavigationSystem::FindPath(
 
 void FNavigationSystem::SetPathDebugData(FNavPathDebugData Data)
 {
-	LastPathDebug = std::move(Data);
+	if (IsNavDataCurrent(Data.Result.NavData))
+		GetOrAddEntry(Data.Result.NavData.PresetId).LastPath = std::move(Data);
 }
 
-const FNavPathDebugData* FNavigationSystem::GetPathDebugData() const
+const FNavPathDebugData* FNavigationSystem::GetPathDebugData(const FGuid& Id) const
 {
-	if (!LastPathDebug || LastPathDebug->Result.NavMeshVersion != NavMeshVersion)
-		return nullptr;
-
-	return &*LastPathDebug;
+	const auto* Entry = FindEntry(Id);
+	return Entry && Entry->LastPath && IsNavDataCurrent(Entry->LastPath->Result.NavData)
+		? &*Entry->LastPath : nullptr;
 }
 
-void FNavigationSystem::MarkPathBlocked(
-	uint32 FollowerId, uint64 MoveRequestId, const FVector& Position)
+void FNavigationSystem::MarkPathBlocked(uint32 FollowerId, uint64 MoveRequestId, const FVector& Position)
 {
-	if (!LastPathDebug || LastPathDebug->Result.NavMeshVersion != NavMeshVersion)
-		return;
-
-	auto& Debug = *LastPathDebug;
-	if (Debug.FollowerId == FollowerId && Debug.MoveRequestId == MoveRequestId)
-		Debug.BlockedPosition = Position;
+	for (auto& Entry : Entries)
+	{
+		auto& Debug = Entry.LastPath;
+		if (Debug && Debug->FollowerId == FollowerId && Debug->MoveRequestId == MoveRequestId)
+		{
+			Debug->BlockedPosition = Position;
+			break;
+		}
+	}
 }

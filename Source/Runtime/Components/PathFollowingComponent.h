@@ -3,6 +3,7 @@
 #include "ActorComponent.h"
 #include "Containers/Array.h"
 #include "Math/Vector.h"
+#include "Navigation/NavigationSystem.h"
 
 #include <optional>
 
@@ -10,7 +11,30 @@
 
 
 class UCharacterMovementComponent;
-enum class ENavPathStatus : uint8;
+
+UENUM()
+enum class ENavAgentSelectionMode : uint8
+{
+	AutoMatch,
+	ExplicitPreset,
+};
+
+USTRUCT()
+struct FNavFollowerSettings
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere)
+	ENavAgentSelectionMode SelectionMode = ENavAgentSelectionMode::AutoMatch;
+	UPROPERTY(EditAnywhere)
+	FString PresetId;
+	UPROPERTY(EditAnywhere)
+	bool bUpdateWithCollision = true;
+	UPROPERTY(EditAnywhere)
+	float AgentRadius = 0.50f;
+	UPROPERTY(EditAnywhere)
+	float AgentHeight = 2.00f;
+};
 
 enum class ENavMoveState : uint8
 {
@@ -38,6 +62,10 @@ public:
 	void CancelMove();
 
 	ENavMoveState GetMoveState() const { return MoveState; }
+	const FNavFollowerSettings& GetNavigationSettings() const { return Navigation; }
+	void SetNavigationSettings(const FNavFollowerSettings& InSettings) { Navigation = InSettings; }
+	std::optional<FNavAgentProperties> GetCollisionAgent() const;
+	FNavDataResolution GetResolvedNavData() const;
 
 	std::optional<FPathMoveIntent> PrepareMove(
 		UCharacterMovementComponent& Movement, float DeltaTime);
@@ -53,12 +81,18 @@ protected:
 	void OnUnregister() override;
 
 private:
+	UPROPERTY(EditAnywhere)
+	FNavFollowerSettings Navigation;
+
 	struct FActivePath
 	{
 		TArray<FVector> Corners;
 		FVector ProjectedGoal = FVector::ZeroVector;
+		FVector RequestedGoal = FVector::ZeroVector;
 		int32 NextCornerIndex = 0;
-		uint64 NavMeshVersion = 0;
+		FNavDataHandle NavData;
+		FNavAgentSelection Selection;
+		std::optional<FNavAgentProperties> CollisionAgent;
 		uint64 RequestId = 0;
 		float ProgressReferenceDistance = 0.0f;
 		float NoProgressTime = 0.0f;
@@ -68,9 +102,13 @@ private:
 	};
 
 	UCharacterMovementComponent* ResolveCharacterMovement() const;
+	FNavAgentSelection GetAgentSelection(const std::optional<FNavAgentProperties>& CollisionAgent) const;
 	void FinishMove(ENavMoveState FinalState);
 
 	std::optional<FActivePath> ActivePath;
 	ENavMoveState MoveState = ENavMoveState::Idle;
 	uint64 LastRequestId = 0;
+	mutable uint64 CachedRegistryRevision = 0;
+	mutable FNavAgentSelection CachedSelection;
+	mutable FNavDataResolution CachedResolution;
 };
