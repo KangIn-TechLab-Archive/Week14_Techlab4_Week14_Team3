@@ -82,7 +82,7 @@ private:
 	enum class EManageAction : uint8 { None, CreateFlat, ExportHeightmap, ExportLayers };
 	ALandscapeProxy* PendingManageLandscape = nullptr;
 	EManageAction PendingManageAction = EManageAction::None;
-	int NewComponentSizeIndex = 3; // 7, 15, 31, 63, 127, 255 중 63
+	int NewComponentSizeIndex = 3; // 8, 16, 32, 64, 128 중 64
 	int NewComponentsX = 8;
 	int NewComponentsY = 8;
 	FString ManageMessage;

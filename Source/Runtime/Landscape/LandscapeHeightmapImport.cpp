@@ -75,19 +75,43 @@ bool LandscapeHeightmapImport::LoadR16(const std::filesystem::path& Path, TArray
 	return true;
 }
 
+// 하이트맵 크기를 컴포넌트 크기에 맞춘다: 가장 가까운 k * ComponentSizeQuads + 1로 쌍선형 리샘플.
+// 예전(마지막 행·열 복사)은 63 규칙 파일(1009 등)을 64 규칙에 넣으면 가장자리에 평평한 띠가 생겼다
 void LandscapeHeightmapImport::PadToComponentSize(const TArray<uint16>& InHeightData, int32 InSize, int32 ComponentSizeQuads, TArray<uint16>& OutHeightData, int32& OutSize)
 {
-	const int32 k = (InSize - 1 + ComponentSizeQuads - 1) / ComponentSizeQuads;
+	const int32 k = std::max(1, static_cast<int32>(std::lround(static_cast<double>(InSize - 1) / ComponentSizeQuads)));
 	OutSize = k * ComponentSizeQuads + 1;
-	
 	OutHeightData.SetNum(OutSize * OutSize);
+
+	if (OutSize == InSize)
+	{
+		for (int32 i = 0; i < OutSize * OutSize; ++i)
+		{
+			OutHeightData[i] = InHeightData[i];
+		}
+		return;
+	}
+
+	const double Scale = static_cast<double>(InSize - 1) / static_cast<double>(OutSize - 1);
 	for (int32 y = 0; y < OutSize; y++)
 	{
+		const double FY = y * Scale;
+		const int32 Y0 = std::min(static_cast<int32>(FY), InSize - 1);
+		const int32 Y1 = std::min(Y0 + 1, InSize - 1);
+		const double TY = FY - Y0;
 		for (int32 x = 0; x < OutSize; x++)
 		{
-			const int32 InY = std::min(y, InSize - 1);
-			const int32 InX = std::min(x, InSize - 1);
-			OutHeightData[y * OutSize + x] = InHeightData[InY * InSize + InX];
+			const double FX = x * Scale;
+			const int32 X0 = std::min(static_cast<int32>(FX), InSize - 1);
+			const int32 X1 = std::min(X0 + 1, InSize - 1);
+			const double TX = FX - X0;
+			const double H00 = InHeightData[Y0 * InSize + X0];
+			const double H10 = InHeightData[Y0 * InSize + X1];
+			const double H01 = InHeightData[Y1 * InSize + X0];
+			const double H11 = InHeightData[Y1 * InSize + X1];
+			const double Top = H00 + (H10 - H00) * TX;
+			const double Bottom = H01 + (H11 - H01) * TX;
+			OutHeightData[y * OutSize + x] = static_cast<uint16>(std::clamp(Top + (Bottom - Top) * TY + 0.5, 0.0, 65535.0));
 		}
 	}
 }

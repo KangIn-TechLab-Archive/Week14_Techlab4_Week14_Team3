@@ -189,6 +189,7 @@ public:
 
 	void OnComponentHeightsChanged(ULandscapeComponent* Component);
 
+	// 평평한 랜드스케이프로 새로 만든다 (기존 컴포넌트는 모두 지운다). InComponentSizeQuads = 2^n (8~128)
 	void CreateFlat(int32 InComponentSizeQuads, int32 NumComponentsX, int32 NumComponentsY);
 	bool HasComponentAt(const FIntPoint& Key) const;
 	bool CanAddComponentAt(const FIntPoint& Key) const;

@@ -86,8 +86,9 @@ namespace
 		return ImGui::CollapsingHeader(Label, ImGuiTreeNodeFlags_DefaultOpen);
 	}
 
-	constexpr int32 NewComponentSizes[] = { 7, 15, 31, 63, 127, 255 };
-	constexpr const char* NewComponentSizeLabels[] = { "7x7 quads", "15x15 quads", "31x31 quads", "63x63 quads", "127x127 quads", "255x255 quads" };
+	// CDLOD 병합 이후 규칙: 컴포넌트 쿼드 수 = 2^n (정점 2^n + 1개). 공유 버퍼가 정점 256개까지라 최대 128
+	constexpr int32 NewComponentSizes[] = { 8, 16, 32, 64, 128 };
+	constexpr const char* NewComponentSizeLabels[] = { "8x8 quads", "16x16 quads", "32x32 quads", "64x64 quads", "128x128 quads" };
 
 	// 모든 컴포넌트를 덮는 정점 범위
 	bool GetLandscapeExtent(const ALandscapeProxy& Landscape, FIntPoint& OutMin, FIntPoint& OutMax)
