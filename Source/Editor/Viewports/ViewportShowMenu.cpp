@@ -101,11 +101,7 @@ void FViewportsPanel::DrawShowMenu()
             "%.1f px", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Separator();
 
-        const UWorld* DisplayWorld = World;
-        const auto* Capture = DisplayWorld &&
-            DisplayWorld->GetWorldType() == EWorldType::Editor
-            ? DisplayWorld->GetNavigationSystem().GetBuildDebugData()
-            : nullptr;
+        const auto* Capture = World ? World->GetNavigationSystem().GetBuildDebugData() : nullptr;
 
         const auto HasMode = [Capture](ENavMeshDrawMode Mode)
             {

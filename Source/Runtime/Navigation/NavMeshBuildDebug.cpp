@@ -234,6 +234,26 @@ bool FNavMeshBuildDebugData::IsVoxelPreviewLimited() const
 	return bVoxelCaptureTruncated;
 }
 
+TUniquePtr<FNavMeshBuildDebugData> FNavMeshBuildDebugData::CloneForWorld() const
+{
+	auto Copy = MakeUnique<FNavMeshBuildDebugData>();
+	Copy->RasterGrid = RasterGrid;
+	Copy->CompactGrid = CompactGrid;
+	Copy->TileBorderSize = TileBorderSize;
+	Copy->RasterSingletons = RasterSingletons;
+	Copy->RasterRuns = RasterRuns;
+	Copy->CompactRuns = CompactRuns;
+	Copy->Contours = Contours;
+	Copy->PolygonVertices = PolygonVertices;
+	Copy->PolygonIndices = PolygonIndices;
+	Copy->Polygons = Polygons;
+	Copy->CapturedStages = CapturedStages;
+	Copy->bVoxelCaptureTruncated = bVoxelCaptureTruncated;
+
+	// The destination world lazily creates its own overlay buffers.
+	return Copy;
+}
+
 void FNavMeshBuildDebugData::CaptureBeforeFilter(const rcHeightfield& Field, int32 BorderSize)
 {
 	TileBorderSize = BorderSize;
@@ -557,4 +577,18 @@ bool FNavMeshBuildDebugCapture::IsVoxelPreviewLimited() const
 			return true;
 	}
 	return false;
+}
+
+TUniquePtr<FNavMeshBuildDebugCapture> FNavMeshBuildDebugCapture::CloneForWorld() const
+{
+	auto Copy = MakeUnique<FNavMeshBuildDebugCapture>();
+	Copy->TilesWithGeometry = TilesWithGeometry;
+	Copy->bFinishedTileScan = bFinishedTileScan;
+	Copy->Tiles.Reserve(Tiles.Num());
+	for (const FNavMeshTileBuildDebug& Tile : Tiles)
+	{
+		Copy->Tiles.Add(FNavMeshTileBuildDebug{
+			Tile.TileX, Tile.TileY, Tile.Data->CloneForWorld()});
+	}
+	return Copy;
 }

@@ -34,6 +34,7 @@ public:
 	bool HasStage(ENavMeshDrawMode Mode) const;
 	bool IsVoxelPreviewLimited() const;
 	const FNavMeshBuildDebugOverlay& GetOverlay(ENavMeshDrawMode Mode);
+	TUniquePtr<FNavMeshBuildDebugData> CloneForWorld() const;
 
 private:
 	struct FGrid
@@ -119,6 +120,7 @@ public:
 	void RecordTile(int32 TileX, int32 TileY, TUniquePtr<FNavMeshBuildDebugData> Data);
 	bool HasStage(ENavMeshDrawMode Mode) const;
 	bool IsVoxelPreviewLimited() const;
+	TUniquePtr<FNavMeshBuildDebugCapture> CloneForWorld() const;
 
 	const TArray<FNavMeshTileBuildDebug>& GetTiles() const { return Tiles; }
 	int32 GetTilesWithGeometry() const { return TilesWithGeometry; }

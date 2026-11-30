@@ -77,11 +77,7 @@ void FLevelEditorViewportClient::Draw(FRenderer* Renderer)
 		EngineShowFlags.bDecalOBBTree = S.bDecalOBBTree;
 		EngineShowFlags.bShowNavigation = S.bShowNavigation;
 		EngineShowFlags.NavigationPathWidthPx = S.NavigationPathWidthPx;
-		const UWorld* ViewWorld = GetWorld();
-		EngineShowFlags.NavigationDrawMode =
-			ViewWorld && ViewWorld->GetWorldType() == EWorldType::Editor
-			? S.NavigationDrawMode
-			: ENavMeshDrawMode::FinalNavMesh;
+		EngineShowFlags.NavigationDrawMode = S.NavigationDrawMode;
 
 		// 이 뷰포트의 뷰 모드에서 나오는 설정
 		EngineShowFlags.bEnableFog = ViewportMode == EViewportMode::Solid || ViewportMode == EViewportMode::Unlit;

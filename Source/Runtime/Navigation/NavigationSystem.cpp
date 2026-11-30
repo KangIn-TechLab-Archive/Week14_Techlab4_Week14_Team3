@@ -896,6 +896,13 @@ void FNavigationSystem::RestoreNavigation(const UWorld& World)
 	}
 }
 
+void FNavigationSystem::CopyBuildDebugFrom(const FNavigationSystem& Source)
+{
+	BuildDebugData = MainNavData && Source.MainNavData && Source.BuildDebugData
+		? Source.BuildDebugData->CloneForWorld()
+		: nullptr;
+}
+
 void FNavigationSystem::UnregisterNavData(const AActor* Actor)
 {
 	if (Actor && MainNavData == Actor)

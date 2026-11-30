@@ -87,6 +87,7 @@ public:
 	bool BuildNavigation(UWorld& World, bool bCaptureBuildDebug = false);
 
 	void RestoreNavigation(const UWorld& World);
+	void CopyBuildDebugFrom(const FNavigationSystem& Source);
 	void UnregisterNavData(const AActor* Actor);
 
 	// 활성 NavMesh, 쿼리, 디버그 지오메트리를 해제한다.

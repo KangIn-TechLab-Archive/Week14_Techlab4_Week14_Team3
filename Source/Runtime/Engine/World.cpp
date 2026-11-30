@@ -978,7 +978,9 @@ UWorld* UWorld::GetDuplicatedWorldForPIE(UWorld* InWorld)
 	Params.PortFlags = EPropertyPortFlags::PPF_DuplicateForPIE;
 
 	StaticDuplicateObjectEx(Params);
-	PIEWorld->GetNavigationSystem().RestoreNavigation(*PIEWorld);
+	FNavigationSystem& PIENavigation = PIEWorld->GetNavigationSystem();
+	PIENavigation.RestoreNavigation(*PIEWorld);
+	PIENavigation.CopyBuildDebugFrom(InWorld->GetNavigationSystem());
 
 	return PIEWorld;
 }
