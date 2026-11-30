@@ -6,6 +6,7 @@
 #include "Components/SkinnedMeshComponent.h"
 #include "Render/SkeletalMeshObject.h"
 #include "Render/SceneView.h"
+#include "Landscape/LandscapeRender.h"
 
 // 스텐실 마스크·외곽선 두 패스의 Shader와 상수 버퍼를 준비한다.
 // 두 패스 모두 깊이 테스트를 끄므로 다른 물체에 가려져도 외곽선이 보인다.
@@ -45,6 +46,29 @@ void FOutlineRenderer::OnRender(const FOutline& InOutline, const FMatrix& InView
 	if (RawTargets.IsEmpty() || Viewport.Width == 0 || Viewport.Height == 0)
 	{
 		return;
+	}
+
+	// The selected landscape section uses the same heightmap, morph and neighbor LODs as its surface.
+	if (RawTargets.Num() == 1 && RawTargets[0])
+	{
+		const FPrimitiveSceneProxy* Proxy = RawTargets[0]->GetSceneProxy();
+		if (Proxy && Proxy->IsLandscape())
+		{
+			FPipelineState Pipeline = OutlinePipelineState;
+			Pipeline.Shader = FRenderResourceManager::ResolveShader(Shader, EVertexFactoryType::Landscape);
+			if (!Pipeline.Shader) return;
+			Pipeline.Topology = EPrimitiveTopology::LineStrip;
+			Pipeline.DepthStencilState = EDepthStencilState::Disabled;
+			const FMatrix World = RawTargets[0]->GetWorldMatrix();
+			const FOutlineData Data{World, World.Inverse().GetTransposed(), InViewProj,
+				FVector4(static_cast<float>(Viewport.Width), static_cast<float>(Viewport.Height), 0, 0)};
+			RenderCommand::BindPipelineState(Pipeline);
+			RenderCommand::BindConstantBuffer(0, ConstantBuffer.get(), EShaderBindFlagBits::Vertex);
+			RenderCommand::UpdateBufferData(ConstantBuffer.get(), &Data, sizeof(Data));
+			static_cast<const FLandscapeSceneProxy*>(Proxy)->DrawSectionPerimeter();
+			RenderCommand::SetDepthStencilState(EDepthStencilState::Default);
+			return;
+		}
 	}
 
 	struct FRenderableOutlineTarget

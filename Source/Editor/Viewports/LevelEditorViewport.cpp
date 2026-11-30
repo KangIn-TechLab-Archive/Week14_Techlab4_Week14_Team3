@@ -1,5 +1,4 @@
 #include "EnginePCH.h"
-#include "Landscape/LandscapeComponent.h"
 #include "Editor/Viewports/LevelEditorViewport.h"
 #include "Editor/KurisuEd/Editor.h"
 #include "Launch/LaunchEngineLoop.h"
@@ -137,14 +136,9 @@ void FLevelEditorViewportClient::Draw(const FSceneView* View, FScenePassCallback
 	const bool bDrawCascadeBounds = Settings.bDrawCascadeBounds;
 	const bool bDrawLandscapeBrush = bIsActiveViewport && GLandscapeEdMode.bHasHover;
 	{
-		Callbacks.Overlays.EditorLines = [this, &SceneView, &Settings, LineBatcher, Gizmo, Outline, bDrawSelectedLight, bDrawCascadeBounds, bIsActiveViewport, bDrawLandscapeBrush]
+		Callbacks.Overlays.EditorLines = [this, &SceneView, &Settings, LineBatcher, Gizmo, bDrawSelectedLight, bDrawCascadeBounds, bDrawLandscapeBrush]
 			{
 				LineBatcher->BeginFrame();
-				if (bIsActiveViewport && Outline->GetTargets().Num() == 1)
-				{
-					if (const auto* Chunk = Cast<ULandscapeComponent>(Outline->GetTarget()))
-						LineBatcher->AddOrientedBox(Chunk->CalcLocalBounds(), Chunk->GetWorldMatrix(), FVector4(1, 1, 0, 1));
-				}
 				if (bDrawCascadeBounds)
 				{
 					FSceneRenderData& Data = RenderData;

@@ -39,7 +39,11 @@ PS_INPUT mainVS(FVertexFactoryInput input)
         clipPosition.xy += pixelDirection * (2.0f * ViewportAndThickness.z / viewportSize) * clipPosition.w;
     }
     output.position = clipPosition;
+#if VF_LANDSCAPE
+    output.color = float4(1.0f, 0.55f, 0.0f, 1.0f);
+#else
     output.color = float4(1.0f, 1.0f, 0.0f, 1.0f);
+#endif
     return output;
 }
 
