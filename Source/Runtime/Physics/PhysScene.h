@@ -3,6 +3,7 @@
 #include <memory>
 #include "Core/Types.h"
 #include "Containers/Array.h"
+#include "Math/Vector.h"
 #include "ClothBridge.h"
 
 struct FPhysicsSettings;
@@ -99,6 +100,13 @@ private:
 	FPhysScene* PhysScene = nullptr;
 };
 
+struct FGroundRaycastHit
+{
+	FVector Position = FVector::ZeroVector;
+	FVector Normal = FVector::ZeroVector;
+	float Distance = 0.0f;
+};
+
 class FPhysScene
 {
 public:
@@ -132,6 +140,10 @@ public:
 		float HalfHeigth,
 		const AActor* IgnoreActor,
 		FHitResult& OutHit);
+
+	bool RaycastGround(
+		const FVector& Origin, const FVector& Direction,
+		float MaxDistance, FGroundRaycastHit& OutHit);
 
 private:
 	void SyncComponentsToBodies();

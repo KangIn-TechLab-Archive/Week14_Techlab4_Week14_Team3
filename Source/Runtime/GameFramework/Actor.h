@@ -89,6 +89,7 @@ public:
 	virtual void NotifyDeath(AActor* OtherActor);
 	// 이 액터에 붙은 모든 스크립트의 같은 이름 함수를 붙인 순서대로 부른다.
 	void CallScripts(const char* Name, AActor* Other);
+	bool TryCallScripts(const char* Name, float X, float Y);
 
 	// 담당: C
 	bool IsOverlappingActor(const AActor* Other) const;

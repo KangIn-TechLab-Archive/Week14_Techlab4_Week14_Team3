@@ -153,3 +153,16 @@ void FLuaScriptInstance::Call(const char* Name, AActor* Other)
 {
 	CallLua(Impl->Env, Path, Name, FLuaActorRef::Make(Other));
 }
+
+bool FLuaScriptInstance::TryCall(const char* Name, float X, float Y)
+{
+	if (!Impl->Env.valid())
+		return false;
+
+	const sol::object Function = Impl->Env.raw_get<sol::object>(Name);
+	if (Function.get_type() != sol::type::function)
+		return false;
+
+	CallLua(Impl->Env, Path, Name, X, Y);
+	return true;
+}

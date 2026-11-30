@@ -260,6 +260,29 @@ namespace
 	private:
 		const AActor* IgnoreActor;
 	};
+
+	class FGroundRaycastFilter final : public PxQueryFilterCallback
+	{
+	public:
+		PxQueryHitType::Enum preFilter(
+			const PxFilterData&, const PxShape* Shape,
+			const PxRigidActor*, PxHitFlags&) override
+		{
+			if (!Shape || Shape->getFlags().isSet(PxShapeFlag::eTRIGGER_SHAPE))
+				return PxQueryHitType::eNONE;
+
+			return Shape->getGeometry().getType() == PxGeometryType::eTRIANGLEMESH
+				? PxQueryHitType::eBLOCK
+				: PxQueryHitType::eNONE;
+		}
+
+		PxQueryHitType::Enum postFilter(
+			const PxFilterData&, const PxQueryHit&,
+			const PxShape*, const PxRigidActor*) override
+		{
+			return PxQueryHitType::eBLOCK;
+		}
+	};
 }
 
 FPhysScene::FPhysScene(UWorld* InOwner)
@@ -600,6 +623,45 @@ bool FPhysScene::SweepCharacterCapsule(
 			OutHit.ImpactNormal = SurfaceNormal;
 	}
 
+	return true;
+}
+
+bool FPhysScene::RaycastGround(
+	const FVector& Origin, const FVector& Direction,
+	float MaxDistance, FGroundRaycastHit& OutHit)
+{
+	OutHit = {};
+	if (!Scene || !std::isfinite(MaxDistance) || MaxDistance <= 0.0f)
+		return false;
+
+	const PxVec3 RayOrigin = K2PVector(Origin);
+	PxVec3 RayDirection = K2PVector(Direction);
+	const float DirectionLengthSquared = RayDirection.magnitudeSquared();
+	if (!RayOrigin.isFinite()
+		|| !std::isfinite(DirectionLengthSquared)
+		|| DirectionLengthSquared <= 1.0e-8f)
+	{
+		return false;
+	}
+
+	RayDirection.normalize();
+
+	PxQueryFilterData QueryFilter;
+	QueryFilter.flags = PxQueryFlag::eSTATIC | PxQueryFlag::ePREFILTER;
+	FGroundRaycastFilter Filter;
+	PxRaycastBuffer Hits;
+
+	FPhysSceneReadLock Lock(*this);
+	if (!Scene->raycast(RayOrigin, RayDirection, MaxDistance, Hits,
+		PxHitFlag::ePOSITION | PxHitFlag::eNORMAL, QueryFilter, &Filter)
+		|| !Hits.hasBlock)
+	{
+		return false;
+	}
+
+	OutHit.Position = P2KVector(Hits.block.position);
+	OutHit.Normal = P2KVector(Hits.block.normal);
+	OutHit.Distance = Hits.block.distance;
 	return true;
 }
 

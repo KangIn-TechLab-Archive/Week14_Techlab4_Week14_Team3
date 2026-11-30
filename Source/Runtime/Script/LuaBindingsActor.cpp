@@ -3,7 +3,9 @@
 
 #include "Components/MovementComponent.h"
 #include "Components/SceneComponent.h"
+#include "Components/PathFollowingComponent.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Script/LuaActorRef.h"
 #include "Engine/World.h"
@@ -14,6 +16,7 @@
 #include "Components/AudioComponent.h"
 #include "GameFramework/TestCharacter.h"
 #include "GameFramework/Actor/ZombieActor.h"
+#include "Navigation/NavigationSystem.h"
 
 namespace
 {
@@ -82,6 +85,14 @@ namespace LuaBindingsDetail
 
 	void RegisterActor(sol::state& Lua)
 	{
+		Lua.new_enum("NavPathStatus",
+			"Success", ENavPathStatus::Success,
+			"NoNavMesh", ENavPathStatus::NoNavMesh,
+			"StartProjectionFailed", ENavPathStatus::StartProjectionFailed,
+			"GoalProjectionFailed", ENavPathStatus::GoalProjectionFailed,
+			"PartialPath", ENavPathStatus::PartialPath,
+			"QueryFailed", ENavPathStatus::QueryFailed);
+
 		Lua.new_usertype<FLuaActorRef>("Actor",
 			sol::no_constructor, // 액터는 Lua에서 생성할 수 없음
 
@@ -97,6 +108,20 @@ namespace LuaBindingsDetail
 			},
 			"UUID", sol::property([](const FLuaActorRef& Ref) { return Ref.UUID; }),
 			"IsValid", [](const FLuaActorRef& Ref) { return Ref.Get() != nullptr; },
+			"MoveToLocation", [](const FLuaActorRef& Ref, const FVector& Goal)
+			{
+				auto* Character = Cast<ACharacter>(Ref.Get());
+				auto* Follower = Character ? Character->GetPathFollowingComponent() : nullptr;
+				return Follower ? Follower->RequestMoveTo(Goal) : ENavPathStatus::QueryFailed;
+			},
+			"CancelNavigationMove", [](const FLuaActorRef& Ref)
+			{
+				if (auto* Character = Cast<ACharacter>(Ref.Get()))
+				{
+					if (auto* Follower = Character->GetPathFollowingComponent())
+						Follower->CancelMove();
+				}
+			},
 			"Name", sol::property([](const FLuaActorRef& Ref) { return Deref(Ref).GetName(); }),
 			"SetCameraTuning", [](const FLuaActorRef& Ref, float NormalArmLength,
 				float NormalFOV, float AimArmLength, float AimFOV)

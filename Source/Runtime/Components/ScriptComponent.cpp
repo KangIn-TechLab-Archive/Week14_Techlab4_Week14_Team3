@@ -53,6 +53,11 @@ void UScriptComponent::CallScript(const char* Name, AActor* Other)
 		Instance->Call(Name, Other);
 }
 
+bool UScriptComponent::TryCallScript(const char* Name, float X, float Y)
+{
+	return Instance && Instance->TryCall(Name, X, Y);
+}
+
 void UScriptComponent::StartScript()
 {
 	if (Instance || ScriptPath.empty() || !GetOwner())

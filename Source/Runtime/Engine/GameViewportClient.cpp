@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/GameMode.h"
 #include "GameFramework/DefaultPawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Camera/CameraActor.h"
@@ -38,6 +39,27 @@ void FGameViewportClient::MouseMove(FViewport* Viewport, int32 X, int32 Y)
 	HandleUIMouseMove(X, Y);
 }
 
+bool FGameViewportClient::UpdateLocalPointer(float X, float Y)
+{
+	bHasLocalPointer =
+		Width > 0 && Height > 0 &&
+		X >= 0.0f && Y >= 0.0f &&
+		X < Rect.Width && Y < Rect.Height;
+
+	if (!bHasLocalPointer)
+	{
+		HandleUIMouseMove(-1, -1);
+		return false;
+	}
+
+	LocalPointerX = X;
+	LocalPointerY = Y;
+	HandleUIMouseMove(
+		static_cast<int32>(X * Width / Rect.Width),
+		static_cast<int32>(Y * Height / Rect.Height));
+	return true;
+}
+
 bool FGameViewportClient::InputKey(FViewport* Viewport, int32 Key, bool bDown)
 {
 	if (bDown && Key == static_cast<int32>(EKeyCode::Escape))
@@ -48,14 +70,33 @@ bool FGameViewportClient::InputKey(FViewport* Viewport, int32 Key, bool bDown)
 	if (HandleUIKey(Key, bDown))
 		return true;
 
-	if (World)
+	auto* PC = World ? World->GetPlayerController() : nullptr;
+	if (!PC)
+		return false;
+
+	if (Key == static_cast<int32>(EKeyCode::LButton))
 	{
-		if (APlayerController* PC = World->GetPlayerController())
+		if (!bDown && bLuaConsumedLeftDown)
 		{
-			PC->InputKey(Key, bDown);
+			bLuaConsumedLeftDown = false;
 			return true;
 		}
+
+		if (bDown && bHasLocalPointer && !World->IsPaused())
+		{
+			const auto* GameMode = World->GetGameMode();
+			auto* Pawn = PC->GetPawn();
+			if ((!GameMode || GameMode->AllowsPlayerControllerInput()) &&
+				Pawn && !World->IsPendingDestroy(Pawn) &&
+				Pawn->TryCallScripts("OnViewportLeftClick", LocalPointerX, LocalPointerY))
+			{
+				bLuaConsumedLeftDown = true;
+				return true;
+			}
+		}
 	}
+
+	PC->InputKey(Key, bDown);
 	return false;
 }
 

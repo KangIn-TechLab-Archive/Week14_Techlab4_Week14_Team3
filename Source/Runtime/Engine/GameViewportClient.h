@@ -116,6 +116,7 @@ public:
 	bool ScreenToWorldRay(
 		float X, float Y, FRay* OutRay);
 
+	bool UpdateLocalPointer(float X, float Y);
 protected:
 	virtual bool HandleUIKey(int32 Key, bool bDown);
 	virtual bool HandleUIAxis(EGameInputAxis AxisKey, float Delta);
@@ -145,4 +146,9 @@ private:
 	FSceneRenderData RenderData;
 	// Draw가 게임 UI를 그릴 때 채우는 목록. 매 프레임 다시 채운다.
 	FUIDrawList UIDrawList;
+
+	float LocalPointerX = 0.0f;
+	float LocalPointerY = 0.0f;
+	bool bHasLocalPointer = false;
+	bool bLuaConsumedLeftDown = false;
 };
