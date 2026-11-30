@@ -400,6 +400,22 @@ namespace
 		Built,
 	};
 
+	bool HasCoreRasterSpans(const rcHeightfield& Field, int BorderSize)
+	{
+		if (!Field.pools)
+			return false;
+
+		for (int Z = BorderSize; Z < Field.height - BorderSize; ++Z)
+		{
+			for (int X = BorderSize; X < Field.width - BorderSize; ++X)
+			{
+				if (Field.spans[X + Z * Field.width])
+					return true;
+			}
+		}
+		return false;
+	}
+
 	ENavTileBuildResult BuildTile(
 		const TArray<FNavBuildSource>& Sources,
 		const FNavTileGrid& Grid,
@@ -407,8 +423,12 @@ namespace
 		const FNavAgentProperties& Agent,
 		const FNavBuildSettings& Settings,
 		TArray<uint8>& OutBytes,
-		FNavMeshBuildDebugData* Debug = nullptr)
+		FNavMeshBuildDebugData* Debug,
+		bool* OutHasCoreSpans)
 	{
+		if (OutHasCoreSpans)
+			*OutHasCoreSpans = false;
+
 		/* 1. 입력 데이터 처리 */
 		// Recast 빌드 설정을 구성하고, 
 		// 에이전트의 높이, 반지름, 단차를 복셀 단위로 바꾼다.
@@ -544,8 +564,15 @@ namespace
 			}
 		}
 
+		if (OutHasCoreSpans)
+		{
+			*OutHasCoreSpans = HasCoreRasterSpans(*Solid, Config.borderSize);
+			if (!*OutHasCoreSpans)
+				Debug = nullptr;
+		}
+
 		if (Debug)
-			Debug->CaptureBeforeFilter(*Solid);
+			Debug->CaptureBeforeFilter(*Solid, Config.borderSize);
 
 		/* 3. 보행 불가능 영역 제거 */
 		// 단차가 크거나 천장이 낮은 구간을 걸러낸다.
@@ -762,9 +789,11 @@ bool FNavigationSystem::BuildNavigation(UWorld& World, bool bCaptureBuildDebug)
 	const auto Start = std::chrono::steady_clock::now();
 	ARecastNavMesh* ExistingNavMesh = FindPersistentNavData(World);
 
-	TUniquePtr<FNavMeshBuildDebugData> Capture;
 	const bool bCapture =
 		bCaptureBuildDebug && World.GetWorldType() == EWorldType::Editor;
+	TUniquePtr<FNavMeshBuildDebugCapture> Capture;
+	if (bCapture)
+		Capture = MakeUnique<FNavMeshBuildDebugCapture>();
 
 	const auto FailBuild = [&]()
 		{
@@ -800,26 +829,28 @@ bool FNavigationSystem::BuildNavigation(UWorld& World, bool bCaptureBuildDebug)
 		for (int32 TileX = 0; TileX < Grid.CountX; ++TileX)
 		{
 			TUniquePtr<FNavMeshBuildDebugData> TileCapture;
-			if (bCapture && !Capture)
+			if (Capture && Capture->CanCaptureTile())
 				TileCapture = MakeUnique<FNavMeshBuildDebugData>();
 
+			bool bHasCoreSpans = false;
 			TArray<uint8> Bytes;
 			const auto Result = BuildTile(
 				Sources, Grid, TileX, TileY, Bake.Agent, Bake.Settings,
-				Bytes, TileCapture.get());
+				Bytes, TileCapture.get(), Capture ? &bHasCoreSpans : nullptr);
 
-			if (Result == ENavTileBuildResult::Empty)
-				continue;
-
-			if (TileCapture)
-				Capture = std::move(TileCapture);
+			if (Capture && bHasCoreSpans)
+				Capture->RecordTile(TileX, TileY, std::move(TileCapture));
 
 			if (Result == ENavTileBuildResult::Failed)
 				return FailBuild();
 
-			Bake.Tiles.Add(std::move(Bytes));
+			if (Result == ENavTileBuildResult::Built)
+				Bake.Tiles.Add(std::move(Bytes));
 		}
 	}
+
+	if (Capture)
+		Capture->FinishTileScan();
 
 	if (Bake.Tiles.IsEmpty())
 	{

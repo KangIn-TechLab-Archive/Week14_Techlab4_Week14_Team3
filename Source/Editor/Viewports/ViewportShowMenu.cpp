@@ -141,10 +141,25 @@ void FViewportsPanel::DrawShowMenu()
             ImGui::EndDisabled();
         }
 
-        if (!Capture || !Capture->HasStage(ENavMeshDrawMode::RasterizedVoxels))
+        if (!Capture)
+        {
             ImGui::TextDisabled("Enable Build > Capture Build Debug, then build.");
-        else if (Capture->IsVoxelPreviewLimited())
-            ImGui::TextDisabled("Voxel preview shows a subset of the spans.");
+        }
+        else
+        {
+            const int32 Captured = Capture->GetTiles().Num();
+            const int32 Eligible = Capture->GetTilesWithGeometry();
+            ImGui::TextDisabled(
+                "Captured %d of %d tiles with raster geometry", Captured, Eligible);
+
+            if (!Capture->HasFinishedTileScan())
+                ImGui::TextDisabled("Build stopped before all tiles were processed.");
+            if (Eligible > Captured)
+                ImGui::TextDisabled("Capture is limited to %d tiles.",
+                    FNavMeshBuildDebugCapture::MaxCapturedTiles);
+            if (Capture->IsVoxelPreviewLimited())
+                ImGui::TextDisabled("Some captured tiles show a subset of voxel spans.");
+        }
 
         ImGui::EndMenu();
     }

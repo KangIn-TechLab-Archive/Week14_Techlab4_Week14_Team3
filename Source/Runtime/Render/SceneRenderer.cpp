@@ -1141,15 +1141,21 @@ bool FSceneRenderer::AddViewportPasses(FRenderGraphBuilder& Graph, FRenderer* Re
 	{
 		FNavigationSystem& Navigation = World->GetNavigationSystem();
 		const ENavMeshDrawMode Mode = Options.NavigationDrawMode;
-		FNavMeshBuildDebugData* Capture = Navigation.GetBuildDebugData();
+		const auto* Capture = Navigation.GetBuildDebugData();
 
 		if (Mode != ENavMeshDrawMode::FinalNavMesh && Capture && Capture->HasStage(Mode))
 		{
 			if (!AddOverlayPass(Graph, "NavigationBuildDebug", FinalColor, Depth,
 				[this, NavigationOverlay, Capture, Mode]
 				{
-					NavigationOverlay->DrawNavigationBuildDebug(
-						Capture->GetOverlay(Mode), View.ViewProjectionMatrix);
+					for (const FNavMeshTileBuildDebug& Tile : Capture->GetTiles())
+					{
+						if (Tile.Data->HasStage(Mode))
+						{
+							NavigationOverlay->DrawNavigationBuildDebug(
+								Tile.Data->GetOverlay(Mode), View.ViewProjectionMatrix);
+						}
+					}
 				}))
 			{
 				return false;

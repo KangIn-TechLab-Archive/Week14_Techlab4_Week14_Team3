@@ -25,7 +25,7 @@ struct FNavMeshBuildDebugOverlay
 class FNavMeshBuildDebugData
 {
 public:
-	void CaptureBeforeFilter(const rcHeightfield& Field);
+	void CaptureBeforeFilter(const rcHeightfield& Field, int32 BorderSize);
 	void CaptureFiltered(const rcHeightfield& Field);
 	void CaptureCompact(const rcCompactHeightfield& Field, bool bHasRegions);
 	void CaptureContours(const rcContourSet& Contours);
@@ -86,6 +86,7 @@ private:
 
 	FGrid RasterGrid;
 	FGrid CompactGrid;
+	int32 TileBorderSize = 0;
 	TArray<uint32> RasterWalkabilityBeforeFilter;
 	TArray<FRasterSpan> RasterSingletons;
 	TArray<FRasterRun> RasterRuns;
@@ -100,4 +101,32 @@ private:
 
 	ENavMeshDrawMode CachedMode = ENavMeshDrawMode::FinalNavMesh;
 	TUniquePtr<FNavMeshBuildDebugOverlay> CachedOverlay;
+};
+
+struct FNavMeshTileBuildDebug
+{
+	int32 TileX;
+	int32 TileY;
+	TUniquePtr<FNavMeshBuildDebugData> Data;
+};
+
+class FNavMeshBuildDebugCapture
+{
+public:
+	static constexpr int32 MaxCapturedTiles = 16;
+
+	bool CanCaptureTile() const { return Tiles.Num() < MaxCapturedTiles; }
+	void RecordTile(int32 TileX, int32 TileY, TUniquePtr<FNavMeshBuildDebugData> Data);
+	bool HasStage(ENavMeshDrawMode Mode) const;
+	bool IsVoxelPreviewLimited() const;
+
+	const TArray<FNavMeshTileBuildDebug>& GetTiles() const { return Tiles; }
+	int32 GetTilesWithGeometry() const { return TilesWithGeometry; }
+	void FinishTileScan() { bFinishedTileScan = true; }
+	bool HasFinishedTileScan() const { return bFinishedTileScan; }
+
+private:
+	TArray<FNavMeshTileBuildDebug> Tiles;
+	int32 TilesWithGeometry = 0;
+	bool bFinishedTileScan = false;
 };

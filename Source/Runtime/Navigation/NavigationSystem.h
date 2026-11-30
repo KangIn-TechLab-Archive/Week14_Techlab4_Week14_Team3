@@ -97,8 +97,8 @@ public:
 	const FNavMeshDebugGeometry* GetDebugGeometry() const;
 	uint64 GetNavMeshVersion() const { return NavMeshVersion; }
 
-	FNavMeshBuildDebugData* GetBuildDebugData() { return BuildDebugData.get(); }
-	const FNavMeshBuildDebugData* GetBuildDebugData() const { return BuildDebugData.get(); }
+	FNavMeshBuildDebugCapture* GetBuildDebugData() { return BuildDebugData.get(); }
+	const FNavMeshBuildDebugCapture* GetBuildDebugData() const { return BuildDebugData.get(); }
 
 	// 월드 스레드에서 동기 호출한다.
 	FPathFindingResult FindPath(const FPathFindingQuery& Request) const;
@@ -113,6 +113,6 @@ private:
 	ARecastNavMesh* MainNavData = nullptr;
 	uint64 NavMeshVersion = 0;
 
-	TUniquePtr<FNavMeshBuildDebugData> BuildDebugData;
+	TUniquePtr<FNavMeshBuildDebugCapture> BuildDebugData;
 	std::optional<FNavPathDebugData> LastPathDebug;
 };

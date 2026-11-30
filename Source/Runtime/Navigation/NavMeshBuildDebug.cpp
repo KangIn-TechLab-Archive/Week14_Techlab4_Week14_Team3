@@ -9,11 +9,12 @@
 #include <Recast.h>
 
 #include <unordered_map>
+#include <utility>
 
 namespace
 {
-	constexpr size_t RasterCaptureBudget = 2560 * 1024;
-	constexpr size_t CompactCaptureBudget = 4 * 1024 * 1024;
+	constexpr size_t RasterCaptureBudget = 512 * 1024;
+	constexpr size_t CompactCaptureBudget = 512 * 1024;
 	constexpr size_t BitsPerWord = 32;
 	constexpr uint8 WalkableBeforeFilter = 1;
 	constexpr uint8 WalkableAfterFilter = 2;
@@ -63,12 +64,13 @@ namespace
 	};
 
 	template <class FReadColumn, class FStoreRun>
-	bool CaptureVoxelRows(int Width, int Height, FReadColumn&& ReadColumn, FStoreRun&& StoreRun)
+	bool CaptureVoxelRows(int Width, int Height, int BorderSize,
+		FReadColumn&& ReadColumn, FStoreRun&& StoreRun)
 	{
 		FVoxelRow Row;
-		for (int Z = 0; Z < Height; ++Z)
+		for (int Z = BorderSize; Z < Height - BorderSize; ++Z)
 		{
-			for (int X = 0; X < Width; ++X)
+			for (int X = BorderSize; X < Width - BorderSize; ++X)
 				ReadColumn(Row, X, Z);
 
 			for (const FVoxelRowRun& Run : Row.GetRuns())
@@ -232,23 +234,29 @@ bool FNavMeshBuildDebugData::IsVoxelPreviewLimited() const
 	return bVoxelCaptureTruncated;
 }
 
-void FNavMeshBuildDebugData::CaptureBeforeFilter(const rcHeightfield& Field)
+void FNavMeshBuildDebugData::CaptureBeforeFilter(const rcHeightfield& Field, int32 BorderSize)
 {
+	TileBorderSize = BorderSize;
 	RasterGrid = {
 		FVector(Field.bmin[0], Field.bmin[1], Field.bmin[2]),
 		Field.cs, Field.ch
 	};
 
 	size_t SpanIndex = 0;
-	for (int Cell = 0; Cell < Field.width * Field.height; ++Cell)
+	// Match CaptureFiltered's traversal so the span ordinals stay aligned.
+	for (int Z = TileBorderSize; Z < Field.height - TileBorderSize; ++Z)
 	{
-		for (const rcSpan* Span = Field.spans[Cell]; Span; Span = Span->next, ++SpanIndex)
+		for (int X = TileBorderSize; X < Field.width - TileBorderSize; ++X)
 		{
-			const size_t Bit = SpanIndex % BitsPerWord;
-			if (Bit == 0)
-				RasterWalkabilityBeforeFilter.Add(0);
-			if (Span->area != RC_NULL_AREA)
-				RasterWalkabilityBeforeFilter.Last() |= uint32{1} << Bit;
+			for (const rcSpan* Span = Field.spans[X + Z * Field.width];
+				Span; Span = Span->next, ++SpanIndex)
+			{
+				const size_t Bit = SpanIndex % BitsPerWord;
+				if (Bit == 0)
+					RasterWalkabilityBeforeFilter.Add(0);
+				if (Span->area != RC_NULL_AREA)
+					RasterWalkabilityBeforeFilter.Last() |= uint32{1} << Bit;
+			}
 		}
 	}
 }
@@ -258,7 +266,7 @@ void FNavMeshBuildDebugData::CaptureFiltered(const rcHeightfield& Field)
 	// The filters change area flags in place, so span ordinals still match the bit array.
 	size_t SpanIndex = 0;
 	size_t StoredBytes = 0;
-	const bool bComplete = CaptureVoxelRows(Field.width, Field.height,
+	const bool bComplete = CaptureVoxelRows(Field.width, Field.height, TileBorderSize,
 		[&](FVoxelRow& Row, int X, int Z)
 		{
 			for (const rcSpan* Span = Field.spans[X + Z * Field.width];
@@ -302,7 +310,7 @@ void FNavMeshBuildDebugData::CaptureCompact(const rcCompactHeightfield& Field, b
 	};
 
 	size_t StoredBytes = 0;
-	const bool bComplete = CaptureVoxelRows(Field.width, Field.height,
+	const bool bComplete = CaptureVoxelRows(Field.width, Field.height, TileBorderSize,
 		[&](FVoxelRow& Row, int X, int Z)
 		{
 			const rcCompactCell& Cell = Field.cells[X + Z * Field.width];
@@ -521,4 +529,32 @@ const FNavMeshBuildDebugOverlay& FNavMeshBuildDebugData::GetOverlay(
 	CachedOverlay->LineVertexCount = static_cast<uint32>(Lines.Num());
 	CachedMode = Mode;
 	return *CachedOverlay;
+}
+
+void FNavMeshBuildDebugCapture::RecordTile(
+	int32 TileX, int32 TileY, TUniquePtr<FNavMeshBuildDebugData> Data)
+{
+	++TilesWithGeometry;
+	if (CanCaptureTile() && Data && Data->HasStage(ENavMeshDrawMode::RasterizedVoxels))
+		Tiles.Add(FNavMeshTileBuildDebug{TileX, TileY, std::move(Data)});
+}
+
+bool FNavMeshBuildDebugCapture::HasStage(ENavMeshDrawMode Mode) const
+{
+	for (const FNavMeshTileBuildDebug& Tile : Tiles)
+	{
+		if (Tile.Data->HasStage(Mode))
+			return true;
+	}
+	return false;
+}
+
+bool FNavMeshBuildDebugCapture::IsVoxelPreviewLimited() const
+{
+	for (const FNavMeshTileBuildDebug& Tile : Tiles)
+	{
+		if (Tile.Data->IsVoxelPreviewLimited())
+			return true;
+	}
+	return false;
 }
