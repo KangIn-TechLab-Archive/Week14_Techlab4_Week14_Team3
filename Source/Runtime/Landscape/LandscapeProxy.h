@@ -29,6 +29,15 @@ class ULandscapeInfo;
 class UMaterialInterface;
 class ULandscapeLayerInfoObject;
 
+UENUM()
+enum class ELandscapeLODMethod : uint8
+{
+	None,
+	Discrete,
+	Geomorph,
+	CDLOD,
+};
+
 UCLASS()
 class ALandscapeProxy : public AActor
 {
@@ -51,6 +60,8 @@ public:
 	UPROPERTY(EditAnywhere)
 	UMaterialInterface* LandscapeMaterial = nullptr;
 	
+	UPROPERTY(EditAnywhere)
+	ELandscapeLODMethod LODMethod = ELandscapeLODMethod::Discrete;
 	UPROPERTY(EditAnywhere)
 	float LOD0ScreenSize = 0.5f;          // 화면 크기가 이 값 이상이면 LOD0
 	UPROPERTY(EditAnywhere)
@@ -160,6 +171,8 @@ private:
 	void RebuildComponentReferences();
 	void BuildDerivedData();
 	void ClearLandscapeComponents();
+
+	void RecreateLandscapeRenderState();
 
 	// 로컬 좌표(쿼드)의 높이. 컴포넌트가 없는 곳이면 false
 	bool GetLocalHeightAt(float LocalX, float LocalY, float& OutZ) const;

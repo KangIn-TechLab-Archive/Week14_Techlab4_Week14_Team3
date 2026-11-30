@@ -19,7 +19,7 @@ cbuffer LandscapeParams : register(b6)
     float4 LandscapeSectionParams; // x: 섹션 쿼드 수(64, 2^n), y: LOD0 한 변 정점 수(65), z: 섹션 LOD(소수, 이웃 차이 ≤1로 보정됨), w: LOD 디버그 색 on/off
     int4 LandscapeHeightmapOffset; // xy: 전체 하이트맵 안에서 이 섹션의 시작 텍셀, z: Splat(레이어 사용) 디버그 on/off, w: 웨이트맵 텍스처 수 (0~2)
     float4 LandscapeNeighborLODs; // x: -X, y: +X, z: -Y, w: +Y 이웃 섹션 LOD (이웃이 없으면 자기 LOD)
-    float4 LandscapeLayerParams; // x: 기본 레이어 타일 크기(쿼드), y: 미사용, zw: 섹션 시작 쿼드 (SectionBase)
+    float4 LandscapeLayerParams; // x: 기본 레이어 타일 크기(쿼드), y: Geomorph on/off (LODMethod), zw: 섹션 시작 쿼드 (SectionBase)
     float4 LandscapeLayerMapping; // x: cos(회전), y: sin(회전), z: PanU, w: PanV (액터 기본 매핑)
     // 그래프 레이어 슬롯마다 웨이트맵 채널 마스크 (UE LayerMask_<이름>). 가중치 = dot(W0, Mask0) + dot(W1, Mask1)
     float4 LandscapeLayerMask0[8];
@@ -151,7 +151,9 @@ float LandscapeVertexLOD(float2 UV01)
     const float EdgeDist = max(Dist.x, Dist.y) * 2.0f;
     
     const float Band = saturate(2.0f * LandscapeEdgeBandQuads * exp2(EdgeLOD) / LandscapeSectionParams.x);
-    const float T = saturate((EdgeDist - (1.0f - Band)) / max(Band, 1.0e-4f));
+    // Discrete(Geomorph off)는 띠 보간 없이 변 위 정점만 이웃 LOD로 맞춘다 (CPU가 LOD를 정수로 내려 보낸다)
+    const bool bGeomorph = LandscapeLayerParams.y > 0.5f;
+    const float T = bGeomorph ? saturate((EdgeDist - (1.0f - Band)) / max(Band, 1.0e-4f)) : 0.0f;
 
     return (EdgeDist >= 1.0f) ? EdgeLOD : lerp(SectionLOD, EdgeLOD, T);
 }

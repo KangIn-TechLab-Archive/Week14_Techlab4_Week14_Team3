@@ -14,6 +14,7 @@ class UTexture2D;
 class UMaterialInterface;
 class ULandscapeComponent;
 class FLandscapeSceneProxy;
+enum class ELandscapeLODMethod : uint8;
 
 namespace LandscapeRender
 {
@@ -70,7 +71,7 @@ struct FLandscapeShaderParams
 	int32 NumWeightmaps = 0;  // HLSL LandscapeHeightmapOffset.w. 이 컴포넌트의 웨이트맵 텍스처 수 (0~2)
 	float NeighborLODs[4]{};
 	float LayerTileSize = 8.0f;      // HLSL LandscapeLayerParams.x (쿼드 단위)
-	float LayerParamsPad = 0.0f;     // HLSL LandscapeLayerParams.y (미사용)
+	float GeomorphEnabled = 0.0f;    // HLSL LandscapeLayerParams.y. 1: 이웃 경계 띠에서 LOD를 모핑(Geomorph), 0: 정수 LOD만(Discrete/None)
 	float SectionBaseX = 0.0f;       // HLSL LandscapeLayerParams.z. 랜드스케이프 안에서 이 섹션의 시작 쿼드
 	float SectionBaseY = 0.0f;       // HLSL LandscapeLayerParams.w
 	float LayerMapping[4]{ 1.0f, 0.0f, 0.0f, 0.0f }; // HLSL LandscapeLayerMapping. x: cos, y: sin, z: PanU, w: PanV
@@ -151,6 +152,7 @@ private:
 	mutable uint64 CachedMaterialRevision = 0;
 	UMaterialInterface* Material = nullptr;
 
+	ELandscapeLODMethod LODMethod{};
 	float LOD0ScreenSizeSq = 0.25f;
 	float LOD1ScreenSizeSq = 0.16f;
 	float LastLODScreenSizeSq = 0.0f;

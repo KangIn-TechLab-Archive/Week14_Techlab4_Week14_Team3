@@ -104,10 +104,17 @@ ALandscapeProxy* ULandscapeComponent::GetLandscapeProxy() const
 
 FPrimitiveSceneProxy* ULandscapeComponent::CreateSceneProxy()
 {
-	if (!GetLandscapeProxy() || !GetLandscapeProxy()->GetHeightMap() || ComponentSizeQuads <= 0)
+	ALandscapeProxy* Landscape = GetLandscapeProxy();
+	if (!Landscape || !Landscape->GetHeightMap() || ComponentSizeQuads <= 0)
 	{
 		return UPrimitiveComponent::CreateSceneProxy();
 	}
+
+	if (Landscape->LODMethod == ELandscapeLODMethod::CDLOD)
+	{
+		return nullptr;
+	}
+
 	return new FLandscapeSceneProxy(this);
 }
 

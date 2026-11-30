@@ -111,6 +111,7 @@ namespace
         }
 
         Params.DebugLODColor = (Landscape && Landscape->bDebugLODColor) ? 1.0f : 0.0f;
+        Params.GeomorphEnabled = (Landscape && Landscape->LODMethod == ELandscapeLODMethod::Geomorph) ? 1.0f : 0.0f;
         Params.DebugSplat = (Landscape && Landscape->bDebugSplat) ? 1 : 0;
         Params.LayerTileSize = Landscape ? std::max(Landscape->LayerTileSize, 0.01f) : 8.0f;
         const float MappingRadians = FMath::DegreesToRadians(Landscape ? Landscape->LayerMappingRotation : 0.0f);
@@ -474,6 +475,8 @@ FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
         RenderSystem->RegisterSection(SectionKey, this);
     }
 
+    LODMethod = Landscape ? Landscape->LODMethod : ELandscapeLODMethod::Discrete;
+
     LastLODIndex = std::min(SharedBuffers->GetNumLODs() - 1, 3);
 
     const float LOD0ScreenSize = Landscape ? Landscape->LOD0ScreenSize : 0.5f;
@@ -582,7 +585,10 @@ void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOut
         return;
     }
 
-    float SectionLOD = ComputeFractionalLOD(View);
+    // None: 항상 LOD0 / Discrete: 정수 LOD만 (모핑 없음) / Geomorph: 소수 LOD로 이웃 경계 띠를 모핑
+    // CDLOD는 섹션 프록시를 만들지 않는다 (ULandscapeComponent::CreateSceneProxy)
+    const bool bUseLOD = LODMethod == ELandscapeLODMethod::Discrete || LODMethod == ELandscapeLODMethod::Geomorph;
+    float SectionLOD = bUseLOD ? ComputeFractionalLOD(View) : 0.0f;
     FLandscapeShaderParams Params = CachedParams;
 
     // 머티리얼 그래프가 편집되면(Landscape 노드의 레이어 이름 등) 레이어 슬롯 마스크를 다시 계산한다
@@ -594,7 +600,7 @@ void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOut
         ApplyLandscapeRenderSettings(LandscapeComponent ? LandscapeComponent->GetLandscapeProxy() : nullptr, LandscapeComponent, Material, Params);
     }
 
-    if (RenderSystem)
+    if (RenderSystem && bUseLOD)
     {
         RenderSystem->UpdateLODs(View);
         SectionLOD = RenderSystem->GetSectionLOD(SectionKey, SectionLOD);
@@ -606,6 +612,12 @@ void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOut
     else
     {
         for (float& NeighborLOD : Params.NeighborLODs) NeighborLOD = SectionLOD;
+    }
+    if (LODMethod != ELandscapeLODMethod::Geomorph)
+    {
+        // 이웃 차이 ≤1 보정은 소수 LOD에서 했으므로 내림해도 차이는 ≤1로 남는다
+        SectionLOD = std::floor(SectionLOD);
+        for (float& NeighborLOD : Params.NeighborLODs) NeighborLOD = std::floor(NeighborLOD);
     }
     Params.SectionLOD = SectionLOD;
 
