@@ -1,0 +1,209 @@
+#include "EnginePCH.h"
+#include "LandscapeCDLODQuadTree.h"
+
+#include "LandscapeDataAccess.h"
+#include <algorithm>
+#include <cfloat>
+
+namespace
+{
+	float DistSqPointBox(const FVector& P, const FBox& B)
+	{
+		const float DX = std::max({ B.Min.X - P.X, 0.0f, P.X - B.Max.X });
+		const float DY = std::max({ B.Min.Y - P.Y, 0.0f, P.Y - B.Max.Y });
+		const float DZ = std::max({ B.Min.Z - P.Z, 0.0f, P.Z - B.Max.Z });
+		return DX * DX + DY * DY + DZ * DZ;
+	}
+}
+
+void FLandscapeCDLODQuadTree::Build(const TArray<uint16>& Heights, int32 InSizeX, int32 InSizeY, int32 InLeafQuads)
+{
+	assert(InSizeX >= 2 && InSizeY >= 2 && InLeafQuads >= 2 && Heights.Num() == InSizeX * InSizeY);
+
+	SizeX = InSizeX;
+	SizeY = InSizeY;
+	LeafQuads = InLeafQuads;
+	Levels.Empty();
+
+	const int32 QuadsX = SizeX - 1;
+	const int32 QuadsY = SizeY - 1;
+
+	// 레벨 0
+	{
+		FLevel& Leaf = Levels.AddDefaulted_GetRef();
+		Leaf.NumX = (QuadsX + LeafQuads - 1) / LeafQuads;
+		Leaf.NumY = (QuadsY + LeafQuads - 1) / LeafQuads;
+		Leaf.MinZ.Init(FLT_MAX, Leaf.NumX * Leaf.NumY);
+		Leaf.MaxZ.Init(-FLT_MAX, Leaf.NumX * Leaf.NumY);
+
+		for (int32 NY = 0; NY < Leaf.NumY; ++NY)
+		{
+			for (int32 NX = 0; NX < Leaf.NumX; ++NX)
+			{
+				int32 X0 = NX * LeafQuads;
+				int32 X1 = std::min(X0 + LeafQuads, QuadsX);
+				int32 Y0 = NY * LeafQuads;
+				int32 Y1 = std::min(Y0 + LeafQuads, QuadsY);
+
+				for (int32 Y = Y0; Y <= Y1; ++Y)
+				{
+					for (int32 X = X0; X <= X1; ++X)
+					{
+						const float Height = LandscapeDataAccess::GetLocalHeight(Heights[Y * SizeX + X]);
+						Leaf.MinZ[NY * Leaf.NumX + NX] = std::min(Leaf.MinZ[NY * Leaf.NumX + NX], Height);
+						Leaf.MaxZ[NY * Leaf.NumX + NX] = std::max(Leaf.MaxZ[NY * Leaf.NumX + NX], Height);
+					}
+				}
+			}
+		}
+	}
+
+	while (Levels.Last().NumX > 1 || Levels.Last().NumY > 1)
+	{
+		FLevel Parent;
+		{
+			const FLevel& Child = Levels.Last();
+			Parent.NumX = (Child.NumX + 1) / 2;
+			Parent.NumY = (Child.NumY + 1) / 2;
+			Parent.MinZ.Init(FLT_MAX, Parent.NumX * Parent.NumY);
+			Parent.MaxZ.Init(-FLT_MAX, Parent.NumX * Parent.NumY);
+
+			for (int32 Y = 0; Y < Parent.NumY; ++Y)
+			{
+				for (int32 X = 0; X < Parent.NumX; ++X)
+				{
+					int32 CX0 = X * 2;
+					int32 CX1 = std::min(CX0 + 2, Child.NumX);
+					int32 CY0 = Y * 2;
+					int32 CY1 = std::min(CY0 + 2, Child.NumY);
+					for (int32 CY = CY0; CY < CY1; ++CY)
+					{
+						for (int32 CX = CX0; CX < CX1; ++CX)
+						{
+							Parent.MinZ[Y * Parent.NumX + X] = std::min(Parent.MinZ[Y * Parent.NumX + X], Child.MinZ[CY * Child.NumX + CX]);
+							Parent.MaxZ[Y * Parent.NumX + X] = std::max(Parent.MaxZ[Y * Parent.NumX + X], Child.MaxZ[CY * Child.NumX + CX]);
+						}
+					}
+
+				}
+			}
+		}
+		Levels.Add(std::move(Parent));
+	}
+}
+
+bool FLandscapeCDLODQuadTree::GetNodeBox(int32 Level, int32 NX, int32 NY, FBox& OutBox) const
+{
+	const FLevel& L = Levels[Level];
+	if (NX < 0 || NY < 0 || NX >= L.NumX || NY >= L.NumY)
+	{
+		return false;
+	}
+
+	const int32 Q = GetNodeQuads(Level);
+	const float X0 = static_cast<float>(NX * Q);
+	const float Y0 = static_cast<float>(NY * Q);
+	const int32 Index = NY * L.NumX + NX;
+	OutBox.Min = FVector(X0, Y0, L.MinZ[Index]);
+	OutBox.Max = FVector(std::min(X0 + static_cast<float>(Q), static_cast<float>(SizeX - 1)),
+		std::min(Y0 + static_cast<float>(Q), static_cast<float>(SizeY - 1)),
+		L.MaxZ[Index]);
+	return true;
+}
+
+void FLandscapeCDLODQuadTree::ComputeRanges(const FMatrix& LocalToWorld, float LOD0Range, TArray<float>& OutRanges) const
+{
+	OutRanges.Init(FLT_MAX, Levels.Num());
+	if (Levels.IsEmpty())
+	{
+		return;
+	}
+
+	FBox LeafLocal;
+	LeafLocal.Min = FVector(0.0f, 0.0f, 0.0f);
+	LeafLocal.Max = FVector(static_cast<float>(LeafQuads), static_cast<float>(LeafQuads), 0.0f);
+	const FBox LeafWorld = LeafLocal.GetWorldAABB(LocalToWorld);
+	const float DX = LeafWorld.Max.X - LeafWorld.Min.X;
+	const float DY = LeafWorld.Max.Y - LeafWorld.Min.Y;
+	const float LeafDiagonal = std::sqrt(DX * DX + DY * DY);
+
+	if (Levels.Num() > 1)
+	{
+		OutRanges[0] = std::max(LOD0Range, 2.0f * LeafDiagonal);
+	}
+	for (int32 L = 1; L < Levels.Num() - 1; ++L)
+	{
+		OutRanges[L] = OutRanges[L - 1] * 2.0f;
+	}
+}
+
+void FLandscapeCDLODQuadTree::Select(const FLandscapeCDLODSelectParams& Params, TArray<FLandscapeCDLODNode>& OutNodes) const
+{
+	OutNodes.Reset();
+	if (Levels.IsEmpty() || !Params.Ranges || Params.GridQuads <= 0)
+	{
+		return;
+	}
+	SelectNode(Params, Levels.Num() - 1, 0, 0, FrustumAllPlanesMask, OutNodes);
+}
+
+bool FLandscapeCDLODQuadTree::SelectNode(const FLandscapeCDLODSelectParams& Params, int32 Level, int32 NX, int32 NY, uint32 PlaneMask, TArray<FLandscapeCDLODNode>& OutNodes) const
+{
+	FBox Local;
+	if (!GetNodeBox(Level, NX, NY, Local))
+	{
+		return true;
+	}
+	const FBox World = Local.GetWorldAABB(Params.LocalToWorld);
+
+	const float R = Params.Ranges[Level];
+	if (DistSqPointBox(Params.CameraPosition, World) > R * R)
+	{
+		return false;
+	}
+
+	if (Params.Frustum)
+	{
+		const EFrustumTest FrustumResult = ClassifyBoxInFrustum(World, *Params.Frustum, PlaneMask);
+		if (FrustumResult == EFrustumTest::Outside)
+		{
+			return true;
+		}
+	}
+
+	if (Level == 0 || DistSqPointBox(Params.CameraPosition, World) > Params.Ranges[Level - 1] * Params.Ranges[Level - 1])
+	{
+		AddQuadrants(Params, Level, NX, NY, 0xF, OutNodes);
+		return true;
+	}
+
+	for (int32 i = 0; i < 4; ++i)
+	{
+		if (!SelectNode(Params, Level - 1, NX * 2 + (i & 1), NY * 2 + (i >> 1), PlaneMask, OutNodes))
+		{
+			AddQuadrants(Params, Level, NX, NY, 1u << i, OutNodes);
+		}
+	}
+
+	return true;
+}
+
+void FLandscapeCDLODQuadTree::AddQuadrants(const FLandscapeCDLODSelectParams& Params, int32 Level, int32 NX, int32 NY, uint32 Mask, TArray<FLandscapeCDLODNode>& OutNodes) const
+{
+	const int32 NodeQuads = GetNodeQuads(Level);
+	const int32 QuadrantQuads = Params.GridQuads << Level;
+	for (int32 i = 0; i < 4; ++i)
+	{
+		if (!(Mask & (1u << i)))
+		{
+			continue;
+		}
+		const int32 OX = NX * NodeQuads + (i & 1) * QuadrantQuads;
+		const int32 OY = NY * NodeQuads + (i >> 1) * QuadrantQuads;
+		if (OX >= SizeX - 1 || OY >= SizeY - 1)
+		{
+			continue;
+		}
+		OutNodes.Add({ static_cast<uint16>(OX), static_cast<uint16>(OY), static_cast<uint16>(Level), 0 });
+	}
+}

@@ -25,6 +25,7 @@ enum class ELandscapeSculptTool : uint8
 class ULandscapeHeightfieldCollisionComponent;
 class ULandscapeComponent;
 class ULandscapeCDLODComponent;
+class FLandscapeCDLODQuadTree;
 class ALandscape;
 class ULandscapeInfo;
 class UMaterialInterface;
@@ -110,7 +111,11 @@ public:
 	UPROPERTY()
 	ULandscapeCDLODComponent* CDLODComponent = nullptr;
 	UPROPERTY(EditAnywhere)
-	int32 CDLODDebugLevel = 0;
+	float CDLODLOD0Range = 0.0f;
+	UPROPERTY(EditAnywhere)
+	bool bCDLODDebugLevelColor = true;
+	UPROPERTY(EditAnywhere)
+	bool bCDLODFreezeSelection = false;
 
 	ULandscapeInfo* LandscapeInfo = nullptr;
 
@@ -126,6 +131,7 @@ public:
 	UTexture2D* GetNormalMap() const { return NormalMapTexture; }
 	FIntPoint GetHeightmapOrigin() const { return HeightmapOrigin; }
 	FIntPoint GetHeightmapSize() const { return HeightmapSize; }
+	TSharedPtr<const FLandscapeCDLODQuadTree> GetCDLODTree() const { return CDLODTree; }
 
 	void ReleaseDerivedData();
 
@@ -197,11 +203,11 @@ private:
 	// 랜드스케이프 전체를 덮는 하이트맵 하나 (R16 높이 + R8G8 노멀). 섹션은 HeightmapOrigin 기준 오프셋으로 자기 영역을 읽는다
 	UPROPERTY(VisibleAnywhere, Transient)
 	UTexture2D* HeightmapTexture = nullptr;
-	FIntPoint HeightmapSize;
 	UPROPERTY(VisibleAnywhere, Transient)
 	UTexture2D* NormalMapTexture = nullptr;
 	FIntPoint HeightmapOrigin;
 	FIntPoint HeightmapSize;
 	// 하이트맵 텍스처의 CPU 사본 (HeightmapSize.X × HeightmapSize.Y). 스컬프트 때 바뀐 영역만 다시 올리는 데 쓴다
 	TArray<uint16> HeightmapData;
+	TSharedPtr<const FLandscapeCDLODQuadTree> CDLODTree;
 };

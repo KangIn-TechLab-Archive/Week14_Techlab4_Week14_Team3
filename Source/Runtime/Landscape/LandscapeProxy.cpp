@@ -2,6 +2,7 @@
 #include "LandscapeProxy.h"
 
 #include "LandscapeCDLODComponent.h"
+#include "LandscapeCDLODQuadTree.h"
 #include "LandscapeComponent.h"
 #include "LandscapeDataAccess.h"
 #include "LandscapeHeightfieldCollisionComponent.h"
@@ -216,6 +217,7 @@ void ALandscapeProxy::ReleaseDerivedData()
 	HeightmapOrigin = FIntPoint{ 0, 0 };
 	HeightmapSize = FIntPoint{ 0, 0 };
 	HeightmapData.Empty();
+	CDLODTree.reset();
 }
 
 void ALandscapeProxy::Serialize(FStructuredArchive::FRecord Record)
@@ -292,7 +294,8 @@ void ALandscapeProxy::PostEditChangeProperty(const FProperty& Property)
 		Name == "LOD0ScreenSize" ||
 		Name == "LOD0DistributionSetting" ||
 		Name == "LODDistributionSetting" ||
-		Name == "CDLODDebugLevel" ||
+		Name == "CDLODLOD0Range" ||
+		Name == "bCDLODDebugLevelColor" ||
 		Name == "LandscapeMaterial")
 	{
 		RecreateLandscapeRenderState();
@@ -507,6 +510,10 @@ void ALandscapeProxy::BuildDerivedData()
 		HeightmapData = GridHeights;
 		HeightmapTexture = LandscapeRender::CreateHeightmapTexture(GridHeights, GridSizeX, GridSizeY);
 		NormalMapTexture = LandscapeRender::CreateNormalMapTexture(GridHeights, GridSizeX, GridSizeY);
+
+		auto Tree = std::make_shared<FLandscapeCDLODQuadTree>();
+		Tree->Build(GridHeights, GridSizeX, GridSizeY, ComponentSizeQuads);
+		CDLODTree = Tree;
 	}
 
 	if (CDLODComponent && HeightmapSize.X > 0 && HeightmapSize.Y > 0 && CDLODMinZ <= CDLODMaxZ)

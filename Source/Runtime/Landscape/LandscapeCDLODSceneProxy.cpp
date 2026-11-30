@@ -8,8 +8,8 @@
 #include "Render/Buffer.h"
 #include "Render/Material.h"
 #include "Render/RenderCommand.h"
+#include "Render/MeshBatch.h"
 #include <algorithm>
-#include <vector>
 
 FLandscapeCDLODSceneProxy::FLandscapeCDLODSceneProxy(ULandscapeCDLODComponent* InComponent)
 	: FPrimitiveSceneProxy(InComponent)
@@ -17,41 +17,33 @@ FLandscapeCDLODSceneProxy::FLandscapeCDLODSceneProxy(ULandscapeCDLODComponent* I
 	ALandscapeProxy* Landscape = InComponent->GetLandscapeProxy();
 	assert(Landscape && Landscape->GetHeightMap());
 
-	// 노드 그리드는 기존 공유 버퍼의 LOD0(ComponentSizeQuads 쿼드)를 그대로 쓴다
+	Tree = Landscape->GetCDLODTree();
 	ComponentSizeQuads = Landscape->ComponentSizeQuads;
-	GridQuads = ComponentSizeQuads;
-	SharedBuffers = FLandscapeSharedBuffers::GetOrCreate(GridQuads + 1);
 	HeightmapSize = Landscape->GetHeightmapSize();
+	LOD0Range = Landscape->CDLODLOD0Range;
+	bDebugLevelColor = Landscape->bCDLODDebugLevelColor;
 
-	// 골격: 고정 레벨 노드 격자 (다음 단계에서 쿼드트리 선택으로 교체)
-	const int32 Level = std::clamp(Landscape->CDLODDebugLevel, 0, 8);
-	const int32 NodeQuads = GridQuads << Level;
-	std::vector<FLandscapeCDLODNode> Nodes;
-	for (int32 Y = 0; Y < HeightmapSize.Y - 1; Y += NodeQuads)
-	{
-		for (int32 X = 0; X < HeightmapSize.X - 1; X += NodeQuads)
-		{
-			Nodes.push_back({ static_cast<uint16>(X), static_cast<uint16>(Y), static_cast<uint16>(Level), 0 });
-		}
-	}
-	NumNodes = static_cast<uint32>(Nodes.size());
+	GridQuads = std::max(ComponentSizeQuads / 2, 1);
+	SharedBuffers = FLandscapeSharedBuffers::GetOrCreate(GridQuads + 1);
 
-	if (NumNodes > 0)
-	{
-		NodeBuffer = RenderCommand::CreateStaticVertexBuffer(Nodes.data(),
-			static_cast<uint32>(Nodes.size() * sizeof(FLandscapeCDLODNode)), sizeof(FLandscapeCDLODNode));
-	}
+	const uint32 QuadrantsX = static_cast<uint32>((HeightmapSize.X - 1 + GridQuads - 1) / GridQuads);
+	const uint32 QuadrantsY = static_cast<uint32>((HeightmapSize.Y - 1 + GridQuads - 1) / GridQuads);
+	MaxNodes = QuadrantsX * QuadrantsY;
 
 	ParamsBuffer = RenderCommand::CreateConstantBuffer(sizeof(FLandscapeCDLODParams));
 
-	VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(),
-		Landscape->GetHeightMap(), Landscape->GetNormalMap(), ParamsBuffer.get());
-	VertexFactory.InitInstances(NodeBuffer.get());
+	for (FPassData& Pass : Passes)
+	{
+		Pass.NodeBuffer = RenderCommand::CreateDynamicVertexBuffer(MaxNodes * sizeof(FLandscapeCDLODNode), sizeof(FLandscapeCDLODNode));
+		Pass.VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(),
+			Landscape->GetHeightMap(), Landscape->GetNormalMap(), ParamsBuffer.get());
+		Pass.VertexFactory.InitInstances(Pass.NodeBuffer.get());
+	}
 
 	Material = Landscape->LandscapeMaterial ? Landscape->LandscapeMaterial : UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");
 
-	KRS_LOG(Info, "[LandscapeCDLOD] Heightmap {}x{}, level {}, node {} quads, {} nodes",
-		HeightmapSize.X, HeightmapSize.Y, Level, NodeQuads, NumNodes);
+	KRS_LOG(Info, "[LandscapeCDLOD] Heightmap {}x{}, grid {} quads, {} levels, max {} nodes",
+		HeightmapSize.X, HeightmapSize.Y, GridQuads, Tree ? Tree->GetNumLevels() : 0, MaxNodes);
 }
 
 FLandscapeCDLODSceneProxy::~FLandscapeCDLODSceneProxy() = default;
@@ -62,19 +54,101 @@ void FLandscapeCDLODSceneProxy::UpdateRenderState()
 	UpdateCommonFlags();
 }
 
+bool FLandscapeCDLODSceneProxy::IsSelectionFrozen() const
+{
+	const auto* CDLODComponent = Cast<ULandscapeCDLODComponent>(GetComponent());
+	const ALandscapeProxy* Landscape = CDLODComponent ? CDLODComponent->GetLandscapeProxy() : nullptr;
+	return Landscape && Landscape->bCDLODFreezeSelection;
+}
+
+void FLandscapeCDLODSceneProxy::UpdateSelection(const FViewContext& View, FPassData& Pass, bool bCullFrustum) const
+{
+	Tree->ComputeRanges(GetLocalToWorld(), LOD0Range, Ranges);
+
+	FFrustumPlanes Planes{};
+	if (bCullFrustum)
+	{
+		Planes = ExtractFrustumPlanes(View.ViewProjection);
+	}
+
+	FLandscapeCDLODSelectParams Params;
+	Params.LocalToWorld = GetLocalToWorld();
+	Params.CameraPosition = View.CameraPosition;
+	Params.Frustum = bCullFrustum ? &Planes : nullptr;
+	Params.Ranges = Ranges.GetData();
+	Params.GridQuads = GridQuads;
+
+	Tree->Select(Params, Pass.Nodes);
+	assert(static_cast<uint32>(Pass.Nodes.Num()) <= MaxNodes);
+
+	if (!Pass.Nodes.IsEmpty())
+	{
+		RenderCommand::UpdateBufferData(Pass.NodeBuffer.get(), Pass.Nodes.GetData(),
+			static_cast<uint32>(Pass.Nodes.Num() * sizeof(FLandscapeCDLODNode)));
+	}
+	Pass.LastCameraPosition = View.CameraPosition;
+	Pass.bValid = true;
+}
+
+void FLandscapeCDLODSceneProxy::LogSelectionStats(const TArray<FLandscapeCDLODNode>& Nodes) const
+{
+	if (static_cast<uint32>(Nodes.Num()) == DebugLastNodeCount)
+	{
+		return;
+	}
+	DebugLastNodeCount = static_cast<uint32>(Nodes.Num());
+
+	int32 PerLevel[16]{};
+	for (const FLandscapeCDLODNode& Node : Nodes)
+	{
+		++PerLevel[std::min<int32>(Node.Level, 15)];
+	}
+	std::string Line;
+	for (int32 L = 0; L < Tree->GetNumLevels() && L < 16; ++L)
+	{
+		Line += std::format("L{}:{} ", L, PerLevel[L]);
+	}
+}
+
 void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View, FMeshElementCollector& Collector, uint32 LODIndex) const
 {
-	if (!SharedBuffers || !NodeBuffer || !VertexFactory.IsValid() || !Material || NumNodes == 0)
+	if (!Tree || !SharedBuffers || !Material || MaxNodes == 0)
 	{
 		return;
 	}
 
-	// 트랜스폼 변경을 따라가도록 매번 갱신한다.
-	// 골격 단계에서는 뷰와 무관한 데이터라 뷰마다 덮어써도 안전하다
+	const EPass PassId = View.bShadowPass ? Pass_Shadow : Pass_Main;
+	FPassData& Pass = Passes[PassId];
+	if (!Pass.NodeBuffer || !Pass.VertexFactory.IsValid())
+	{
+		return;
+	}
+
+	const bool bSameCamera = Pass.LastCameraPosition.X == View.CameraPosition.X
+		&& Pass.LastCameraPosition.Y == View.CameraPosition.Y
+		&& Pass.LastCameraPosition.Z == View.CameraPosition.Z;
+	const bool bReuse = Pass.bValid && (IsSelectionFrozen() || (PassId == Pass_Shadow && bSameCamera));
+	if (!bReuse)
+	{
+		// 섀도우는 화면 밖 캐스터도 그려야 하므로 카메라 프러스텀으로 컬링하지 않는다
+		UpdateSelection(View, Pass, PassId == Pass_Main);
+	}
+
+	if (PassId == Pass_Main && View.ViewIndex == 0)
+	{
+		LogSelectionStats(Pass.Nodes);
+	}
+
+	if (Pass.Nodes.IsEmpty())
+	{
+		return;
+	}
+
 	FLandscapeCDLODParams Params{};
 	Params.LocalToWorld = GetLocalToWorld();
 	Params.NormalMatrix = GetWorldToLocal().GetTransposed();
 	Params.Flags[0] = bReceiveShadow ? 1.0f : 0.0f;
+	Params.Flags[1] = bDebugLevelColor ? 1.0f : 0.0f;
 	Params.HeightmapSize[0] = HeightmapSize.X;
 	Params.HeightmapSize[1] = HeightmapSize.Y;
 	Params.GridParams[0] = static_cast<float>(GridQuads);
@@ -82,10 +156,10 @@ void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View,
 	RenderCommand::UpdateBufferData(ParamsBuffer.get(), &Params, sizeof(Params));
 
 	FMeshBatch& Batch = Collector.AddMeshDefaulted();
-	Batch.VertexFactory = &VertexFactory;
+	Batch.VertexFactory = &Pass.VertexFactory;
 	Batch.Material = Material;
 	Batch.bCastShadow = bCastsShadow;
-	Batch.bUsesGPUScene = false; // 인스턴싱 경로: 월드 행렬은 b6에서 읽는다
+	Batch.bUsesGPUScene = false;
 
 	FMeshBatchElement& Element = Batch.Elements.AddDefaulted_GetRef();
 	Element.Proxy = this;
@@ -93,7 +167,7 @@ void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View,
 	Element.FirstIndex = SharedBuffers->GetLODFirstIndex(0);
 	Element.IndexCount = SharedBuffers->GetLODIndexCount(0);
 	Element.BaseVertexLocation = SharedBuffers->GetLODVertexOffset(0);
-	Element.InstanceCount = NumNodes;
+	Element.InstanceCount = static_cast<uint32>(Pass.Nodes.Num());
 	Element.StartInstance = 0;
 	Element.bReceiveShadow = bReceiveShadow;
 	Element.bReceiveDecal = bReceivesDecals;
