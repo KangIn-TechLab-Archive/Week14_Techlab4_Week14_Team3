@@ -29,6 +29,7 @@ public:
 	void OnRender() override;
 
 	void SelectComponent(UActorComponent* Component);
+	void RevealComponentRow(USceneComponent* Component);
 	void OnActorDestroyed(AActor* Actor);
 	void OnComponentDestroyed(const UActorComponent* Component);
 	void DrawCompoenetList(AActor* SelectedActor, UActorComponent*& OutSelectedComponent);
@@ -93,11 +94,14 @@ public:
 		}
 
 		TargetActors = std::move(Filtered);
+		bActorRowSelected = true;
+		FocusedTreeComponent = nullptr;
 		TargetActor = TargetActors.IsEmpty() ? nullptr : TargetActors.Last();
 		TargetComponent = TargetActor ? TargetActor->GetRootComponent() : nullptr;
 	}
 	void SetTargetComponent(UActorComponent* InTargetComponent)
 	{
+		FocusedTreeComponent = nullptr;
 		if (TargetComponent != InTargetComponent)
 		{
 			CommitPendingObjectEdit();
@@ -105,6 +109,7 @@ public:
 		TargetComponent = InTargetComponent;
 	}
 
+	void SetActorRowCallback(std::function<void(AActor*)> InCallback) { ActorRowCallback = std::move(InCallback); }
 	void SetSelectionCallback(DetailsSelectionCallback InCallback) { Callback = InCallback; }
 	void SetDeleteComponentCallback(DetailsDeleteComponentCallback InCallback) { DeleteCallback = InCallback; }
 	void SetOpenPhysicsAssetCallback(std::function<void(const FString&)> InCallback) { OpenPhysicsAssetCallback = std::move(InCallback); }
@@ -114,6 +119,7 @@ public:
 	{
 		if (World != InWorld)
 		{
+			FocusedTreeComponent = nullptr;
 			bPendingEditCommit = false;
 			PendingEditSnapshots.Empty();
 		}
@@ -126,6 +132,10 @@ public:
 	ImFont* GetCustomFont() { return CustomFont; }
 
 private:
+	USceneComponent* FocusedTreeComponent = nullptr;
+	bool bRevealPickedRow = false;
+	bool bActorRowSelected = false;
+	std::function<void(AActor*)> ActorRowCallback;
 	void DrawPhysicsAssetSettings(USkeletalMesh& Mesh);
 	void RefreshPhysicsAssetCandidates(const USkeletalMesh& Mesh);
 	struct FPhysicsAssetDetailsState

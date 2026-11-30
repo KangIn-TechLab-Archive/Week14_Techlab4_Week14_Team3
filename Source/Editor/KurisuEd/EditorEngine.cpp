@@ -2,6 +2,7 @@
 
 #include "Editor/KurisuEd/EditorEngine.h"
 #include "Landscape/LandscapeComponent.h"
+#include "Landscape/LandscapeHeightfieldCollisionComponent.h"
 #include "Editor/KurisuEd/Editor.h"
 
 #include "Core/EngineStatics.h"
@@ -511,9 +512,22 @@ void UEditorEngine::InitPanels()
 			Outline->SetTarget(Primitive);
 		});
 
+	DetailsPanel->SetActorRowCallback([this](AActor* Actor) { OutlinerPanel->SelectActor(Actor); });
 	DetailsPanel->SetSelectionCallback(
 		[this](UActorComponent* Component)
 		{
+			auto* Section = Cast<ULandscapeComponent>(Component);
+			auto* Collision = Cast<ULandscapeHeightfieldCollisionComponent>(Component);
+			if (Section || Collision)
+			{
+				auto* Root = Component->GetOwner()->GetRootComponent();
+				DetailsPanel->SetTargetComponent(Root);
+				DetailsPanel->RevealComponentRow(Cast<USceneComponent>(Component));
+				Gizmo->SetTarget(nullptr);
+				Outline->SetTarget(Collision ? Collision->GetRenderComponent() : Section);
+				return;
+			}
+			Outline->SetTarget(Cast<UPrimitiveComponent>(Component));
 			if (USceneComponent* SceneComponent = Cast<USceneComponent>(Component))
 			{
 				AActor* Owner = SceneComponent->GetOwner();
@@ -1448,9 +1462,9 @@ void UEditorEngine::UpdateGizmoAndPicking()
 	// 랜드스케이프 페인트 모드: 선택한 랜드스케이프가 있으면 기즈모·피킹 대신 붓질 (UE Landscape 모드와 같음)
 	{
 		ALandscapeProxy* PaintLandscape = nullptr;
-		if (!IsPlaying() && !bTrackingGizmoDrag && Gizmo && Gizmo->GetTarget())
+		if (!IsPlaying() && !bTrackingGizmoDrag && OutlinerPanel)
 		{
-			PaintLandscape = Cast<ALandscapeProxy>(Gizmo->GetTarget()->GetOwner());
+			PaintLandscape = Cast<ALandscapeProxy>(OutlinerPanel->GetSelectedActor());
 		}
 		const FVector2 MousePosition = ViewportsPanel->GetLocalMousePosition();
 		const FRect& ViewRect = ViewClient->GetRect();
@@ -1546,10 +1560,19 @@ void UEditorEngine::UpdateGizmoAndPicking()
 	const FVector2 LocalMousePosition = ViewportsPanel->GetLocalMousePosition();
 	ViewClient->UpdateGizmoAndPicking(Gizmo.get(), LocalMousePosition, [this](UPrimitiveComponent* HitComponent, bool bCtrlToggle) {
 		OutlinerPanel->SelectActor(HitComponent ? HitComponent->GetOwner() : nullptr, bCtrlToggle);
-		if (!bCtrlToggle && Cast<ULandscapeComponent>(HitComponent))
+		if (HitComponent && !bCtrlToggle)
 		{
-			// 조각은 표시만 한다. 조작 대상은 Outliner가 선택한 Proxy 루트다.
-			Outline->SetTarget(HitComponent);
+			// 에디터 아이콘은 Details에 표시되는 부모 컴포넌트로 편집한다.
+			USceneComponent* Editable = HitComponent;
+			while (Editable && Editable->IsHiddenInDetails())
+				Editable = Editable->GetAttachParent();
+			if (Editable)
+			{
+				DetailsPanel->SelectComponent(Editable);
+				DetailsPanel->RevealComponentRow(Editable);
+			}
+			if (Editable != HitComponent)
+				Outline->SetTarget(HitComponent);
 		}
 		});
 

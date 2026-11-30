@@ -30,6 +30,12 @@ PS_INPUT mainVS(FVertexFactoryInput input)
     
     // 원근 나눗셈의 방향 미분을 사용하고 W 보정으로 원근·직교 모두 픽셀 폭을 유지한다.
     float2 pixelDirection = (clipDirection.xy * clipPosition.w - clipPosition.xy * clipDirection.w) * viewportSize;
+    if (ViewportAndThickness.w > 0.5f)
+    {
+        // Expand a flat billboard from its projected center to outline the pickable quad.
+        float4 center = mul(World[3], ViewProjection);
+        pixelDirection = (clipPosition.xy * center.w - center.xy * clipPosition.w) * viewportSize;
+    }
     
     const float lengthSquared = dot(pixelDirection, pixelDirection);
     

@@ -4264,6 +4264,8 @@ void FDetailsPanel::OnRender()
 
 		DrawActorHeader(TargetActor, TargetComponent, UndoHistory);
 		DrawCompoenetList(TargetActor, TargetComponent);
+		if (SelectCandidateComponent != TargetComponent && !(bActorRowSelected && TargetComponent == TargetActor->GetRootComponent()))
+			SelectComponent(TargetComponent);
 		ImGui::Separator();
 
 		const FName CurrentActorName = TargetActor->GetFName();
@@ -4417,10 +4419,6 @@ void FDetailsPanel::OnRender()
 			}
 			DrawShadowPreview();
 
-			if (SelectCandidateComponent != TargetComponent)
-			{
-				SelectComponent(TargetComponent);
-			}
 			if (UMeshComponent* MeshComponent = Cast<UMeshComponent>(TargetComponent))
 			{
 				DrawMaterialSlots(MeshComponent);
@@ -4963,8 +4961,19 @@ void FDetailsPanel::ProcessPendingHeightmapImport()
 	SelectComponent(Landscape->GetRootComponent());
 }
 
+void FDetailsPanel::RevealComponentRow(USceneComponent* Component)
+{
+	while (Component && Component->IsHiddenInDetails())
+		Component = Component->GetAttachParent();
+	bActorRowSelected = false;
+	FocusedTreeComponent = Component;
+	bRevealPickedRow = Component != nullptr;
+}
+
 void FDetailsPanel::SelectComponent(UActorComponent* Component)
 {
+	bActorRowSelected = false;
+	FocusedTreeComponent = nullptr;
 	if (!Component)
 	{
 		TargetComponent = nullptr;
@@ -5033,9 +5042,13 @@ void FDetailsPanel::DrawCompoenetList(AActor* SelectedActor, UActorComponent*& O
     // 첫 줄: "액터 이름 (Instance)". 누르면 루트 컴포넌트를 고른다. 여기에 끌어 놓으면 루트에 붙는다.
     {
         const FString InstanceLabel = SelectedActor->GetName() + " (Instance)";
-        // 선택 표시는 아래 루트 컴포넌트 줄이 맡으므로 이 줄은 강조하지 않는다.
-        if (ImGui::Selectable(InstanceLabel.c_str(), false) && Root)
+        if (ImGui::Selectable(InstanceLabel.c_str(), bActorRowSelected) && Root)
+        {
+            FocusedTreeComponent = nullptr;
             OutSelectedComponent = Root;
+            bActorRowSelected = true;
+            if (ActorRowCallback) ActorRowCallback(SelectedActor);
+        }
         if (ImGui::BeginDragDropTarget())
         {
             USceneComponent* Child = nullptr;
@@ -5092,6 +5105,7 @@ void FDetailsPanel::DrawCompoenetList(AActor* SelectedActor, UActorComponent*& O
 
 		if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
 		{
+			bActorRowSelected = false;
 			OutSelectedComponent = ActorComp;
 		}
 
@@ -5135,7 +5149,8 @@ void FDetailsPanel::DrawSceneComponentNode(USceneComponent* Component, USceneCom
 	bIsEditingName = (EditingNameComponent == Component);
 
 	ImGuiTreeNodeFlags Flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_DefaultOpen;
-	if (Component == OutSelectedComponent)
+	const bool bPickedRow = Component == FocusedTreeComponent;
+	if (!bActorRowSelected && (FocusedTreeComponent ? bPickedRow : Component == OutSelectedComponent))
 	{
 		Flags |= ImGuiTreeNodeFlags_Selected;
 	}
@@ -5143,11 +5158,22 @@ void FDetailsPanel::DrawSceneComponentNode(USceneComponent* Component, USceneCom
 	{
 		Flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
 	}
+	else if (FocusedTreeComponent && bRevealPickedRow)
+	{
+		for (auto* Parent = FocusedTreeComponent->GetAttachParent(); Parent; Parent = Parent->GetAttachParent())
+		{
+			if (Parent == Component)
+			{
+				ImGui::SetNextItemOpen(true);
+				break;
+			}
+		}
+	}
 
 	// 컴포넌트가 수천 개인 액터(Landscape)도 보이는 줄만 비용을 쓰게 한다.
 	// 화면 밖 줄은 같은 ID의 빈 TreeNode로 높이와 펼침 상태만 유지하고, 이름 자르기·드래그·메뉴·클래스 접미사는 건너뛴다.
 	// 선택된 줄과 이름 편집 중인 줄은 F2·입력창 처리가 있으므로 항상 전부 그린다.
-	if (Component != OutSelectedComponent && Component != EditingNameComponent &&
+	if (!(bPickedRow && bRevealPickedRow) && Component != OutSelectedComponent && Component != EditingNameComponent &&
 		!ImGui::IsRectVisible(ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight())))
 	{
 		ImGui::PushID(Component);
@@ -5174,6 +5200,11 @@ void FDetailsPanel::DrawSceneComponentNode(USceneComponent* Component, USceneCom
 	const float MaxLabelWidth = RowWidth - ImGui::GetTreeNodeToLabelSpacing() - ImGui::GetStyle().FramePadding.x;
 	const FString DisplayedLabel = TruncateTextToWidth(Label, MaxLabelWidth);
 	const bool bOpen = ImGui::TreeNodeEx("ComponentNode", Flags, "%s", bIsEditingName ? "" : DisplayedLabel.c_str());
+	if (bPickedRow && bRevealPickedRow)
+	{
+		ImGui::SetScrollHereY(0.5f);
+		bRevealPickedRow = false;
+	}
 	const bool bRowHovered = ImGui::IsItemHovered();
 
 	USceneComponent* DragComponent = Component;
@@ -5203,7 +5234,13 @@ void FDetailsPanel::DrawSceneComponentNode(USceneComponent* Component, USceneCom
         ImGui::EndDragDropTarget();
     }
 
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) OutSelectedComponent = Component;
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+    {
+        FocusedTreeComponent = nullptr;
+        bActorRowSelected = false;
+        if (Component == OutSelectedComponent) SelectComponent(Component);
+        OutSelectedComponent = Component;
+    }
     bool Rename = (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left));
     if (ImGui::BeginPopupContextItem("Component Context"))
     {
@@ -5336,6 +5373,7 @@ void FDetailsPanel::OnActorDestroyed(AActor* Actor)
 
 	if (TargetActor == Actor)
 	{
+		FocusedTreeComponent = nullptr;
 		bPendingEditCommit = false;
 		PendingEditSnapshots.Empty();
 		TargetActor = TargetActors.IsEmpty() ? nullptr : TargetActors.Last();
@@ -5349,6 +5387,8 @@ void FDetailsPanel::OnActorDestroyed(AActor* Actor)
 
 void FDetailsPanel::OnComponentDestroyed(const UActorComponent* Component)
 {
+	if (FocusedTreeComponent == Component)
+		FocusedTreeComponent = nullptr;
 	if (!Component)
 	{
 		return;

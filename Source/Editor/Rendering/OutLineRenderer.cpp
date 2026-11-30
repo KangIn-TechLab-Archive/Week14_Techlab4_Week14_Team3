@@ -4,6 +4,7 @@
 #include "Render/RenderCommand.h"
 #include "Render/RenderResourceManager.h"
 #include "Components/SkinnedMeshComponent.h"
+#include "Components/BillboardComponent.h"
 #include "Render/SkeletalMeshObject.h"
 #include "Render/SceneView.h"
 #include "Landscape/LandscapeRender.h"
@@ -49,7 +50,7 @@ void FOutlineRenderer::OnRender(const FOutline& InOutline, const FSceneView& Vie
 	}
 
 	// The selected landscape section uses the same heightmap, morph and neighbor LODs as its surface.
-	if (RawTargets.Num() == 1 && RawTargets[0])
+	if (RawTargets.Num() == 1 && RawTargets[0] && RawTargets[0]->IsShown(View.bGameView))
 	{
 		const FPrimitiveSceneProxy* Proxy = RawTargets[0]->GetSceneProxy();
 		if (Proxy && Proxy->IsLandscape())
@@ -79,21 +80,25 @@ void FOutlineRenderer::OnRender(const FOutline& InOutline, const FSceneView& Vie
 		const FVertexFactory* VertexFactory = nullptr;
 		FMatrix World;
 		FMatrix NormalMatrix;
+		bool bBillboard;
 	};
 
 	TArray<FRenderableOutlineTarget> RenderTargets;
 	for (UPrimitiveComponent* Target : RawTargets)
 	{
-		if (!Target)
+		if (!Target || !Target->IsShown(View.bGameView))
 		{
 			continue;
 		}
 
 		const FVertexFactory* VertexFactory = nullptr;
+		auto* Billboard = Cast<UBillboardComponent>(Target);
 		if (UStaticMesh* StaticMesh = Target->GetRenderMesh())
 		{
 			VertexFactory = StaticMesh->GetVertexFactory();
 		}
+		else if (Billboard && Billboard->GetQuadMesh())
+			VertexFactory = Billboard->GetQuadMesh()->GetVertexFactory();
 		else if (USkinnedMeshComponent* Skinned = Cast<USkinnedMeshComponent>(Target))
 		{
 			if (FSkeletalMeshObject* MeshObject = Skinned->GetMeshObject())
@@ -102,8 +107,15 @@ void FOutlineRenderer::OnRender(const FOutline& InOutline, const FSceneView& Vie
 
 		if (VertexFactory && VertexFactory->IsValid())
 		{
-			const FMatrix OriginalWorld = Target->GetWorldMatrix();
-			RenderTargets.Add({ VertexFactory, OriginalWorld, OriginalWorld.Inverse().GetTransposed() });
+			FMatrix World = Target->GetWorldMatrix();
+			if (Billboard)
+			{
+				const FVector Scale = Billboard->GetWorldScale3D();
+				World = View.ToViewContext().BuildBillboardMatrix(Billboard->GetWorldLocation(),
+					Billboard->IsEditorIcon() ? Billboard->GetIconSize() : Scale.Y,
+					Billboard->IsEditorIcon() ? Billboard->GetIconSize() : Scale.Z);
+			}
+			RenderTargets.Add({ VertexFactory, World, World.Inverse().GetTransposed(), Billboard != nullptr });
 		}
 	}
 
@@ -127,7 +139,7 @@ void FOutlineRenderer::OnRender(const FOutline& InOutline, const FSceneView& Vie
 			Item.VertexFactory->Bind();
 			RenderCommand::BindConstantBuffer(0, ConstantBuffer.get(), EShaderBindFlagBits::Vertex);
 
-			FOutlineData ConstData = { Item.World, Item.NormalMatrix, ViewProj, FVector4(ViewportWidth, ViewportHeight, ExpandPixels, 0.0f) };
+			FOutlineData ConstData = { Item.World, Item.NormalMatrix, ViewProj, FVector4(ViewportWidth, ViewportHeight, ExpandPixels, Item.bBillboard ? 1.0f : 0.0f) };
 			RenderCommand::BindPipelineState(Pipeline);
 			RenderCommand::UpdateBufferData(ConstantBuffer.get(), &ConstData, sizeof(ConstData));
 			RenderCommand::DrawIndexed(Item.VertexFactory->GetIndexBuffer()->GetIndexCount());
