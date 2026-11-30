@@ -22,6 +22,8 @@ namespace LandscapeRender
 	// 노멀은 전체 배열 기준 중앙차분이라 이웃 섹션과 경계가 일치한다.
 	UTexture2D* CreateHeightmapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts);
 
+	void UpdateHeightmapTexture(UTexture2D* Texture, const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts);
+
 	struct FSplatAutoSettings
 	{
 		float HeightLow = 0.3f;

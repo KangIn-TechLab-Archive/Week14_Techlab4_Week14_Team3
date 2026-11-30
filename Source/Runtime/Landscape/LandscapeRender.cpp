@@ -118,6 +118,62 @@ namespace
         KRS_LOG(Info, "[Landscape] Splat {}: {}x{}, Grass {:.1f}% Dirt {:.1f}% Rock {:.1f}% Snow {:.1f}%",
             Source, SizeX, SizeY, Sum[0] * Inv, Sum[1] * Inv, Sum[2] * Inv, Sum[3] * Inv);
     }
+
+    std::vector<std::vector<uint8>> BuildHeightmapMips(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 Size)
+    {
+        auto RawAt = [&](int32 X, int32 Y) -> float
+            {
+                X = std::clamp(X, 0, SizeX - 1);
+                Y = std::clamp(Y, 0, SizeY - 1);
+                return static_cast<float>(Heights[Y * SizeX + X]);
+            };
+        auto SampleRaw = [&](float GX, float GY) -> float
+            {
+                GX = std::clamp(GX, 0.0f, static_cast<float>(SizeX - 1));
+                GY = std::clamp(GY, 0.0f, static_cast<float>(SizeY - 1));
+                const int32 X0 = static_cast<int32>(std::floor(GX));
+                const int32 Y0 = static_cast<int32>(std::floor(GY));
+                const float TX = GX - static_cast<float>(X0);
+                const float TY = GY - static_cast<float>(Y0);
+                const float Top = RawAt(X0, Y0) + (RawAt(X0 + 1, Y0) - RawAt(X0, Y0)) * TX;
+                const float Bottom = RawAt(X0, Y0 + 1) + (RawAt(X0 + 1, Y0 + 1) - RawAt(X0, Y0 + 1)) * TX;
+                return Top + (Bottom - Top) * TY;
+            };
+        auto LocalHeight = [&](float GX, float GY) -> float
+            {
+                return LandscapeDataAccess::GetLocalHeight(static_cast<uint16>(std::lround(SampleRaw(GX, GY))));
+            };
+
+        std::vector<std::vector<uint8>> Mips;
+        for (int32 Verts = Size; Verts >= 2; Verts >>= 1)
+        {
+            const float Step = static_cast<float>(Size - 1) / static_cast<float>(Verts - 1);
+            std::vector<uint8>& Pixels = Mips.emplace_back(static_cast<size_t>(Verts * Verts * 4));
+
+            for (int32 Y = 0; Y < Verts; ++Y)
+            {
+                for (int32 X = 0; X < Verts; ++X)
+                {
+                    const float GX = static_cast<float>(BaseX) + static_cast<float>(X) * Step;
+                    const float GY = static_cast<float>(BaseY) + static_cast<float>(Y) * Step;
+                    const uint16 Raw = static_cast<uint16>(std::lround(SampleRaw(GX, GY)));
+
+                    const float X0 = std::max(GX - 1.0f, 0.0f), X1 = std::min(GX + 1.0f, static_cast<float>(SizeX - 1));
+                    const float Y0 = std::max(GY - 1.0f, 0.0f), Y1 = std::min(GY + 1.0f, static_cast<float>(SizeY - 1));
+                    const float DhDx = (LocalHeight(X1, GY) - LocalHeight(X0, GY)) / std::max(X1 - X0, 1.0f);
+                    const float DhDy = (LocalHeight(GX, Y1) - LocalHeight(GX, Y0)) / std::max(Y1 - Y0, 1.0f);
+                    const FVector N = FVector(-DhDx, -DhDy, 1.0f).Normalized();
+
+                    uint8* P = &Pixels[static_cast<size_t>((Y * Verts + X) * 4)];
+                    P[0] = static_cast<uint8>(Raw >> 8);
+                    P[1] = static_cast<uint8>(Raw & 0xFF);
+                    P[2] = PackUnit(N.X);
+                    P[3] = PackUnit(N.Y);
+                }
+            }
+        }
+        return Mips;
+    }
 }
 
 TSharedPtr<FLandscapeSharedBuffers> FLandscapeSharedBuffers::GetOrCreate(int32 SubsectionSizeVerts)
@@ -189,60 +245,22 @@ FLandscapeSharedBuffers::~FLandscapeSharedBuffers()
 
 UTexture2D* LandscapeRender::CreateHeightmapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts)
 {
-    auto RawAt = [&](int32 X, int32 Y) -> float
-        {
-            X = std::clamp(X, 0, SizeX - 1);
-            Y = std::clamp(Y, 0, SizeY - 1);
-            return static_cast<float>(Heights[Y * SizeX + X]);
-        };
-    auto SampleRaw = [&](float GX, float GY) -> float
-        {
-            GX = std::clamp(GX, 0.0f, static_cast<float>(SizeX - 1));
-            GY = std::clamp(GY, 0.0f, static_cast<float>(SizeY - 1));
-            const int32 X0 = static_cast<int32>(std::floor(GX));
-            const int32 Y0 = static_cast<int32>(std::floor(GY));
-            const float TX = GX - static_cast<float>(X0);
-            const float TY = GY - static_cast<float>(Y0);
-            const float Top = RawAt(X0, Y0) + (RawAt(X0 + 1, Y0) - RawAt(X0, Y0)) * TX;
-            const float Bottom = RawAt(X0, Y0 + 1) + (RawAt(X0 + 1, Y0 + 1) - RawAt(X0, Y0 + 1)) * TX;
-            return Top + (Bottom - Top) * TY;
-        };
-    auto LocalHeight = [&](float GX, float GY) -> float
-        {
-            return LandscapeDataAccess::GetLocalHeight(static_cast<uint16>(std::lround(SampleRaw(GX, GY))));
-        };
+    const std::vector<std::vector<uint8>> Mips = BuildHeightmapMips(Heights, SizeX, SizeY, BaseX, BaseY, SubsectionSizeVerts);
+    return UTexture2D::CreateDynamicTextureMips(static_cast<uint32>(SubsectionSizeVerts), static_cast<uint32>(SubsectionSizeVerts), Mips);
+}
 
-    const int32 Size = SubsectionSizeVerts;
-    std::vector<std::vector<uint8>> Mips;
-
-    for (int32 Verts = Size; Verts >= 2; Verts >>= 1)
+void LandscapeRender::UpdateHeightmapTexture(UTexture2D* Texture, const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts)
+{
+    if (!Texture || !Texture->GetResource() || Texture->GetWidth() != static_cast<uint32>(SubsectionSizeVerts))
     {
-        const float Step = static_cast<float>(Size - 1) / static_cast<float>(Verts - 1);
-        std::vector<uint8>& Pixels = Mips.emplace_back(static_cast<size_t>(Verts * Verts * 4));
-
-        for (int32 Y = 0; Y < Verts; ++Y)
-        {
-            for (int32 X = 0; X < Verts; ++X)
-            {
-                const float GX = static_cast<float>(BaseX) + static_cast<float>(X) * Step;
-                const float GY = static_cast<float>(BaseY) + static_cast<float>(Y) * Step;
-                const uint16 Raw = static_cast<uint16>(std::lround(SampleRaw(GX, GY)));
-
-                const float X0 = std::max(GX - 1.0f, 0.0f), X1 = std::min(GX + 1.0f, static_cast<float>(SizeX - 1));
-                const float Y0 = std::max(GY - 1.0f, 0.0f), Y1 = std::min(GY + 1.0f, static_cast<float>(SizeY - 1));
-                const float DhDx = (LocalHeight(X1, GY) - LocalHeight(X0, GY)) / std::max(X1 - X0, 1.0f);
-                const float DhDy = (LocalHeight(GX, Y1) - LocalHeight(GX, Y0)) / std::max(Y1 - Y0, 1.0f);
-                const FVector N = FVector(-DhDx, -DhDy, 1.0f).Normalized();
-
-                uint8* P = &Pixels[static_cast<size_t>((Y * Verts + X) * 4)];
-                P[0] = static_cast<uint8>(Raw >> 8);
-                P[1] = static_cast<uint8>(Raw & 0xFF);
-                P[2] = PackUnit(N.X);
-                P[3] = PackUnit(N.Y);
-            }
-        }
+        return;
     }
-    return UTexture2D::CreateDynamicTextureMips(static_cast<uint32>(Size), static_cast<uint32>(Size), Mips);
+    const std::vector<std::vector<uint8>> Mips = BuildHeightmapMips(Heights, SizeX, SizeY, BaseX, BaseY, SubsectionSizeVerts);
+    for (uint32 Mip = 0; Mip < static_cast<uint32>(Mips.size()); ++Mip)
+    {
+        const uint32 MipWidth = std::max(static_cast<uint32>(SubsectionSizeVerts) >> Mip, 1u);
+        RenderCommand::UpdateTextureMip(Texture->GetResource(), Mip, Mips[Mip].data(), MipWidth * 4u);
+    }
 }
 
 void LandscapeRender::BuildAutoSplatWeights(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, const FSplatAutoSettings& Settings, TArray<uint8>& OutWeights)

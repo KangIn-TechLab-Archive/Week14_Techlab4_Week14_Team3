@@ -4589,23 +4589,47 @@ void FDetailsPanel::DrawLandscapeImportSlot(ALandscapeProxy* Landscape)
 	DrawLandscapeTargetLayers(Landscape);
 }
 
-// UE Landscape 모드 Paint 탭의 Tool Settings / Brush Settings
+// UE Landscape 모드의 Sculpt / Paint 탭: 도구 선택 + Brush Settings
 void FDetailsPanel::DrawLandscapePaintSettings(ALandscapeProxy* Landscape)
 {
-	if (!ImGui::CollapsingHeader("Landscape Paint", ImGuiTreeNodeFlags_DefaultOpen))
+	if (!ImGui::CollapsingHeader("Landscape Tools", ImGuiTreeNodeFlags_DefaultOpen))
 	{
 		return;
 	}
-	ImGui::Checkbox("Paint Mode", &GLandscapeEdMode.bPaintEnabled);
-	ImGui::SameLine();
-	ImGui::TextDisabled("LMB paint, Shift+LMB erase");
+	ImGui::Checkbox("Landscape Mode", &GLandscapeEdMode.bPaintEnabled);
+
+	static constexpr ELandscapeToolMode Tools[] = {
+		ELandscapeToolMode::Sculpt, ELandscapeToolMode::Smooth, ELandscapeToolMode::Flatten, ELandscapeToolMode::Paint };
+	ImGui::PushID("LandscapeTools"); // Target Layers의 "Paint" 라디오 버튼과 ID가 겹치지 않게
+	for (int32 i = 0; i < static_cast<int32>(std::size(Tools)); ++i)
+	{
+		if (i > 0)
+		{
+			ImGui::SameLine();
+		}
+		if (ImGui::RadioButton(GetLandscapeToolName(Tools[i]), GLandscapeEdMode.ToolMode == Tools[i]))
+		{
+			GLandscapeEdMode.ToolMode = Tools[i];
+		}
+	}
+	ImGui::PopID();
+
+	const char* Hint = "";
+	switch (GLandscapeEdMode.ToolMode)
+	{
+	case ELandscapeToolMode::Sculpt:  Hint = "LMB raise, Shift+LMB lower"; break;
+	case ELandscapeToolMode::Smooth:  Hint = "LMB smooth"; break;
+	case ELandscapeToolMode::Flatten: Hint = "LMB flatten to the height where the stroke started"; break;
+	case ELandscapeToolMode::Paint:   Hint = "LMB paint, Shift+LMB erase"; break;
+	}
+	ImGui::TextDisabled("%s", Hint);
 
 	ImGui::SliderFloat("Brush Size", &GLandscapeEdMode.BrushRadius, 1.0f, 256.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
 	ImGui::SliderFloat("Brush Falloff", &GLandscapeEdMode.BrushFalloff, 0.0f, 1.0f, "%.2f");
 	ImGui::SliderFloat("Tool Strength", &GLandscapeEdMode.ToolStrength, 0.01f, 1.0f, "%.2f");
 
 	const ULandscapeLayerInfoObject* PaintLayer = GLandscapeEdMode.GetPaintLayer(Landscape);
-	if (GLandscapeEdMode.bPaintEnabled && !PaintLayer)
+	if (GLandscapeEdMode.bPaintEnabled && GLandscapeEdMode.ToolMode == ELandscapeToolMode::Paint && !PaintLayer)
 	{
 		ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.35f, 1.0f));
 		ImGui::TextWrapped("Pick a paint layer in Target Layers below");

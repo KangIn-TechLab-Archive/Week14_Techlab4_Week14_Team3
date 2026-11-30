@@ -15,6 +15,13 @@ enum class ELandscapeSplatSource : uint8
 	Texture
 };
 
+enum class ELandscapeSculptTool : uint8
+{
+	Sculpt,  // 올리기 (bInvert면 내리기)
+	Smooth,  // 3x3 평균 쪽으로
+	Flatten  // 획을 시작한 지점의 높이 쪽으로
+};
+
 class ULandscapeHeightfieldCollisionComponent;
 class ULandscapeComponent;
 class ALandscape;
@@ -135,6 +142,10 @@ public:
 	void PaintLayer(ULandscapeLayerInfoObject* Layer, const FVector& WorldCenter, float WorldRadius, float Falloff, float Amount, bool bErase,
 		const std::function<void(ULandscapeComponent*)>& OnBeforeModify = {});
 
+	void SculptHeight(ELandscapeSculptTool Tool, const FVector& WorldCenter, float WorldRadius, float Falloff, float Amount, bool bInvert,
+		const FVector& FlattenTargetWorld, const std::function<void(ULandscapeComponent*)>& OnBeforeModify = {});
+
+	void OnComponentHeightsChanged(ULandscapeComponent* Component);
 private:
 	void DestroyLandscapeInfo();
 	void RebuildComponentReferences();
@@ -143,6 +154,14 @@ private:
 
 	// 로컬 좌표(쿼드)의 높이. 컴포넌트가 없는 곳이면 false
 	bool GetLocalHeightAt(float LocalX, float LocalY, float& OutZ) const;
+
+	// 랜드스케이프 정점 좌표 사각형 [DirtyMin, DirtyMax]의 높이가 바뀐 뒤:
+	// 바뀐 컴포넌트의 충돌 사본·박스·씬 경계 + 그 사각형에서 1칸 안에 걸친 모든 컴포넌트의 하이트맵 텍스처
+	void RefreshHeightDerivedData(const FIntPoint& DirtyMin, const FIntPoint& DirtyMax, const TArray<ULandscapeComponent*>& ChangedComponents);
+	// 랜드스케이프 정점 좌표(쿼드 단위)의 높이 원본. 경계 정점은 어느 컴포넌트에서 읽어도 같다. 없으면 false (OutHeight는 그대로)
+	bool GetVertexHeight(int32 X, int32 Y, uint16& OutHeight) const;
+	// 모든 컴포넌트를 덮는 정점 좌표 범위. 컴포넌트가 없으면 false
+	bool GetVertexExtent(FIntPoint& OutMin, FIntPoint& OutMax) const;
 
 	// 다음 BuildDerivedData에서 가중치가 없는 컴포넌트를 Auto/PNG로 채운다 (굽기, 하이트맵 임포트, 가중치가 없는 옛 씬)
 	bool bBakeSplatPending = false;

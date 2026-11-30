@@ -8,6 +8,11 @@
 #include "LandscapeProxy.h"
 #include "Render/Texture2D.h"
 #include "LandscapeLayerInfoObject.h"
+#include "LandscapeHeightfieldCollisionComponent.h"
+#include "LandscapeDataAccess.h"
+#include "Engine/PrimitiveSceneProxy.h"
+#include "Engine/Scene.h"
+#include <cstring>
 #include <algorithm>
 
 namespace
@@ -121,6 +126,50 @@ void ULandscapeComponent::Serialize(FStructuredArchive::FRecord Record)
 
 	FArchive& Ar = Record.GetUnderlyingArchive();
 	const int32 NumVerts = (ComponentSizeQuads + 1) * (ComponentSizeQuads + 1);
+
+	bool bHeightsChanged = false;
+	const bool bSaveHeight = Ar.IsSaving() && HasValidHeightData();
+	if (TOptional<FStructuredArchive::FSlot> HeightSlot = Record.TryEnterField("HeightData", bSaveHeight))
+	{
+		FString Encoded;
+		if (Ar.IsSaving())
+		{
+			TArray<uint8> Bytes;
+			Bytes.SetNum(HeightData.Num() * 2);
+			std::memcpy(Bytes.GetData(), HeightData.GetData(), static_cast<size_t>(Bytes.Num()));
+			Encoded = EncodeBase64(Bytes);
+		}
+		HeightSlot.GetValue() << Encoded;
+		if (Ar.IsLoading())
+		{
+			TArray<uint8> Bytes;
+			if (DecodeBase64(Encoded, Bytes) && Bytes.Num() == NumVerts * 2)
+			{
+				bHeightsChanged = HeightData.Num() != NumVerts
+					|| std::memcmp(HeightData.GetData(), Bytes.GetData(), static_cast<size_t>(Bytes.Num())) != 0;
+				HeightData.SetNum(NumVerts);
+				std::memcpy(HeightData.GetData(), Bytes.GetData(), static_cast<size_t>(Bytes.Num()));
+			}
+			else
+			{
+				KRS_LOG(Warning, "[Landscape] Component ({}, {}): saved height data is invalid, falling back to collision data", SectionBaseX, SectionBaseY);
+				HeightData.Empty();
+			}
+		}
+	}
+
+	if (Ar.IsLoading() && bHeightsChanged && HeightmapTexture && HasValidHeightData())
+	{
+		if (ALandscapeProxy* Proxy = GetLandscapeProxy())
+		{
+			Proxy->OnComponentHeightsChanged(this);
+		}
+		else
+		{
+			UpdateCollisionHeightData();
+			UpdateCachedLocalBox();
+		}
+	}
 
 	// 저장: 칠해진 레이어만 (전부 0인 레이어는 채널도 안 받으므로 저장할 필요가 없다)
 	TArray<const FLandscapeComponentLayerWeights*> ToSave;
@@ -325,6 +374,56 @@ void ULandscapeComponent::ReleaseWeightmaps()
 	WeightmapTextures.Empty();
 	WeightmapLayerAllocations.Empty();
 	bWeightmapsBuilt = false;
+}
+
+void ULandscapeComponent::UpdateCollisionHeightData()
+{
+	if (!CollisionComponentRef || !HasValidHeightData())
+	{
+		return;
+	}
+
+	if (CollisionMipLevel != 0)
+	{
+		KRS_LOG(Warning, "[Landscape] Component ({}, {}): CollisionMipLevel {} is not supported yet, using 0", SectionBaseX, SectionBaseY, CollisionMipLevel);
+	}
+	CollisionComponentRef->CollisionSizeQuads = ComponentSizeQuads;
+	CollisionComponentRef->CollisionHeightData = HeightData;
+}
+
+void ULandscapeComponent::UpdateCachedLocalBox()
+{
+	if (!HasValidHeightData())
+	{
+		return;
+	}
+	const auto [MinIt, MaxIt] = std::minmax_element(HeightData.begin(), HeightData.end());
+	const float Size = static_cast<float>(ComponentSizeQuads);
+	CachedLocalBox = FBox{
+		.Min = FVector{ 0.0f,0.0f,LandscapeDataAccess::GetLocalHeight(*MinIt) },
+		.Max = FVector{ Size, Size,LandscapeDataAccess::GetLocalHeight(*MaxIt) }
+	};
+	if (CollisionComponentRef)
+	{
+		CollisionComponentRef->CachedLocalBox = CachedLocalBox;
+	}
+}
+
+void ULandscapeComponent::UpdateHeightmapTexture(const TArray<uint16>& Grid, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY)
+{
+	if (HeightmapTexture)
+	{
+		LandscapeRender::UpdateHeightmapTexture(HeightmapTexture, Grid, SizeX, SizeY, BaseX, BaseY, ComponentSizeQuads + 1);
+	}
+}
+
+void ULandscapeComponent::MarkBoundsDirty()
+{
+	FPrimitiveSceneProxy* Proxy = GetSceneProxy();
+	if (Proxy && Proxy->GetScene())
+	{
+		Proxy->GetScene()->MarkDirty(Proxy);
+	}
 }
 
 void ULandscapeComponent::RebuildWeightmapTextures()

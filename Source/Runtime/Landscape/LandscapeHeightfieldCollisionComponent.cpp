@@ -129,6 +129,24 @@ void ULandscapeHeightfieldCollisionComponent::CreateCollisionObject()
 	}
 }
 
+void ULandscapeHeightfieldCollisionComponent::RebuildHeightfield()
+{
+	// PhysX는 PxHeightField를 참조 카운트로 관리한다. 여기서 우리 참조를 먼저 놓아도
+	// 기존 셰이프가 아직 잡고 있으므로, 아래에서 옛 바디가 지워질 때 함께 해제된다
+	HeightfieldRef.reset();
+
+	if (IsPhysicsStateCreated())
+	{
+		// OnDestroyPhysicsState(TermBody) → OnCreatePhysicsState → CreateCollisionObject가 새 CollisionHeightData로 만든다
+		RecreatePhysicsState();
+	}
+	else
+	{
+		// 물리 바디가 없어도 GetHeight / GetHeightAtLocation은 HeightfieldRef를 읽으므로 데이터만이라도 다시 만든다
+		CreateCollisionObject();
+	}
+}
+
 ULandscapeInfo* ULandscapeHeightfieldCollisionComponent::GetLandscapeInfo() const
 {
 	ALandscapeProxy* Proxy = GetLandscapeProxy();

@@ -61,6 +61,15 @@ public:
 	TArray<FWeightmapLayerAllocationInfo> WeightmapLayerAllocations;
 	const TArray<UTexture2D*>& GetWeightmapTextures() const { return WeightmapTextures; }
 	bool HasWeightmaps() const { return bWeightmapsBuilt; }
+	
+	TArray<uint16> HeightData;
+	int32 GetNumVerts() const { return (ComponentSizeQuads + 1) * (ComponentSizeQuads + 1); }
+	bool HasValidHeightData() const { return ComponentSizeQuads > 0 && HeightData.Num() == GetNumVerts(); }
+
+	void UpdateCollisionHeightData();
+	void UpdateCachedLocalBox();
+	void UpdateHeightmapTexture(const TArray<uint16>& Grid, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY);
+	void MarkBoundsDirty();
 
 	// LayerWeights로 할당과 텍스처를 다시 만든다. 전부 0인 레이어는 채널을 받지 않는다 (UE와 같은 규칙)
 	void RebuildWeightmapTextures();

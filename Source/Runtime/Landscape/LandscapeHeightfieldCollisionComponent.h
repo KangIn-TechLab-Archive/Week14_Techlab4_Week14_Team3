@@ -41,6 +41,9 @@ public:
 	float CollisionScale() const;
 
 	void CreateCollisionObject();
+	// CollisionHeightData가 바뀐 뒤(스컬프트·Undo): 캐시된 PxHeightField를 버리고 새 데이터로 다시 만든다.
+	// 물리 상태가 있으면 바디(액터·셰이프)도 다시 만들어 시뮬레이션·쿼리·GetHeight가 모두 새 높이를 쓴다
+	void RebuildHeightfield();
 	// 조각 로컬 XY에 대응하는 높이. 월드 Z 배율은 적용하고 위치 오프셋은 제외한다.
 	TOptional<float> GetHeight(float X, float Y) const;
 	bool RaycastHeightfield(const FRay& WorldRay, float& InOutT) const;

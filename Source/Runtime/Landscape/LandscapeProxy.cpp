@@ -14,6 +14,11 @@
 
 namespace
 {
+	// Sculpt: Amount 1당 올리는 로컬 높이(쿼드 단위). Strength 0.3이면 초당 약 0.3 × 4 × 8 ≈ 10쿼드
+	constexpr float SculptHeightPerAmount = 8.0f;
+	// Smooth/Flatten: Amount 1당 목표 쪽으로 옮기는 비율
+	constexpr float BlendRatePerAmount = 2.0f;
+
 	// UE 웨이트 페인트 규칙: 한 레이어를 NewWeight로 바꾸면, 다른 가중치 레이어들은 비율을 유지한 채 남은 몫(255 - NewWeight)으로 줄거나 는다.
 	// bNoWeightBlend 레이어는 그 레이어만 바뀐다. 다른 가중치 레이어가 하나도 없으면(합 0) 그대로 둔다 (지우면 합이 255보다 작아질 수 있다, UE와 같음)
 	void SetVertexWeight(TArray<FLandscapeComponentLayerWeights>& Layers, int32 TargetIndex, int32 Vertex, int32 NewWeight)
@@ -167,19 +172,23 @@ void ALandscapeProxy::Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, con
 			RenderComponent->ComponentSizeQuads = ComponentSizeQuads;
 			RenderComponent->SetRelativeLocation(Offset);
 
+			// 높이 원본은 렌더 컴포넌트가 갖는다
+			const int32 Size = ComponentSizeQuads + 1;
+			RenderComponent->HeightData.SetNum(Size * Size);
+			for (int32 i = 0; i < Size; ++i)
+			{
+				for (int32 j = 0; j < Size; ++j)
+				{
+					RenderComponent->HeightData[i * Size + j] = HeightData[(y - MinY + i) * Stride + (x - MinX + j)];
+				}
+			}
+
+			// 충돌 컴포넌트는 껍데기만 만든다. CollisionHeightData는 BuildDerivedData에서 원본을 복사해 채운다
 			auto* CollisionComponent = Cast<ULandscapeHeightfieldCollisionComponent>(AddComponent(ULandscapeHeightfieldCollisionComponent::StaticClass(), std::format("LandscapeHeightfieldCollisionComponent_{}_{}", x / ComponentSizeQuads, y / ComponentSizeQuads)));
 			CollisionComponent->SectionBaseX = x;
 			CollisionComponent->SectionBaseY = y;
 			CollisionComponent->CollisionSizeQuads = ComponentSizeQuads;
 			CollisionComponent->SetRelativeLocation(Offset);
-			CollisionComponent->CollisionHeightData.SetNum((ComponentSizeQuads + 1) * (ComponentSizeQuads + 1));
-			for (int32 i = 0; i <= ComponentSizeQuads; ++i)
-			{
-				for (int32 j = 0; j <= ComponentSizeQuads; ++j)
-				{
-					CollisionComponent->CollisionHeightData[i * (ComponentSizeQuads + 1) + j] = HeightData[(y - MinY + i) * Stride + (x - MinX + j)];
-				}
-			}
 		}
 	}
 
@@ -313,30 +322,55 @@ void ALandscapeProxy::RebuildComponentReferences()
 
 void ALandscapeProxy::BuildDerivedData()
 {
+	// 1) 마이그레이션: 높이 원본이 없는 옛 씬 → 저장돼 있던 CollisionHeightData에서 원본을 채운다
+	int32 NumMigrated = 0;
+	for (ULandscapeComponent* Render : LandscapeComponents)
+	{
+		if (!Render || Render->HasValidHeightData())
+		{
+			continue;
+		}
+		const ULandscapeHeightfieldCollisionComponent* Collision = Render->GetCollisionComponent();
+		if (Collision && Collision->CollisionSizeQuads == Render->ComponentSizeQuads
+			&& Collision->CollisionHeightData.Num() == Render->GetNumVerts())
+		{
+			Render->HeightData = Collision->CollisionHeightData;
+			++NumMigrated;
+		}
+	}
+	if (NumMigrated > 0)
+	{
+		KRS_LOG(Info, "[Landscape] Migrated height data from collision: {} components (save the scene to keep it)", NumMigrated);
+	}
+
+	// 2) 원본 → 충돌 사본·박스. 원본이 있는 컴포넌트만 이후 단계에 참여한다
 	bool bNeedsHeightmap = false;
 	bool bNeedsWeightmap = false;
 	FIntPoint GridMin{ INT32_MAX, INT32_MAX };
 	FIntPoint GridMax{ INT32_MIN, INT32_MIN };
-	for (auto* Collision : CollisionComponents)
+	for (ULandscapeComponent* Render : LandscapeComponents)
 	{
-		if (!Collision || Collision->CollisionHeightData.IsEmpty())
+		if (!Render || !Render->HasValidHeightData())
 		{
 			continue;
 		}
-		GridMin.X = FMath::Min(GridMin.X, Collision->SectionBaseX);
-		GridMin.Y = FMath::Min(GridMin.Y, Collision->SectionBaseY);
-		GridMax.X = FMath::Max(GridMax.X, Collision->SectionBaseX + Collision->CollisionSizeQuads);
-		GridMax.Y = FMath::Max(GridMax.Y, Collision->SectionBaseY + Collision->CollisionSizeQuads);
+		Render->UpdateCollisionHeightData();
+		Render->UpdateCachedLocalBox();
 
-		ULandscapeComponent* Render = Collision->GetRenderComponent();
-		bNeedsHeightmap |= (Render && !Render->GetHeightmap());
-		bNeedsWeightmap |= (Render && !Render->HasWeightmaps() && Render->LayerWeights.IsEmpty());
+		GridMin.X = FMath::Min(GridMin.X, Render->SectionBaseX);
+		GridMin.Y = FMath::Min(GridMin.Y, Render->SectionBaseY);
+		GridMax.X = FMath::Max(GridMax.X, Render->SectionBaseX + Render->ComponentSizeQuads);
+		GridMax.Y = FMath::Max(GridMax.Y, Render->SectionBaseY + Render->ComponentSizeQuads);
+
+		bNeedsHeightmap |= !Render->GetHeightmap();
+		bNeedsWeightmap |= (!Render->HasWeightmaps() && Render->LayerWeights.IsEmpty());
 	}
 	// 굽기를 요청했을 때만 Auto/PNG로 가중치를 만든다. 그 밖에는 저장된(칠한) 가중치가 원본이다
 	const bool bBakeNow = bBakeSplatPending;
 	bBakeSplatPending = false;
 	bNeedsWeightmap = bNeedsWeightmap && bBakeNow;
 
+	// 3) 하이트맵 텍스처·Auto Splat용 전체 그리드: 원본에서 모은다
 	const bool bNeedsGrid = bNeedsHeightmap || bNeedsWeightmap;
 	TArray<uint16> GridHeights;
 	const int32 GridSizeX = bNeedsGrid ? GridMax.X - GridMin.X + 1 : 0;
@@ -346,20 +380,20 @@ void ALandscapeProxy::BuildDerivedData()
 		GridHeights.SetNum(GridSizeX * GridSizeY);
 		std::ranges::fill(GridHeights, static_cast<uint16>(LandscapeDataAccess::MidValue));
 
-		for (auto* Collision : CollisionComponents)
+		for (const ULandscapeComponent* Render : LandscapeComponents)
 		{
-			if (!Collision || Collision->CollisionHeightData.IsEmpty())
+			if (!Render || !Render->HasValidHeightData())
 			{
 				continue;
 			}
-			const int32 Vertices = Collision->CollisionSizeQuads + 1;
-			const int32 OffsetX = Collision->SectionBaseX - GridMin.X;
-			const int32 OffsetY = Collision->SectionBaseY - GridMin.Y;
+			const int32 Vertices = Render->ComponentSizeQuads + 1;
+			const int32 OffsetX = Render->SectionBaseX - GridMin.X;
+			const int32 OffsetY = Render->SectionBaseY - GridMin.Y;
 			for (int32 Y = 0; Y < Vertices; ++Y)
 			{
 				for (int32 X = 0; X < Vertices; ++X)
 				{
-					GridHeights[(OffsetY + Y) * GridSizeX + (OffsetX + X)] = Collision->CollisionHeightData[Y * Vertices + X];
+					GridHeights[(OffsetY + Y) * GridSizeX + (OffsetX + X)] = Render->HeightData[Y * Vertices + X];
 				}
 			}
 		}
@@ -395,23 +429,10 @@ void ALandscapeProxy::BuildDerivedData()
 
 	for (auto* Render : LandscapeComponents)
 	{
-		ULandscapeHeightfieldCollisionComponent* Collision = Render ? Render->GetCollisionComponent() : nullptr;
-		if (!Collision || Collision->CollisionHeightData.IsEmpty())
+		if (!Render || !Render->HasValidHeightData())
 		{
 			continue;
 		}
-
-		FBox LocalBox{
-			.Min = FVector{ 0.0f, 0.0f, FLT_MAX },
-			.Max = FVector{ static_cast<float>(Render->ComponentSizeQuads), static_cast<float>(Render->ComponentSizeQuads), -FLT_MAX }
-		};
-		for (uint16 Height : Collision->CollisionHeightData)
-		{
-			LocalBox.Min.Z = FMath::Min(LocalBox.Min.Z, LandscapeDataAccess::GetLocalHeight(Height));
-			LocalBox.Max.Z = FMath::Max(LocalBox.Max.Z, LandscapeDataAccess::GetLocalHeight(Height));
-		}
-		Render->CachedLocalBox = LocalBox;
-		Collision->CachedLocalBox = LocalBox;
 
 		if (!Render->GetHeightmap() && !GridHeights.IsEmpty())
 		{
@@ -878,6 +899,301 @@ void ALandscapeProxy::PaintLayer(ULandscapeLayerInfoObject* Layer, const FVector
 			Component->UpdateWeightmapsFromLayerWeights();
 		}
 	}
+}
+
+void ALandscapeProxy::SculptHeight(ELandscapeSculptTool Tool, const FVector& WorldCenter, float WorldRadius, float Falloff, float Amount, bool bInvert,
+	const FVector& FlattenTargetWorld, const std::function<void(ULandscapeComponent*)>& OnBeforeModify)
+{
+	const USceneComponent* Root = GetRootComponent();
+	FIntPoint ExtMin, ExtMax;
+	if (!Root || !LandscapeInfo || WorldRadius <= 0.0f || Amount <= 0.0f || !GetVertexExtent(ExtMin, ExtMax))
+	{
+		return;
+	}
+
+	const FMatrix WorldMatrix = Root->GetWorldMatrix();
+	const FMatrix InvWorld = WorldMatrix.Inverse();
+	const FVector Center = InvWorld.TransformPosition(WorldCenter);
+	const float Scale = std::max(WorldMatrix.TransformVector(FVector(1.0f, 0.0f, 0.0f)).Length(), 1e-4f);
+	const float Radius = WorldRadius / Scale;
+	const float Inner = Radius * (1.0f - std::clamp(Falloff, 0.0f, 1.0f));
+	const float FlattenTargetRaw = static_cast<float>(LandscapeDataAccess::GetTexHeight(InvWorld.TransformPosition(FlattenTargetWorld).Z));
+
+	// 브러시가 덮는 정점 사각형 (랜드스케이프 범위로 자른다)
+	const FIntPoint Min{ std::max(ExtMin.X, FMath::FloorToInt(Center.X - Radius)), std::max(ExtMin.Y, FMath::FloorToInt(Center.Y - Radius)) };
+	const FIntPoint Max{ std::min(ExtMax.X, FMath::FloorToInt(Center.X + Radius) + 1), std::min(ExtMax.Y, FMath::FloorToInt(Center.Y + Radius) + 1) };
+	if (Min.X > Max.X || Min.Y > Max.Y)
+	{
+		return;
+	}
+
+	// 1) 읽기: 브러시 사각형 + 1칸(Smooth 이웃)을 한 그리드로 모은다.
+	//    모든 컴포넌트가 이 같은 원본에서 계산해야 경계 정점이 컴포넌트마다 같은 값이 된다 (이음새 방지)
+	const FIntPoint ReadMin{ std::max(ExtMin.X, Min.X - 1), std::max(ExtMin.Y, Min.Y - 1) };
+	const FIntPoint ReadMax{ std::min(ExtMax.X, Max.X + 1), std::min(ExtMax.Y, Max.Y + 1) };
+	const int32 ReadW = ReadMax.X - ReadMin.X + 1;
+	const int32 ReadH = ReadMax.Y - ReadMin.Y + 1;
+	auto ReadIndex = [&](int32 X, int32 Y) { return (Y - ReadMin.Y) * ReadW + (X - ReadMin.X); };
+
+	TArray<uint16> Src;
+	TArray<uint8> Valid;
+	Src.SetNum(ReadW * ReadH);
+	Valid.SetNum(ReadW * ReadH);
+	for (int32 Y = ReadMin.Y; Y <= ReadMax.Y; ++Y)
+	{
+		for (int32 X = ReadMin.X; X <= ReadMax.X; ++X)
+		{
+			const int32 Index = ReadIndex(X, Y);
+			Src[Index] = static_cast<uint16>(LandscapeDataAccess::MidValue);
+			Valid[Index] = GetVertexHeight(X, Y, Src[Index]) ? 1 : 0;
+		}
+	}
+
+	// 2) 계산: 새 높이는 Dst에만 쓴다 (Smooth가 이미 바뀐 이웃을 읽지 않게)
+	TArray<uint16> Dst = Src;
+	bool bAnyChange = false;
+	for (int32 Y = Min.Y; Y <= Max.Y; ++Y)
+	{
+		for (int32 X = Min.X; X <= Max.X; ++X)
+		{
+			const int32 Index = ReadIndex(X, Y);
+			if (!Valid[Index])
+			{
+				continue;
+			}
+			const float DX = static_cast<float>(X) - Center.X;
+			const float DY = static_cast<float>(Y) - Center.Y;
+			const float Dist = std::sqrt(DX * DX + DY * DY);
+			if (Dist >= Radius)
+			{
+				continue;
+			}
+			// 페인트와 같은 Falloff: 안쪽 원 100%, 바깥 고리는 smoothstep으로 0까지
+			float T = 1.0f;
+			if (Dist > Inner && Radius > Inner)
+			{
+				T = 1.0f - (Dist - Inner) / (Radius - Inner);
+				T = T * T * (3.0f - 2.0f * T);
+			}
+
+			const float Old = static_cast<float>(Src[Index]);
+			float New = Old;
+			switch (Tool)
+			{
+			case ELandscapeSculptTool::Sculpt:
+				New = Old + (bInvert ? -1.0f : 1.0f) * Amount * SculptHeightPerAmount * LANDSCAPE_INV_ZSCALE * T;
+				break;
+			case ELandscapeSculptTool::Smooth:
+			{
+				float Sum = 0.0f;
+				int32 Count = 0;
+				for (int32 NY = std::max(Y - 1, ReadMin.Y); NY <= std::min(Y + 1, ReadMax.Y); ++NY)
+				{
+					for (int32 NX = std::max(X - 1, ReadMin.X); NX <= std::min(X + 1, ReadMax.X); ++NX)
+					{
+						const int32 N = ReadIndex(NX, NY);
+						if (Valid[N])
+						{
+							Sum += static_cast<float>(Src[N]);
+							++Count;
+						}
+					}
+				}
+				New = Old + (Sum / static_cast<float>(Count) - Old) * std::min(Amount * BlendRatePerAmount * T, 1.0f);
+				break;
+			}
+			case ELandscapeSculptTool::Flatten:
+				New = Old + (FlattenTargetRaw - Old) * std::min(Amount * BlendRatePerAmount * T, 1.0f);
+				break;
+			}
+
+			const uint16 NewRaw = static_cast<uint16>(std::clamp<long>(std::lround(New), 0L, static_cast<long>(LandscapeDataAccess::MaxValue)));
+			if (NewRaw != Src[Index])
+			{
+				Dst[Index] = NewRaw;
+				bAnyChange = true;
+			}
+		}
+	}
+	if (!bAnyChange)
+	{
+		return;
+	}
+
+	// 3) 쓰기: 그 정점을 가진 모든 컴포넌트에 같은 값을 쓴다 (경계 정점은 2~4개 컴포넌트가 공유)
+	TArray<ULandscapeComponent*> Changed;
+	FIntPoint DirtyMin{ INT32_MAX, INT32_MAX };
+	FIntPoint DirtyMax{ INT32_MIN, INT32_MIN };
+	for (ULandscapeComponent* Component : LandscapeComponents)
+	{
+		if (!Component || !Component->HasValidHeightData())
+		{
+			continue;
+		}
+		const int32 CSQ = Component->ComponentSizeQuads;
+		const int32 Size = CSQ + 1;
+		const int32 BaseX = Component->SectionBaseX;
+		const int32 BaseY = Component->SectionBaseY;
+		const int32 X0 = std::max(Min.X, BaseX), X1 = std::min(Max.X, BaseX + CSQ);
+		const int32 Y0 = std::max(Min.Y, BaseY), Y1 = std::min(Max.Y, BaseY + CSQ);
+		if (X0 > X1 || Y0 > Y1)
+		{
+			continue;
+		}
+
+		bool bTouched = false;
+		for (int32 Y = Y0; Y <= Y1; ++Y)
+		{
+			for (int32 X = X0; X <= X1; ++X)
+			{
+				const uint16 NewRaw = Dst[ReadIndex(X, Y)];
+				const int32 Vertex = (Y - BaseY) * Size + (X - BaseX);
+				if (Component->HeightData[Vertex] == NewRaw)
+				{
+					continue;
+				}
+				if (!bTouched)
+				{
+					bTouched = true;
+					if (OnBeforeModify)
+					{
+						OnBeforeModify(Component); // 바꾸기 전 상태를 Undo 스냅샷으로
+					}
+					Changed.Add(Component);
+				}
+				Component->HeightData[Vertex] = NewRaw;
+				DirtyMin.X = std::min(DirtyMin.X, X);
+				DirtyMin.Y = std::min(DirtyMin.Y, Y);
+				DirtyMax.X = std::max(DirtyMax.X, X);
+				DirtyMax.Y = std::max(DirtyMax.Y, Y);
+			}
+		}
+	}
+
+	if (!Changed.IsEmpty())
+	{
+		RefreshHeightDerivedData(DirtyMin, DirtyMax, Changed);
+	}
+}
+
+void ALandscapeProxy::OnComponentHeightsChanged(ULandscapeComponent* Component)
+{
+	if (!Component || !Component->HasValidHeightData())
+	{
+		return;
+	}
+	TArray<ULandscapeComponent*> Changed;
+	Changed.Add(Component);
+	const FIntPoint Base = Component->GetSectionBase();
+	RefreshHeightDerivedData(Base, { Base.X + Component->ComponentSizeQuads, Base.Y + Component->ComponentSizeQuads }, Changed);
+}
+
+void ALandscapeProxy::RefreshHeightDerivedData(const FIntPoint& DirtyMin, const FIntPoint& DirtyMax, const TArray<ULandscapeComponent*>& ChangedComponents)
+{
+	// 원본이 바뀐 컴포넌트: 충돌 사본(역할 1·3이 읽는 값), 박스, 씬 경계
+	for (ULandscapeComponent* Component : ChangedComponents)
+	{
+		Component->UpdateCollisionHeightData();
+		// 역할 3의 PhysX heightfield는 생성 때 한 번 만들고 캐시한다 → 사본을 바꾼 뒤 직접 다시 만들어야 차량·쿼리가 새 지형을 쓴다
+		if (ULandscapeHeightfieldCollisionComponent* Collision = Component->GetCollisionComponent())
+		{
+			Collision->RebuildHeightfield();
+		}
+		Component->UpdateCachedLocalBox();
+		Component->MarkBoundsDirty();
+	}
+
+	FIntPoint ExtMin, ExtMax;
+	if (!LandscapeInfo || !GetVertexExtent(ExtMin, ExtMax))
+	{
+		return;
+	}
+
+	// 노멀은 ±1칸 이웃을 읽는다 → 바뀐 정점에서 1칸 안에 걸친 컴포넌트는 원본이 그대로여도 텍스처를 다시 만든다
+	const FIntPoint TexMin{ DirtyMin.X - 1, DirtyMin.Y - 1 };
+	const FIntPoint TexMax{ DirtyMax.X + 1, DirtyMax.Y + 1 };
+	TArray<uint16> Grid;
+	for (ULandscapeComponent* Component : LandscapeComponents)
+	{
+		if (!Component || !Component->GetHeightmap() || !Component->HasValidHeightData())
+		{
+			continue;
+		}
+		const int32 CSQ = Component->ComponentSizeQuads;
+		const int32 BaseX = Component->SectionBaseX;
+		const int32 BaseY = Component->SectionBaseY;
+		if (BaseX > TexMax.X || BaseX + CSQ < TexMin.X || BaseY > TexMax.Y || BaseY + CSQ < TexMin.Y)
+		{
+			continue;
+		}
+
+		// 컴포넌트 + 1칸 테두리를 랜드스케이프 범위 안에서만 모은다.
+		// 범위 밖을 채우지 않아야 가장자리 노멀이 임포트 때(전체 그리드) 만든 것과 똑같이 한쪽 차분이 된다
+		const FIntPoint GridMin{ std::max(ExtMin.X, BaseX - 1), std::max(ExtMin.Y, BaseY - 1) };
+		const FIntPoint GridMax{ std::min(ExtMax.X, BaseX + CSQ + 1), std::min(ExtMax.Y, BaseY + CSQ + 1) };
+		const int32 W = GridMax.X - GridMin.X + 1;
+		const int32 H = GridMax.Y - GridMin.Y + 1;
+		Grid.SetNum(W * H);
+		std::ranges::fill(Grid, static_cast<uint16>(LandscapeDataAccess::MidValue)); // 컴포넌트가 빠진 칸: 임포트 그리드와 같은 기본값
+		for (int32 Y = GridMin.Y; Y <= GridMax.Y; ++Y)
+		{
+			for (int32 X = GridMin.X; X <= GridMax.X; ++X)
+			{
+				GetVertexHeight(X, Y, Grid[(Y - GridMin.Y) * W + (X - GridMin.X)]);
+			}
+		}
+		Component->UpdateHeightmapTexture(Grid, W, H, BaseX - GridMin.X, BaseY - GridMin.Y);
+	}
+}
+
+bool ALandscapeProxy::GetVertexHeight(int32 X, int32 Y, uint16& OutHeight) const
+{
+	if (!LandscapeInfo || ComponentSizeQuads <= 0)
+	{
+		return false;
+	}
+	const int32 CSQ = ComponentSizeQuads;
+	const int32 KeyX = FMath::FloorToInt(static_cast<float>(X) / static_cast<float>(CSQ));
+	const int32 KeyY = FMath::FloorToInt(static_cast<float>(Y) / static_cast<float>(CSQ));
+	// 경계 정점(X가 CSQ의 배수)은 왼쪽 컴포넌트의 마지막 열이기도 하다 → 오른쪽/위 컴포넌트가 없으면 이전 키에서 찾는다
+	for (int32 DY = 0; DY <= 1; ++DY)
+	{
+		for (int32 DX = 0; DX <= 1; ++DX)
+		{
+			const ULandscapeComponent* Component = LandscapeInfo->XYtoComponentMap.FindRef({ KeyX - DX, KeyY - DY });
+			if (!Component || !Component->HasValidHeightData())
+			{
+				continue;
+			}
+			const int32 LX = X - Component->SectionBaseX;
+			const int32 LY = Y - Component->SectionBaseY;
+			if (LX < 0 || LY < 0 || LX > CSQ || LY > CSQ)
+			{
+				continue;
+			}
+			OutHeight = Component->HeightData[LY * (CSQ + 1) + LX];
+			return true;
+		}
+	}
+	return false;
+}
+
+bool ALandscapeProxy::GetVertexExtent(FIntPoint& OutMin, FIntPoint& OutMax) const
+{
+	OutMin = { INT32_MAX, INT32_MAX };
+	OutMax = { INT32_MIN, INT32_MIN };
+	for (const ULandscapeComponent* Component : LandscapeComponents)
+	{
+		if (!Component)
+		{
+			continue;
+		}
+		OutMin.X = FMath::Min(OutMin.X, Component->SectionBaseX);
+		OutMin.Y = FMath::Min(OutMin.Y, Component->SectionBaseY);
+		OutMax.X = FMath::Max(OutMax.X, Component->SectionBaseX + Component->ComponentSizeQuads);
+		OutMax.Y = FMath::Max(OutMax.Y, Component->SectionBaseY + Component->ComponentSizeQuads);
+	}
+	return OutMin.X <= OutMax.X;
 }
 
 void ALandscapeProxy::ClearLandscapeComponents()

@@ -1424,7 +1424,7 @@ void UEditorEngine::UpdateGizmoAndPicking()
 		FinishGizmoDragUndo();
 		return;
 	}
-	if (!ViewportsPanel->IsHovered() && !Gizmo->IsUsing())
+	if (!ViewportsPanel->IsHovered() && !Gizmo->IsUsing() && !GLandscapeEdMode.IsStroking())
 	{
 		if (bTrackingGizmoDrag && !Gizmo->IsUsing())
 			FinishGizmoDragUndo();
