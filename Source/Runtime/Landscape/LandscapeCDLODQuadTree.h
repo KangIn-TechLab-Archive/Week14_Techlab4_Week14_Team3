@@ -30,7 +30,7 @@ struct FLandscapeCDLODSelectParams
 class FLandscapeCDLODQuadTree
 {
 public:
-	void Build(const TArray<uint16>& Heights, int32 InSizeX, int32 InSizeY, int32 InLeafQuads);
+	void Build(const TArray<uint16>& Heights, int32 InSizeX, int32 InSizeY, int32 InLeafQuads, const TArray<uint8>* LeafOccupancy = nullptr);
 
 	int32 GetNumLevels() const { return Levels.Num(); }
 	int32 GetLeafQuads() const { return LeafQuads; }
@@ -49,11 +49,14 @@ private:
 		int32 NumY = 0;
 		TArray<float> MinZ;
 		TArray<float> MaxZ;
+		TArray<uint8> Occupancy; // 0: 컴포넌트 없음, 1: 일부만 있음, 2: 전부 있음
 	};
 
 	bool SelectNode(const FLandscapeCDLODSelectParams& Params, int32 Level, int32 NX, int32 NY, uint32 PlaneMask, TArray<FLandscapeCDLODNode>& OutNodes) const;
 
 	void AddQuadrants(const FLandscapeCDLODSelectParams& Params, int32 Level, int32 NX, int32 NY, uint32 Mask, uint32 PlaneMask, TArray<FLandscapeCDLODNode>& OutNodes) const;
+
+	uint8 GetOccupancy(int32 Level, int32 NX, int32 NY) const;
 
 	TArray<FLevel> Levels;
 	int32 SizeX = 0;

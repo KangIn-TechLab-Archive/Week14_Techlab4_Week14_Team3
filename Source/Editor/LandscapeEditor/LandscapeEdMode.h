@@ -5,41 +5,180 @@
 #include "Landscape/LandscapeComponent.h"
 #include "Landscape/LandscapeLayerInfoObject.h"
 #include "Collision/Ray.h"
+#include "Engine/World.h"
+#include "Engine/Level.h"
 #include <algorithm>
 #include <cmath>
 
-// UE FEdModeLandscape의 Sculpt 탭(Sculpt/Smooth/Flatten)과 Paint 탭을 옮긴 것.
+// UE FEdModeLandscape를 옮긴 것: Manage / Sculpt / Paint 탭, 탭마다 도구 목록, 모든 브러시 도구가 같이 쓰는 Brush Settings.
 // 랜드스케이프를 선택하고 Landscape Mode를 켜면 레벨 뷰포트에서 좌클릭 = 도구 적용, Shift+좌클릭 = 반대로(Sculpt 내리기, Paint 지우기).
-// 한 번 누르고 뗄 때까지(한 획)가 Undo 한 단계다. 설정은 디테일 패널의 Landscape Tools 섹션에서 바꾼다.
+// 한 번 누르고 뗄 때까지(한 획)가 Undo 한 단계다. 설정은 디테일 패널의 Landscape Mode 섹션에서 바꾼다.
+// 단축키(레벨 뷰포트): [ / ] 브러시 크기, Shift+[ / ] 세기, 1~4 Sculpt/Smooth/Flatten/Paint
+enum class ELevelEditorMode : uint8
+{
+	Selection,
+	Landscape
+};
+
+enum class ELandscapeEdTab : uint8
+{
+	Manage,
+	Sculpt,
+	Paint,
+	Count
+};
+
 enum class ELandscapeToolMode : uint8
 {
+	Select,			 // Manage 탭 기본: 뷰포트 좌클릭은 평소처럼 선택·기즈모
+	AddComponent,    // Manage: 이웃한 빈 칸 클릭 → 컴포넌트 추가
+	DeleteComponent, // Manage: 컴포넌트 클릭 → 삭제
 	Sculpt,
 	Smooth,
 	Flatten,
 	Paint
 };
 
-inline const char* GetLandscapeToolName(ELandscapeToolMode Mode)
+inline const char* GetLandscapeTabName(ELandscapeEdTab Tab)
 {
-	switch (Mode)
+	switch (Tab)
 	{
-	case ELandscapeToolMode::Sculpt:  return "Sculpt";
-	case ELandscapeToolMode::Smooth:  return "Smooth";
-	case ELandscapeToolMode::Flatten: return "Flatten";
-	case ELandscapeToolMode::Paint:   return "Paint";
+	case ELandscapeEdTab::Manage: return "Manage";
+	case ELandscapeEdTab::Sculpt: return "Sculpt";
+	case ELandscapeEdTab::Paint:  return "Paint";
+	default: break;
 	}
 	return "";
 }
 
+inline const char* GetLandscapeToolName(ELandscapeToolMode Mode)
+{
+	switch (Mode)
+	{
+	case ELandscapeToolMode::Select:		  return "Select";
+	case ELandscapeToolMode::AddComponent:    return "Add";
+	case ELandscapeToolMode::DeleteComponent: return "Delete";
+	case ELandscapeToolMode::Sculpt:		  return "Sculpt";
+	case ELandscapeToolMode::Smooth:		  return "Smooth";
+	case ELandscapeToolMode::Flatten:		  return "Flatten";
+	case ELandscapeToolMode::Paint:			  return "Paint";
+	}
+	return "";
+}
+
+inline const char* GetLandscapeToolHint(ELandscapeToolMode Mode)
+{
+	switch (Mode)
+	{
+	case ELandscapeToolMode::Select:		  return "LMB selects as usual";
+	case ELandscapeToolMode::AddComponent:    return "LMB on an empty cell next to the landscape adds a component";
+	case ELandscapeToolMode::DeleteComponent: return "LMB on a component deletes it (no undo)";
+	case ELandscapeToolMode::Sculpt:		  return "LMB raise, Shift+LMB lower";
+	case ELandscapeToolMode::Smooth:		  return "LMB smooth";
+	case ELandscapeToolMode::Flatten:		  return "LMB flatten to the height where the stroke started";
+	case ELandscapeToolMode::Paint:			  return "LMB paint, Shift+LMB erase";
+	}
+	return "";
+}
+
+inline ELandscapeEdTab GetLandscapeToolTab(ELandscapeToolMode Mode)
+{
+	switch (Mode)
+	{
+	case ELandscapeToolMode::Sculpt:
+	case ELandscapeToolMode::Smooth:
+	case ELandscapeToolMode::Flatten: return ELandscapeEdTab::Sculpt;
+	case ELandscapeToolMode::Paint:   return ELandscapeEdTab::Paint;
+	default: break;
+	}
+	return ELandscapeEdTab::Manage;
+}
+
+// 브러시를 쓰는 도구인가 (뷰포트에 브러시 원을 그리고 좌클릭을 가져간다)
+inline bool IsLandscapeBrushTool(ELandscapeToolMode Mode)
+{
+	return Mode == ELandscapeToolMode::Sculpt || Mode == ELandscapeToolMode::Smooth ||
+		Mode == ELandscapeToolMode::Flatten || Mode == ELandscapeToolMode::Paint;
+}
+
+// Manage 탭의 칸 단위 도구 (클릭 한 번에 한 번 적용)
+inline bool IsLandscapeComponentTool(ELandscapeToolMode Mode)
+{
+	return Mode == ELandscapeToolMode::AddComponent || Mode == ELandscapeToolMode::DeleteComponent;
+}
+
 struct FLandscapeEdMode
 {
+	static constexpr float MinBrushRadius = 1.0f;
+	static constexpr float MaxBrushRadius = 512.0f;
+	static constexpr float MinToolStrength = 0.01f;
+	static constexpr float MaxToolStrength = 1.0f;
+
 	// ---- 디테일 패널이 바꾸는 설정 ----
-	bool bPaintEnabled = false; // Landscape Mode 켜짐 (이름은 Paint 시절 그대로: 엔진·뷰포트 여러 곳이 이 값을 본다)
-	ELandscapeToolMode ToolMode = ELandscapeToolMode::Sculpt;
+	ELevelEditorMode EditorMode = ELevelEditorMode::Selection; // 메인 툴바의 모드 드롭다운 (Shift+1 / Shift+2)
+	ELandscapeToolMode ToolMode = ELandscapeToolMode::Sculpt; // 바꿀 때는 SetTool / SetTab
 	int32 LayerIndex = 0;       // TargetLayers 안의 번호 (Paint 도구)
 	float BrushRadius = 16.0f;  // 월드 단위 (랜드스케이프 스케일 1이면 쿼드 수)
 	float BrushFalloff = 0.5f;  // 바깥쪽 몇 %를 부드럽게 줄일지 (0 = 딱딱한 원)
 	float ToolStrength = 0.3f;  // Paint: 1이면 중심이 약 0.25초에 255까지 찬다 / Sculpt: 1이면 초당 약 32쿼드
+
+	bool IsLandscapeMode() const { return EditorMode == ELevelEditorMode::Landscape; }
+	ELandscapeEdTab GetTab() const { return GetLandscapeToolTab(ToolMode); }
+
+	// UE처럼 선택한 랜드스케이프가 있으면 그것, 없으면 레벨의 첫 랜드스케이프를 편집한다 (선택하지 않아도 바로 칠할 수 있게)
+	static ALandscapeProxy* ResolveTargetLandscape(UWorld* World, const TArray<AActor*>& SelectedActors)
+	{
+		for (AActor* Actor : SelectedActors)
+		{
+			if (ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(Actor))
+			{
+				return Landscape;
+			}
+		}
+		if (!World)
+		{
+			return nullptr;
+		}
+		for (ULevel* Level : World->GetLevels())
+		{
+			if (!Level)
+			{
+				continue;
+			}
+			for (AActor* Actor : Level->GetActors())
+			{
+				if (ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(Actor); Landscape && !World->IsPendingDestroy(Landscape))
+				{
+					return Landscape;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	// UE처럼 탭을 오가면 그 탭에서 마지막으로 쓰던 도구로 돌아간다
+	void SetTool(ELandscapeToolMode Mode)
+	{
+		ToolMode = Mode;
+		LastToolPerTab[static_cast<int32>(GetLandscapeToolTab(Mode))] = Mode;
+	}
+	void SetTab(ELandscapeEdTab Tab)
+	{
+		if (Tab != GetTab() && Tab < ELandscapeEdTab::Count)
+		{
+			ToolMode = LastToolPerTab[static_cast<int32>(Tab)];
+		}
+	}
+
+	// 단축키 (UE: [ / ] 브러시 크기). 한 번에 25%씩
+	void ScaleBrushRadius(float Factor)
+	{
+		BrushRadius = std::clamp(BrushRadius * Factor, MinBrushRadius, MaxBrushRadius);
+	}
+	void AddToolStrength(float Delta)
+	{
+		ToolStrength = std::clamp(ToolStrength + Delta, MinToolStrength, MaxToolStrength);
+	}
 
 	// ---- 매 프레임 Tick이 채운다 (뷰포트가 브러시를 그리고, 엔진이 좌클릭 카메라 조작을 막는 데 쓴다) ----
 	bool bConsumesLeftMouse = false; // 모드가 켜져 있고 랜드스케이프가 선택됨
@@ -63,11 +202,16 @@ struct FLandscapeEdMode
 		bHoverErase = bErase && (ToolMode == ELandscapeToolMode::Sculpt || ToolMode == ELandscapeToolMode::Paint);
 		BrushOuterRing.Empty();
 		BrushInnerRing.Empty();
-		bConsumesLeftMouse = bPaintEnabled && Landscape;
+		bConsumesLeftMouse = IsLandscapeMode() && Landscape && (IsLandscapeBrushTool(ToolMode) || IsLandscapeComponentTool(ToolMode));
 		if (!bConsumesLeftMouse)
 		{
 			EndStroke(UndoHistory, World);
 			return false;
+		}
+		if (IsLandscapeComponentTool(ToolMode))
+		{
+			EndStroke(UndoHistory, World);
+			return TickComponentTool(*Landscape, Ray, bMouseDown);
 		}
 
 		FVector Hit;
@@ -127,6 +271,8 @@ struct FLandscapeEdMode
 		case ELandscapeToolMode::Paint:
 			Landscape->PaintLayer(Layer, Hit, BrushRadius, BrushFalloff, Amount, bErase, OnBeforeModify);
 			break;
+		default:
+			break;
 		}
 		return true;
 	}
@@ -177,12 +323,36 @@ private:
 		FName ComponentName;
 		TArray<uint8> Before;
 	};
+	ELandscapeToolMode LastToolPerTab[static_cast<int32>(ELandscapeEdTab::Count)] = {
+		ELandscapeToolMode::Select, ELandscapeToolMode::Sculpt, ELandscapeToolMode::Paint };
 	bool bStroking = false;
 	bool bPrevMouseDown = false; // 진단 로그용
 	ELandscapeToolMode StrokeTool = ELandscapeToolMode::Sculpt;
 	FName StrokeActorName;
 	FVector FlattenTargetWorld = FVector::ZeroVector;
 	TArray<FStrokeSnapshot> StrokeSnapshots;
+
+	// Add/Delete Component: 가리키는 칸 테두리를 보여주고(추가 초록, 삭제 빨강) 누른 순간 한 번 적용한다
+	bool TickComponentTool(ALandscapeProxy& Landscape, const FRay& Ray, bool bMouseDown)
+	{
+		const bool bAdd = ToolMode == ELandscapeToolMode::AddComponent;
+		FIntPoint Key{ 0, 0 };
+		const bool bValid = Landscape.FindComponentKeyUnderRay(Ray, bAdd, Key);
+		if (bValid)
+		{
+			bHasHover = true;
+			bHoverErase = !bAdd;
+			Landscape.BuildComponentOutline(Key, BrushOuterRing);
+		}
+		const bool bPressed = bMouseDown && !bPrevMouseDown;
+		bPrevMouseDown = bMouseDown;
+		if (bPressed && bValid)
+		{
+			const bool bDone = bAdd ? Landscape.AddComponentAt(Key) : Landscape.DeleteComponentAt(Key);
+			KRS_LOG(Info, "[LandscapeEdMode] {} component ({}, {}): {}", bAdd ? "Add" : "Delete", Key.X, Key.Y, bDone ? "ok" : "failed");
+		}
+		return true;
+	}
 
 	// 이번 획에서 처음 바뀌는 컴포넌트의 바꾸기 전 바이트 (높이·레이어 가중치가 모두 들어 있다)
 	void CaptureBeforeModify(ULandscapeComponent* Component)

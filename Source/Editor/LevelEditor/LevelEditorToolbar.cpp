@@ -28,7 +28,13 @@ namespace
 	}
 
 	// [아이콘][라벨][v] 드롭다운 버튼. 높이는 Play 그룹 버튼과 맞춘다.
+	bool DropdownButton(const char* Id, ImTextureID IconTexture, const char* Label);
 	bool DropdownButton(const char* Id, const char* Icon, const char* Label)
+	{
+		return DropdownButton(Id, ViewportToolbarWidgets::GetIcon(Icon), Label);
+	}
+
+	bool DropdownButton(const char* Id, ImTextureID IconTexture, const char* Label)
 	{
 		const float Height = EditorCommandUI::GetToolbarButtonSize().y;
 		const float IconSide = EditorStyle::Scale(20.0f);
@@ -43,8 +49,8 @@ namespace
 		ImDrawList* DL = ImGui::GetWindowDrawList();
 		const float CenterY = Pos.y + Height * 0.5f;
 		float X = Pos.x + Pad;
-		if (const ImTextureID Texture = ViewportToolbarWidgets::GetIcon(Icon); Texture != ImTextureID_Invalid)
-			DL->AddImage(Texture, { X, CenterY - IconSide * 0.5f }, { X + IconSide, CenterY + IconSide * 0.5f },
+		if (IconTexture != ImTextureID_Invalid)
+			DL->AddImage(IconTexture, { X, CenterY - IconSide * 0.5f }, { X + IconSide, CenterY + IconSide * 0.5f },
 				{ 0, 0 }, { 1, 1 }, EditorColor::TextSecondary);
 		X += IconSide;
 		const ImU32 TextColor = ImGui::GetColorU32(ImGuiCol_Text);
@@ -71,12 +77,53 @@ void FLevelEditorToolbar::Draw()
 
 	if (bOpen)
 	{
+		if (GetEditorMode && SetEditorMode)
+		{
+			DrawModeGroup();
+			ImGui::SameLine(0.0f, EditorStyle::Scale(16.0f));
+		}
 		DrawPlacementGroup();
 		ImGui::SameLine(0.0f, EditorStyle::Scale(16.0f));
 		DrawPlayGroup();
 	}
 	ImGui::EndChild();                  // Begin 결과와 관계없이 항상 EndChild
 	ImGui::PopStyleVar(2);
+}
+
+// UE 메인 툴바의 [아이콘] Selection Mode v. 고르면 엔진이 그 모드의 패널(Landscape)을 연다
+void FLevelEditorToolbar::DrawModeGroup()
+{
+	struct FModeEntry
+	{
+		const char* Label;
+		const char* IconFolder;
+		const char* IconName;
+		const char* Shortcut;
+	};
+	static constexpr FModeEntry Modes[] = {
+		{ "Selection Mode", "Viewport", "TransformMove", "Shift+1" },
+		{ "Landscape Mode", "Landscape", "Sculpt", "Shift+2" },
+	};
+	const int32 Current = std::clamp(GetEditorMode(), 0, static_cast<int32>(std::size(Modes)) - 1);
+	const FModeEntry& Entry = Modes[Current];
+
+	BeginToolbarGroup();
+	if (DropdownButton("##EditorMode", ViewportToolbarWidgets::GetIconAt(Entry.IconFolder, Entry.IconName), Entry.Label))
+		ImGui::OpenPopup("LevelEditorModePopup");
+	const EditorStyle::FPopupAnchor Anchor = EditorStyle::LastItemAnchor();
+	if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("LevelEditorModePopup"))
+		ImGui::SetTooltip("Editor mode");
+	EndToolbarGroup();
+
+	if (EditorStyle::BeginButtonPopup("LevelEditorModePopup", Anchor))
+	{
+		for (int32 i = 0; i < static_cast<int32>(std::size(Modes)); ++i)
+		{
+			if (ImGui::MenuItem(Modes[i].Label, Modes[i].Shortcut, i == Current))
+				SetEditorMode(i);
+		}
+		ImGui::EndPopup();
+	}
 }
 
 void FLevelEditorToolbar::DrawPlacementGroup()
