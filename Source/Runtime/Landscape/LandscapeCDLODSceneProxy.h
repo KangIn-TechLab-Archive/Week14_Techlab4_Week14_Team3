@@ -19,7 +19,7 @@ struct FLandscapeCDLODParams
 {
 	FMatrix LocalToWorld;
 	FMatrix NormalMatrix;
-	float Flags[4]{};          // x: bReceiveShadow, y: 레벨 디버그 색
+	float Flags[4]{};          // FPrimitiveSceneData::Flags와 같은 의미. x: bReceiveShadow, y: bReceiveDecal, z: 디버그 본(미사용), w: 레벨 디버그 색
 	int32 HeightmapSize[4]{};  // xy: 하이트맵 텍셀 수
 	float GridParams[4]{};     // x: 그리드 쿼드 수, y: ComponentSizeQuads
 };

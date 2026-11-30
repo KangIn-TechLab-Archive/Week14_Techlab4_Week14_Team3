@@ -29,7 +29,7 @@ FVFIntermediates VF_GetIntermediates(FVertexFactoryInput Input, float4x4 World, 
     const float3 LocalPos = float3(float2(Texel), H);
     const float2 UV = float2(Texel) / CDLODGridParams.y;
 
-    const float4 Color = CDLODFlags.y > 0.5f
+    const float4 Color = CDLODFlags.w > 0.5f
         ? float4(GCDLODLevelColors[min(Level, 7u)], 1.0f)
         : float4(1.0f, 1.0f, 1.0f, 1.0f);
     return VF_LocalToWorld(LocalPos, N, float4(T, 1), UV, Color, World, NormalMatrix);

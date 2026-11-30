@@ -148,7 +148,8 @@ void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View,
 	Params.LocalToWorld = GetLocalToWorld();
 	Params.NormalMatrix = GetWorldToLocal().GetTransposed();
 	Params.Flags[0] = bReceiveShadow ? 1.0f : 0.0f;
-	Params.Flags[1] = bDebugLevelColor ? 1.0f : 0.0f;
+	Params.Flags[1] = bReceivesDecals ? 1.0f : 0.0f;
+	Params.Flags[3] = bDebugLevelColor ? 1.0f : 0.0f;
 	Params.HeightmapSize[0] = HeightmapSize.X;
 	Params.HeightmapSize[1] = HeightmapSize.Y;
 	Params.GridParams[0] = static_cast<float>(GridQuads);
