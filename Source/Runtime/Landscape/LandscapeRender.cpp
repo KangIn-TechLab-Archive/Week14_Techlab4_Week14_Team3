@@ -620,14 +620,21 @@ void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOut
     InOutLOD = static_cast<uint8>(std::clamp(static_cast<int32>(SectionLOD), 0, LastLODIndex));
 }
 
-void FLandscapeSceneProxy::DrawSectionPerimeter() const
+void FLandscapeSceneProxy::DrawSectionSelection(bool bWireframe) const
 {
     if (!SharedBuffers || !VertexFactory.IsValid()) return;
     const int32 LOD = std::clamp(static_cast<int32>(CachedParams.SectionLOD), 0, LastLODIndex);
-    const uint32 First = SharedBuffers->GetLODFirstIndex(LOD) + SharedBuffers->GetLODIndexCount(LOD);
-    const int32 Quads = (SharedBuffers->GetSubsectionSizeVerts() >> LOD) - 1;
+    const uint32 First = SharedBuffers->GetLODFirstIndex(LOD);
+    const uint32 TriangleIndexCount = SharedBuffers->GetLODIndexCount(LOD);
+    const int32 BaseVertex = SharedBuffers->GetLODVertexOffset(LOD);
     VertexFactory.Bind();
-    RenderCommand::DrawIndexed(4 * Quads + 1, First, SharedBuffers->GetLODVertexOffset(LOD));
+    if (bWireframe)
+    {
+        RenderCommand::DrawIndexed(TriangleIndexCount, First, BaseVertex);
+        return;
+    }
+    const int32 Quads = (SharedBuffers->GetSubsectionSizeVerts() >> LOD) - 1;
+    RenderCommand::DrawIndexed(4 * Quads + 1, First + TriangleIndexCount, BaseVertex);
 }
 
 float FLandscapeSceneProxy::ComputeFractionalLOD(const FViewContext& View) const
