@@ -88,11 +88,14 @@ void UCharacterMovementComponent::PerformMovement(
 	}
 
 	// 루트 모션은 회전까지 직접 정하므로 PhysicsRotation을 하지 않는다
+	const FVector WalkStart = UpdatedComponent->GetWorldLocation();
 	const bool bRootMotion = ApplyRootMotion(DeltaTime);
 	if (!bRootMotion)
 		PhysWalking(DeltaTime, PathSpeedLimit);
 
-	MaintainFloor();
+	MaintainFloor(WalkStart);
+	if (IsMovingOnGround())
+		Velocity.Z = 0.0f;
 
 	if (!bRootMotion)
 		PhysicsRotation(DeltaTime);
@@ -168,7 +171,7 @@ void UCharacterMovementComponent::PhysFalling(float DeltaTime)
 		if (Gap <= FallDistance)
 		{
 			MoveUpdatedComponent(FVector(0.0f, 0.0f, -Gap), Rotation, false, nullptr);
-			if (IsWalkable(Floor))
+			if (IsWalkableRayFloor(Floor))
 			{
 				ProcessLanded(Floor);
 			}
@@ -180,7 +183,7 @@ void UCharacterMovementComponent::PhysFalling(float DeltaTime)
 				SafeMoveWithSlide(Slide, Rotation);
 				const float IntoSurface = Velocity.Dot(Floor.ImpactNormal);
 				if (IntoSurface < 0.0f)
-					Velocity -= Floor.ImpactNormal * IntoSurface;
+					Velocity = ComputeSlideVector(Velocity, 1.0f, Floor.ImpactNormal, Floor);
 			}
 			return;
 		}
@@ -189,7 +192,7 @@ void UCharacterMovementComponent::PhysFalling(float DeltaTime)
 	MoveUpdatedComponent(FVector(0.0f, 0.0f, DeltaZ), Rotation, false, nullptr);
 }
 
-void UCharacterMovementComponent::MaintainFloor()
+void UCharacterMovementComponent::MaintainFloor(const FVector& WalkStart)
 {
 	if (UsesPhysXGroundMovement())
 	{
@@ -200,7 +203,27 @@ void UCharacterMovementComponent::MaintainFloor()
 	if (!CanUseFloor()) return;
 
 	FHitResult Floor;
-	if (FindFloor(MaxStepHeight * CmToWorld, Floor) && IsWalkable(Floor))
+	const float ExtraDistance = MaxStepHeight * CmToWorld;
+	bool bHasFloor = FindFloor(ExtraDistance, Floor);
+	if (bHasFloor && !Floor.bStartPenetrating && !IsWalkableRayFloor(Floor) &&
+		Floor.Distance < GetCapsuleHalfHeight() && Floor.ImpactNormal.Z > KINDA_SMALL_NUMBER)
+	{
+		// 구 sweep이 허용한 보행 변위 중 급경사 안쪽으로 들어간 수평 성분만 되돌린다.
+		const FVector Downhill = FVector(Floor.ImpactNormal.X, Floor.ImpactNormal.Y, 0).GetSafeNormal();
+		const FVector WalkDelta = UpdatedComponent->GetWorldLocation() - WalkStart;
+		const float IntoSlope = WalkDelta.Dot(Downhill);
+		if (IntoSlope < -KINDA_SMALL_NUMBER)
+		{
+			FVector Correction = Downhill * -IntoSlope;
+			Correction.Z = -std::max(WalkDelta.Z, 0.0f); // 같은 이동의 slide가 만든 상승도 취소한다.
+			MoveUpdatedComponent(Correction, UpdatedComponent->GetWorldRotation(), true, nullptr);
+			const float InwardSpeed = Velocity.Dot(Downhill);
+			if (InwardSpeed < 0.0f)
+				Velocity -= Downhill * InwardSpeed;
+			bHasFloor = FindFloor(ExtraDistance, Floor);
+		}
+	}
+	if (bHasFloor && IsWalkableRayFloor(Floor))
 	{
 		// 경사·계단을 따라 발을 바닥에 붙인다. 묻혀 있으면 위로 올린다
 		const float Gap = Floor.Distance - GetCapsuleHalfHeight();
@@ -217,7 +240,7 @@ void UCharacterMovementComponent::MaintainFloor()
 	}
 }
 
-bool UCharacterMovementComponent::IsWalkable(const FHitResult& Hit) const
+bool UCharacterMovementComponent::IsWalkableRayFloor(const FHitResult& Hit) const
 {
 	return Hit.bBlockingHit && !Hit.bStartPenetrating && Hit.ImpactNormal.Z > KINDA_SMALL_NUMBER &&
 		Hit.ImpactNormal.Z >= std::clamp(WalkableFloorZ, 0.0f, 1.0f);
@@ -427,6 +450,20 @@ void UCharacterMovementComponent::CalcVelocity(float DeltaTime, float Friction, 
 	Velocity = Velocity * (NewSpeed / Speed);
 }
 
+FVector UCharacterMovementComponent::ComputeSlideVector(const FVector& Delta, float Time, const FVector& Normal, const FHitResult& Hit) const
+{
+	const FVector Slide = Super::ComputeSlideVector(Delta, Time, Normal, Hit);
+	const float IntendedZ = Delta.Z * Time;
+	if (!IsFalling() || Slide.Z <= 0.0f || Slide.Z <= IntendedZ + KINDA_SMALL_NUMBER)
+		return Slide;
+
+	// UE HandleSlopeBoosting: 원래 상승량만 허용하고, 남은 수평 성분은 면을 따라 보낸다.
+	const FVector Limited = IntendedZ > 0.0f ? Slide * (IntendedZ / Slide.Z) : FVector::ZeroVector;
+	const FVector RemainderXY(Slide.X - Limited.X, Slide.Y - Limited.Y, 0.0f);
+	const FVector NormalXY = FVector(Normal.X, Normal.Y, 0.0f).GetSafeNormal();
+	return Limited + Super::ComputeSlideVector(RemainderXY, 1.0f, NormalXY, Hit);
+}
+
 void UCharacterMovementComponent::SafeMoveWithSlide(const FVector& Delta, const FRotator& NewRotation)
 {
 	FHitResult Hit(1.0f);
@@ -439,7 +476,8 @@ void UCharacterMovementComponent::SafeMoveWithSlide(const FVector& Delta, const 
 	// 벽으로 들어가는 속도 성분을 없애고 남은 이동을 표면을 따라 한 번 더 시도한다
 	const FVector Normal = Hit.Normal;
 	const float VDotN = Velocity.Dot(Normal);
-	if (VDotN < 0.0f) Velocity = Velocity - Normal * VDotN;
+	if (VDotN < 0.0f)
+		Velocity = IsFalling() ? ComputeSlideVector(Velocity, 1.0f, Normal, Hit) : Velocity - Normal * VDotN;
 
 	const FVector Slide = ComputeSlideVector(Delta, 1.0f - Hit.Time, Normal, Hit);
 	if (Slide.SizeSquared() > SMALL_NUMBER)
