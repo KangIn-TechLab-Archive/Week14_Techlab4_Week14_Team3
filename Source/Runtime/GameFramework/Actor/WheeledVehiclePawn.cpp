@@ -199,13 +199,9 @@ namespace
 		return CachedWave;
 	}
 
-	UParticleSystem* GetOrCreateTireSmokeTemplate()
+	void BuildTireSmokeTemplate(UParticleSystem& System)
 	{
-		static UParticleSystem* CachedSys = nullptr;
-		if (CachedSys) return CachedSys;
-
-		CachedSys = NewObject<UParticleSystem>(nullptr);
-		UParticleEmitter* Emitter = NewObject<UParticleEmitter>(CachedSys);
+		UParticleEmitter* Emitter = NewObject<UParticleEmitter>(&System);
 		UParticleLODLevel* LODLevel = NewObject<UParticleLODLevel>(Emitter);
 		LODLevel->SetLevel(0);
 
@@ -262,8 +258,7 @@ namespace
 		LODLevel->UpdateModuleLists();
 		Emitter->AddLODLevel(LODLevel);
 		Emitter->Build();
-		CachedSys->AddEmitter(Emitter);
-		return CachedSys;
+		System.AddEmitter(Emitter);
 	}
 }
 
@@ -1085,7 +1080,7 @@ void AWheeledVehiclePawn::StopVehicleAudio()
 
 void AWheeledVehiclePawn::InitVehicleParticles()
 {
-	UParticleSystem* SmokeSys = GetOrCreateTireSmokeTemplate();
+	UParticleSystem* SmokeSys = UAssetManager::GetOrCreateBuiltinParticleSystem("VehicleTireSmoke", BuildTireSmokeTemplate);
 
 	if (TireSmokeRL && SmokeSys)
 	{
