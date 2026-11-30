@@ -372,6 +372,8 @@ void FSceneRenderer::RenderShadowDepthMaps(FRenderer* Renderer, FTexture2DArray*
 		DynamicShadowCommands.Reset();
 		RenderData.VisibleShadowCommands.Reset();
 
+		ShadowViewContext.ShadowCasterFrustum = &Shadow.CasterFrustum;
+
 		bool bHasDynamic = false;
 		for (FPrimitiveSceneProxy* Proxy : Shadow.DynamicSubjectPrimitives)
 		{

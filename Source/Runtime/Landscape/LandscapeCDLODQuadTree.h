@@ -7,6 +7,8 @@
 #include "Math/IntPoint.h"
 #include "Math/Matrix.h"
 
+inline constexpr int32 LandscapeCDLODMaxLevels = 16;
+
 struct FLandscapeCDLODNode
 {
 	uint16 OriginX = 0;
@@ -51,7 +53,7 @@ private:
 
 	bool SelectNode(const FLandscapeCDLODSelectParams& Params, int32 Level, int32 NX, int32 NY, uint32 PlaneMask, TArray<FLandscapeCDLODNode>& OutNodes) const;
 
-	void AddQuadrants(const FLandscapeCDLODSelectParams& Params, int32 Level, int32 NX, int32 NY, uint32 Mask, TArray<FLandscapeCDLODNode>& OutNodes) const;
+	void AddQuadrants(const FLandscapeCDLODSelectParams& Params, int32 Level, int32 NX, int32 NY, uint32 Mask, uint32 PlaneMask, TArray<FLandscapeCDLODNode>& OutNodes) const;
 
 	TArray<FLevel> Levels;
 	int32 SizeX = 0;

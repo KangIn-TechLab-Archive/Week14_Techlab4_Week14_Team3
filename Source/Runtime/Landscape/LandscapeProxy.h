@@ -112,6 +112,8 @@ public:
 	ULandscapeCDLODComponent* CDLODComponent = nullptr;
 	UPROPERTY(EditAnywhere)
 	float CDLODLOD0Range = 0.0f;
+	UPROPERTY(EditAnywhere, meta=(ClampMin=0.5, ClampMax=0.95, Delta=0.01))
+	float CDLODMorphStartRatio = 0.7f;
 	UPROPERTY(EditAnywhere)
 	bool bCDLODDebugLevelColor = true;
 	UPROPERTY(EditAnywhere)

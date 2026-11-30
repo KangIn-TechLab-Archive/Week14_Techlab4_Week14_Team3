@@ -10,6 +10,7 @@
 #include "Render/RenderCommand.h"
 #include "Render/MeshBatch.h"
 #include <algorithm>
+#include <cstring>
 
 FLandscapeCDLODSceneProxy::FLandscapeCDLODSceneProxy(ULandscapeCDLODComponent* InComponent)
 	: FPrimitiveSceneProxy(InComponent)
@@ -21,6 +22,7 @@ FLandscapeCDLODSceneProxy::FLandscapeCDLODSceneProxy(ULandscapeCDLODComponent* I
 	ComponentSizeQuads = Landscape->ComponentSizeQuads;
 	HeightmapSize = Landscape->GetHeightmapSize();
 	LOD0Range = Landscape->CDLODLOD0Range;
+	MorphStartRatio = std::clamp(Landscape->CDLODMorphStartRatio, 0.5f, 0.95f);
 	bDebugLevelColor = Landscape->bCDLODDebugLevelColor;
 
 	GridQuads = std::max(ComponentSizeQuads / 2, 1);
@@ -30,13 +32,14 @@ FLandscapeCDLODSceneProxy::FLandscapeCDLODSceneProxy(ULandscapeCDLODComponent* I
 	const uint32 QuadrantsY = static_cast<uint32>((HeightmapSize.Y - 1 + GridQuads - 1) / GridQuads);
 	MaxNodes = QuadrantsX * QuadrantsY;
 
-	ParamsBuffer = RenderCommand::CreateConstantBuffer(sizeof(FLandscapeCDLODParams));
+	assert(!Tree || Tree->GetNumLevels() <= LandscapeCDLODMaxLevels);
 
 	for (FPassData& Pass : Passes)
 	{
 		Pass.NodeBuffer = RenderCommand::CreateDynamicVertexBuffer(MaxNodes * sizeof(FLandscapeCDLODNode), sizeof(FLandscapeCDLODNode));
+		Pass.ParamsBuffer = RenderCommand::CreateConstantBuffer(sizeof(FLandscapeCDLODParams));
 		Pass.VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(),
-			Landscape->GetHeightMap(), Landscape->GetNormalMap(), ParamsBuffer.get());
+			Landscape->GetHeightMap(), Landscape->GetNormalMap(), Pass.ParamsBuffer.get());
 		Pass.VertexFactory.InitInstances(Pass.NodeBuffer.get());
 	}
 
@@ -61,20 +64,52 @@ bool FLandscapeCDLODSceneProxy::IsSelectionFrozen() const
 	return Landscape && Landscape->bCDLODFreezeSelection;
 }
 
-void FLandscapeCDLODSceneProxy::UpdateSelection(const FViewContext& View, FPassData& Pass, bool bCullFrustum) const
+void FLandscapeCDLODSceneProxy::BuildMorphTable(const TArray<float>& InRanges, float (&OutMorph)[LandscapeCDLODMaxLevels][4]) const
+{
+	for (auto& Entry : OutMorph)
+	{
+		Entry[0] = 0.0f;
+		Entry[1] = 0.0f; 
+		Entry[2] = 0.0f;
+		Entry[3] = 0.0f;
+	}
+
+	const int32 NumLevels = std::min<int32>(InRanges.Num(), LandscapeCDLODMaxLevels);
+	for (int32 L = 0; L < NumLevels; ++L)
+	{
+		if (InRanges[L] == FLT_MAX)
+		{
+			continue;
+		}
+
+		const float E = InRanges[L] * 0.99f;
+		const float S = L == 0 ? FMath::Lerp(0.0f, InRanges[0], MorphStartRatio) : FMath::Lerp(InRanges[L - 1], InRanges[L], MorphStartRatio);
+		OutMorph[L][0] = S;
+		OutMorph[L][1] = S == E ? 0.0f : 1.0f / (E - S);
+	}
+}
+
+void FLandscapeCDLODSceneProxy::UpdateSelection(const FViewContext& View, const FVector& CameraPosition, FPassData& Pass) const
 {
 	Tree->ComputeRanges(GetLocalToWorld(), LOD0Range, Ranges);
+	BuildMorphTable(Ranges, Pass.Morph);
 
 	FFrustumPlanes Planes{};
-	if (bCullFrustum)
+	const FFrustumPlanes* CullFrustum = nullptr;
+	if (View.bShadowPass)
+	{
+		CullFrustum = IsSelectionFrozen() ? nullptr : View.ShadowCasterFrustum;
+	}
+	else
 	{
 		Planes = ExtractFrustumPlanes(View.ViewProjection);
+		CullFrustum = &Planes;
 	}
 
 	FLandscapeCDLODSelectParams Params;
 	Params.LocalToWorld = GetLocalToWorld();
-	Params.CameraPosition = View.CameraPosition;
-	Params.Frustum = bCullFrustum ? &Planes : nullptr;
+	Params.CameraPosition = CameraPosition;
+	Params.Frustum = CullFrustum;
 	Params.Ranges = Ranges.GetData();
 	Params.GridQuads = GridQuads;
 
@@ -86,7 +121,7 @@ void FLandscapeCDLODSceneProxy::UpdateSelection(const FViewContext& View, FPassD
 		RenderCommand::UpdateBufferData(Pass.NodeBuffer.get(), Pass.Nodes.GetData(),
 			static_cast<uint32>(Pass.Nodes.Num() * sizeof(FLandscapeCDLODNode)));
 	}
-	Pass.LastCameraPosition = View.CameraPosition;
+	Pass.LastCameraPosition = CameraPosition;
 	Pass.bValid = true;
 }
 
@@ -124,14 +159,19 @@ void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View,
 		return;
 	}
 
-	const bool bSameCamera = Pass.LastCameraPosition.X == View.CameraPosition.X
-		&& Pass.LastCameraPosition.Y == View.CameraPosition.Y
-		&& Pass.LastCameraPosition.Z == View.CameraPosition.Z;
-	const bool bReuse = Pass.bValid && (IsSelectionFrozen() || (PassId == Pass_Shadow && bSameCamera));
-	if (!bReuse)
+	const bool bFrozen = IsSelectionFrozen();
+	if (PassId == Pass_Main)
 	{
-		// 섀도우는 화면 밖 캐스터도 그려야 하므로 카메라 프러스텀으로 컬링하지 않는다
-		UpdateSelection(View, Pass, PassId == Pass_Main);
+		if (!(Pass.bValid && bFrozen))
+		{
+			UpdateSelection(View, View.CameraPosition, Pass);
+		}
+	}
+	else
+	{
+		const FPassData& MainPass = Passes[Pass_Main];
+		const FVector SelectionCamera = (bFrozen && MainPass.bValid) ? MainPass.LastCameraPosition : View.CameraPosition;
+		UpdateSelection(View, SelectionCamera, Pass);
 	}
 
 	if (PassId == Pass_Main && View.ViewIndex == 0)
@@ -154,7 +194,11 @@ void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View,
 	Params.HeightmapSize[1] = HeightmapSize.Y;
 	Params.GridParams[0] = static_cast<float>(GridQuads);
 	Params.GridParams[1] = static_cast<float>(ComponentSizeQuads);
-	RenderCommand::UpdateBufferData(ParamsBuffer.get(), &Params, sizeof(Params));
+	Params.CameraPos[0] = Pass.LastCameraPosition.X;
+	Params.CameraPos[1] = Pass.LastCameraPosition.Y;
+	Params.CameraPos[2] = Pass.LastCameraPosition.Z;
+	std::memcpy(Params.Morph, Pass.Morph, sizeof(Params.Morph));
+	RenderCommand::UpdateBufferData(Pass.ParamsBuffer.get(), &Params, sizeof(Params));
 
 	FMeshBatch& Batch = Collector.AddMeshDefaulted();
 	Batch.VertexFactory = &Pass.VertexFactory;

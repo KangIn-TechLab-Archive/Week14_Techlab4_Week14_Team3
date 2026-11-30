@@ -227,6 +227,7 @@ struct FViewContext
 	bool bShowParticles = true;
 	float CameraDepth = 0.0f;
 	FMatrix ViewProjection = FMatrix::Identity;
+	const FFrustumPlanes* ShadowCasterFrustum = nullptr;
 
 	void Prepare()
 	{

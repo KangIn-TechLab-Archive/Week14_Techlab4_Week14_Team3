@@ -154,26 +154,25 @@ bool FLandscapeCDLODQuadTree::SelectNode(const FLandscapeCDLODSelectParams& Para
 	{
 		return true;
 	}
+
 	const FBox World = Local.GetWorldAABB(Params.LocalToWorld);
 
+	if (Params.Frustum && PlaneMask != 0
+		&& ClassifyBoxInFrustum(World, *Params.Frustum, PlaneMask) == EFrustumTest::Outside)
+	{
+		return true;
+	}
+
+	const float DistSq = DistSqPointBox(Params.CameraPosition, World);
 	const float R = Params.Ranges[Level];
-	if (DistSqPointBox(Params.CameraPosition, World) > R * R)
+	if (DistSq > R * R)
 	{
 		return false;
 	}
 
-	if (Params.Frustum)
+	if (Level == 0 || DistSq > Params.Ranges[Level - 1] * Params.Ranges[Level - 1])
 	{
-		const EFrustumTest FrustumResult = ClassifyBoxInFrustum(World, *Params.Frustum, PlaneMask);
-		if (FrustumResult == EFrustumTest::Outside)
-		{
-			return true;
-		}
-	}
-
-	if (Level == 0 || DistSqPointBox(Params.CameraPosition, World) > Params.Ranges[Level - 1] * Params.Ranges[Level - 1])
-	{
-		AddQuadrants(Params, Level, NX, NY, 0xF, OutNodes);
+		AddQuadrants(Params, Level, NX, NY, 0xF, PlaneMask, OutNodes);
 		return true;
 	}
 
@@ -181,14 +180,14 @@ bool FLandscapeCDLODQuadTree::SelectNode(const FLandscapeCDLODSelectParams& Para
 	{
 		if (!SelectNode(Params, Level - 1, NX * 2 + (i & 1), NY * 2 + (i >> 1), PlaneMask, OutNodes))
 		{
-			AddQuadrants(Params, Level, NX, NY, 1u << i, OutNodes);
+			AddQuadrants(Params, Level, NX, NY, 1u << i, PlaneMask, OutNodes);
 		}
 	}
 
 	return true;
 }
 
-void FLandscapeCDLODQuadTree::AddQuadrants(const FLandscapeCDLODSelectParams& Params, int32 Level, int32 NX, int32 NY, uint32 Mask, TArray<FLandscapeCDLODNode>& OutNodes) const
+void FLandscapeCDLODQuadTree::AddQuadrants(const FLandscapeCDLODSelectParams& Params, int32 Level, int32 NX, int32 NY, uint32 Mask, uint32 PlaneMask, TArray<FLandscapeCDLODNode>& OutNodes) const
 {
 	const int32 NodeQuads = GetNodeQuads(Level);
 	const int32 QuadrantQuads = Params.GridQuads << Level;
@@ -204,6 +203,33 @@ void FLandscapeCDLODQuadTree::AddQuadrants(const FLandscapeCDLODSelectParams& Pa
 		{
 			continue;
 		}
+
+		if (Params.Frustum && PlaneMask != 0)
+		{
+			FBox Local;
+			if (Level > 0)
+			{
+				if (!GetNodeBox(Level - 1, NX * 2 + (i & 1), NY * 2 + (i >> 1), Local))
+				{
+					continue;
+				}
+			}
+			else
+			{
+				GetNodeBox(0, NX, NY, Local);
+				Local.Min.X = static_cast<float>(OX);
+				Local.Min.Y = static_cast<float>(OY);
+				Local.Max.X = std::min(Local.Max.X, static_cast<float>(OX + QuadrantQuads));
+				Local.Max.Y = std::min(Local.Max.Y, static_cast<float>(OY + QuadrantQuads));
+			}
+
+			uint32 QuadrantMask = PlaneMask; // 쿼드런트마다 따로 줄어들어야 한다
+			if (ClassifyBoxInFrustum(Local.GetWorldAABB(Params.LocalToWorld), *Params.Frustum, QuadrantMask) == EFrustumTest::Outside)
+			{
+				continue;
+			}
+		}
+
 		OutNodes.Add({ static_cast<uint16>(OX), static_cast<uint16>(OY), static_cast<uint16>(Level), 0 });
 	}
 }
