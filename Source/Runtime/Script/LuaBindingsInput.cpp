@@ -10,6 +10,7 @@
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/PlayerController.h"
 #include "Camera/CameraShakeBase.h"
+#include "PHysics/PhysScene.h"
 
 namespace
 {
@@ -201,6 +202,27 @@ namespace LuaBindingsDetail
 				}
 
 				return Hit.ImpactPoint;
+			});
+
+		Lua.set_function("RaycastGround",
+			[](sol::this_environment Env, sol::this_state State,
+				const FVector& Origin, const FVector& Direction, float MaxDistance)
+			-> sol::object
+			{
+				sol::state_view LuaState(State);
+				AActor* Owner = OwnerFromEnv(Env);
+				UWorld* World = Owner ? Owner->GetWorld() : nullptr;
+				FPhysScene* PhysScene = World ? World->GetPhysicsScene() : nullptr;
+
+				FGroundRaycastHit Hit;
+				if (!PhysScene || !PhysScene->RaycastGround(Origin, Direction, MaxDistance, Hit))
+					return sol::make_object(LuaState, sol::lua_nil);
+
+				sol::table Result = LuaState.create_table();
+				Result["Position"] = Hit.Position;
+				Result["Normal"] = Hit.Normal;
+				Result["Distance"] = Hit.Distance;
+				return sol::make_object(LuaState, Result);
 			});
 
 		// Tick(dt)의 dt를 쓰는 게 원칙. 코루틴처럼 dt를 못 받는 곳에서만 쓴다

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "PawnMovementComponent.h"
+
+#include <optional>
+
 #include "CharacterMovementComponent.generated.h"
 
 // UE EMovementMode의 일부
@@ -55,6 +58,12 @@ public:
 	// 걷는 중 이 높이(cm)까지는 바닥을 따라 내려가고, 더 떨어지면 Falling이 된다
 	UPROPERTY(EditAnywhere)
 	float MaxStepHeight = 45.0f;
+	UPROPERTY(EditAnywhere)
+	float WalkableFloorAngle = 45.0f; // degrees
+
+	UPROPERTY(EditAnywhere)
+	bool bUsePhysXGroundMovement = false;
+
 	// 낙하 속도 상한 (cm/s)
 	UPROPERTY(EditAnywhere)
 	float TerminalVelocity = 4000.0f;
@@ -72,22 +81,28 @@ public:
 	void Launch(const FVector& LaunchVelocity);
 	bool IsLaunchActive() const { return bLaunchActive; }
 	void StopMovementImmediately() override;
+	std::optional<FVector> GetNavigationFeetLocation() const;
+	float GetWalkableFloorAngle() const;
+	bool IsWalkable(const FHitResult& Hit) const;
 
 protected:
 	// UE: 입력 벡터를 가속도로 바꾼 뒤 PerformMovement
-	void ControlledCharacterMove(const FVector& InputVector, float DeltaTime);
+	void ControlledCharacterMove(
+		const FVector& InputVector, 
+		float DeltaTime,
+		std::optional<float> PathSpeedLimit);
 	// 걷기 중에는 Z 입력을 버린다
 	FVector ConstrainInputAcceleration(const FVector& InputAcceleration) const;
 	// 크기 1 이하로 자른 입력 × MaxAcceleration
 	FVector ScaleInputAcceleration(const FVector& InputAcceleration) const;
 
-	void PerformMovement(float DeltaTime);
+	void PerformMovement(float DeltaTime, std::optional<float> PathSpeedLimit);
 	// UE: 메시에 루트 모션이 있으면 입력 대신 그 이동량으로 Actor를 옮긴다. 적용했으면 true
 	bool ApplyRootMotion(float DeltaTime);
 	void CalcVelocity(float DeltaTime, float Friction, float BrakingDeceleration);
 
 	// Walking: 수평 이동
-	void PhysWalking(float DeltaTime);
+	void PhysWalking(float DeltaTime, std::optional<float> PathSpeedLimit);
 	// Falling: 공중 제어 + 중력. 바닥에 닿으면 착지
 	void PhysFalling(float DeltaTime);
 	// 걷는 중 이동이 끝난 뒤 바닥에 발을 붙인다. 바닥이 없으면 Falling
@@ -107,6 +122,28 @@ protected:
 	void PhysicsRotation(float DeltaTime);
 	// 가속 방향의 회전. 가속이 없으면 현재 회전 유지
 	FRotator ComputeOrientToMovementRotation(const FRotator& CurrentRotation) const;
+
+	bool UsesPhysXGroundMovement() const;
+	float GetStepHeightWorld() const;
+
+	bool SweepGroundCapsule(
+		const FVector& Start, const FVector& Delta, FHitResult& OutHit) const;
+
+	bool FindGeometryFloor(
+		const FVector& Center, float Distance, FHitResult& OutFloor) const;
+
+	bool MoveWithGeometrySweep(
+		const FVector& Delta, const FRotator& Rotation, FHitResult& OutHit);
+
+	bool TryGeometryStepUp(
+		const FVector& RemainingHorizontal, const FHitResult& OldFloor,
+		const FRotator& Rotation);
+
+	void MoveAlongGeometryFloor(
+		const FVector& HorizontalDelta, const FRotator& Rotation);
+
+	void MaintainGeometryFloor();
+	void MoveInAirWithGeometry(const FVector& Delta, const FRotator& Rotation);
 
 	FVector Acceleration;
 	ECharacterMovementMode MovementMode = ECharacterMovementMode::Walking;

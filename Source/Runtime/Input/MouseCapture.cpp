@@ -6,8 +6,12 @@ HWND FMouseCapture::mWindow{};
 RECT FMouseCapture::mBounds{};
 POINT FMouseCapture::mRestorePosition{};
 int FMouseCapture::mVisibilityAdjustments{};
+HWND FMouseCapture::mRightPressWindow{};
+POINT FMouseCapture::mRightPressPosition{};
 
-bool FMouseCapture::Update(HWND Window, const RECT& Bounds, bool Enabled)
+bool FMouseCapture::Update(
+	HWND Window, const RECT& Bounds, bool Enabled,
+	bool bRestoreRightPress)
 {
 	if (!Enabled || !Window || !::IsWindow(Window) || ::GetForegroundWindow() != Window || ::IsIconic(Window) || Bounds.right <= Bounds.left || Bounds.bottom <= Bounds.top)
 	{
@@ -25,6 +29,14 @@ bool FMouseCapture::Update(HWND Window, const RECT& Bounds, bool Enabled)
 		mWindow = Window;
 		mBounds = Bounds;
 		::GetCursorPos(&mRestorePosition);
+
+		if (bRestoreRightPress && mRightPressWindow == Window &&
+			FInputSystem::IsMousePressed(EMouseButton::Right) &&
+			::PtInRect(&Bounds, mRightPressPosition))
+		{
+			mRestorePosition = mRightPressPosition;
+		}
+
 		FInputSystem::SetRelativeMouseMode(true);
 		int Visibility{ ::ShowCursor(FALSE) };
 		mVisibilityAdjustments = 1;
@@ -48,6 +60,12 @@ bool FMouseCapture::Update(HWND Window, const RECT& Bounds, bool Enabled)
 	}
 	::SetCursor(nullptr);
 	return true;
+}
+
+void FMouseCapture::RecordRightPress(HWND window, POINT ScreenPosition)
+{
+	mRightPressWindow = window;
+	mRightPressPosition = ScreenPosition;
 }
 
 void FMouseCapture::Release(HWND Window)

@@ -6,7 +6,6 @@
 
 class FRenderer;
 class UWorld;
-struct FNavMeshBuildDebugOverlay;
 
 class FLineBatcher
 {
@@ -24,7 +23,10 @@ public:
 
 	// 로컬 AABB의 모서리를 각각 월드로 옮겨 그린다. 회전이 살아있는 OBB가 된다.
 	void AddOrientedBox(const FBox& LocalBox, const FMatrix& WorldMatrix, const FVector4& Color);
-	void AddPath(const TArray<FVector>& Points, const FVector4& Color);
+	void AddPath(
+		const TArray<FVector>& Points,
+		const FVector4& Color,
+		const FVector& Offset = FVector::ZeroVector);
 
 	// 밑면 중심에서 꼭짓점으로 향하는 사각뿔의 모서리를 그립니다.
 	void AddPyramid(const FVector& BaseCenter, const FVector& Tip, float HalfWidth, const FVector4& Color);
@@ -33,19 +35,13 @@ public:
 
 	void Flush();
 	void OnRender(const FMatrix& ViewProjection);
+	void OnRender(const FMatrix& ViewProjection, EDepthStencilState DepthState);
 	// 꺼 두면 다른 물체에 가려지지 않고 항상 위에 그린다 (디버그 표시용)
 	void SetDepthTest(bool bEnable, bool bWriteDepth = true)
 	{
 		PipelineState.DepthStencilState = !bEnable ? EDepthStencilState::Disabled :
 			(bWriteDepth ? EDepthStencilState::Default : EDepthStencilState::ReadOnly);
 	}
-
-	void DrawNavigation(const TArray<FVector>& Faces,
-		const TArray<FVector>& Boudaries,
-		const FMatrix& ViewProjection);
-
-	void DrawNavigationBuildDebug(const FNavMeshBuildDebugOverlay& Overlay,
-		const FMatrix& ViewProjection);
 
 private:
 	FRenderer* Renderer;

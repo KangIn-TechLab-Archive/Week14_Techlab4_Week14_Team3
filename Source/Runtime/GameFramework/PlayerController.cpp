@@ -14,6 +14,7 @@
 #include <cstring>
 #include "GameFramework/DefaultPawn.h"
 #include "GameFramework/Actor/WheeledVehiclePawn.h"
+#include "Components/PathFollowingComponent.h"
 
 APlayerController::APlayerController()
 	: ControlRotation(FRotator::Identitiy)
@@ -24,7 +25,9 @@ APlayerController::APlayerController()
 void APlayerController::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
-	ProcessPlayerInput(DeltaTime);
+
+	if (!UsesFreeCursorInput())
+		ProcessPlayerInput(DeltaTime);
 }
 
 void APlayerController::ProcessPlayerInput(float DeltaTime)
@@ -39,6 +42,26 @@ void APlayerController::ProcessPlayerInput(float DeltaTime)
 		static_cast<float>(bKeyDown[static_cast<int32>(EKeyCode::S)]);
 	const float Right = static_cast<float>(bKeyDown[static_cast<int32>(EKeyCode::D)]) -
 		static_cast<float>(bKeyDown[static_cast<int32>(EKeyCode::A)]);
+
+	if (UsesFreeCursorInput())
+	{
+		const bool bManualMoveRequested =
+			IsKeyDown(static_cast<int32>(EKeyCode::W)) || 
+			IsKeyDown(static_cast<int32>(EKeyCode::A)) || 
+			IsKeyDown(static_cast<int32>(EKeyCode::S)) || 
+			IsKeyDown(static_cast<int32>(EKeyCode::D));
+
+		if (bManualMoveRequested)
+		{
+			if (ACharacter* Character = Cast<ACharacter>(PossessedPawn))
+			{
+				if (UPathFollowingComponent* Follower = Character->GetPathFollowingComponent())
+					Follower->CancelMove();
+			}
+		}
+	}
+
+
 	
 	PossessedPawn->AddControllerYawInput(MouseAxisX * LookSensitivity);
 	PossessedPawn->AddControllerPitchInput(MouseAxisY * LookSensitivity);
@@ -77,6 +100,7 @@ void APlayerController::Possess(APawn* InPawn)
 
 void APlayerController::UnPossess()
 {
+	SetPlayerMouseMode(EPlayerMouseMode::Default);
 	if (ATestCharacter* Character = Cast<ATestCharacter>(PossessedPawn))
 		Character->StopAim();
 	if (PossessedPawn) PossessedPawn->UnPossessed();
@@ -201,12 +225,14 @@ void APlayerController::InputKey(int32 Key, bool bDown)
 
 void APlayerController::InputAxis(EGameInputAxis Axis, float Delta)
 {
+	if (UsesFreeCursorInput() && !bRightDragLookActive) return;
 	if (Axis == EGameInputAxis::MouseX) MouseAxisX += Delta;
 	else if (Axis == EGameInputAxis::MouseY) MouseAxisY += Delta;
 }
 
 void APlayerController::ClearInputState()
 {
+	EndRightDragLook();
 	if (PossessedPawn)
 	{
 		if (ATestCharacter* Character = Cast<ATestCharacter>(PossessedPawn)) Character->StopAim();
@@ -234,14 +260,62 @@ void APlayerController::UpdateCameraManager(float DeltaTime)
 
 void APlayerController::SetCursorMode(ECursorMode Mode)
 {
+	if (Mode == ECursorMode::Locked && UsesFreeCursorInput())
+		SetPlayerMouseMode(EPlayerMouseMode::Default);
+
+	EndRightDragLook();
 	CursorMode = Mode;
 	MouseAxisX = MouseAxisY = 0.0f;
 	if (GEngine)
 		GEngine->SetGameMouseCapture(GetWorld(), Mode == ECursorMode::Locked);
 }
 
+void APlayerController::SetPlayerMouseMode(EPlayerMouseMode Mode)
+{
+	if (PlayerMouseMode == Mode)
+		return;
+	
+	ClearInputState();
+
+	if (Mode == EPlayerMouseMode::RightDragLook)
+		SetCursorMode(ECursorMode::Free);
+
+	PlayerMouseMode = Mode;
+}
+
+bool APlayerController::BeginRightDragLook()
+{
+	UWorld* World = GetWorld();
+	if (!UsesFreeCursorInput() || bRightDragLookActive ||
+		!PossessedPawn || !World || World->IsPaused() || !GEngine)
+	{
+		return false;
+	}
+
+	const AGameMode* GameMode = World->GetGameMode();
+	if (GameMode && !GameMode->AllowsPlayerControllerInput())
+		return false;
+
+	MouseAxisX = MouseAxisY = 0.0f;
+	bRightDragLookActive = GEngine->SetGameMouseCapture(World, true);
+	return bRightDragLookActive;
+}
+
+void APlayerController::EndRightDragLook()
+{
+	if (!bRightDragLookActive)
+		return;
+
+	bRightDragLookActive = false;
+	MouseAxisX = MouseAxisY = 0.0f;
+
+	if (GEngine)
+		GEngine->SetGameMouseCapture(GetWorld(), false);
+}
+
 void APlayerController::EndPlay()
 {
+	SetPlayerMouseMode(EPlayerMouseMode::Default);
 	if (CursorMode == ECursorMode::Locked)
 		SetCursorMode(ECursorMode::Free);
 	Super::EndPlay();

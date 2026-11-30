@@ -32,6 +32,7 @@ void FViewportsPanel::DrawShowMenu()
         Settings.bShowCameraOverlay = Defaults.bShowCameraOverlay;
 		Settings.bShowNavigation = Defaults.bShowNavigation;
 		Settings.NavigationDrawMode = Defaults.NavigationDrawMode;
+		Settings.NavigationPathWidthPx = Defaults.NavigationPathWidthPx;
     }
 
     const auto BeginShowIconMenu = [](const char* IconName, const char* Label)
@@ -93,6 +94,10 @@ void FViewportsPanel::DrawShowMenu()
     if (BeginShowIconMenu("Navigation", "Navigation"))
     {
         Flag(nullptr, "Show Navigation", Settings.bShowNavigation);
+        ImGui::SetNextItemWidth(EditorStyle::Scale(120.0f));
+        ImGui::SliderFloat("Path Width", &Settings.NavigationPathWidthPx,
+            FSceneRenderOptions::MinNavigationPathWidthPx, FSceneRenderOptions::MaxNavigationPathWidthPx,
+            "%.1f px", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Separator();
 
         const UWorld* DisplayWorld = World;

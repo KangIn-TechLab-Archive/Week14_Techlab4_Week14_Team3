@@ -16,6 +16,7 @@ class FHeightFogRenderer;
 class FFXAARenderer;
 class FDepthOfFieldRenderer;
 class FCameraOverlayRenderer;
+class FNavigationDebugOverlayRenderer;
 
 class FTextRenderer;
 class FSkyboxRenderer;
@@ -44,6 +45,7 @@ public:
 	FFXAARenderer* GetFXAA() const { return FXAA.get(); }
 	FDepthOfFieldRenderer* GetDepthOfField() const { return DepthOfField.get(); }
 	FCameraOverlayRenderer* GetCameraOverlay() const { return CameraOverlay.get(); }
+	FNavigationDebugOverlayRenderer* GetNavigationDebugOverlay() const { return NavigationDebugOverlay.get(); }
 	FTextRenderer* GetSceneText() const { return SceneText.get(); }
 	FSkyboxRenderer* GetSkybox() const { return Skybox.get(); }
 	FSkyboxRenderer* GetPreviewSkybox() const { return PreviewSkybox.get(); }
@@ -82,6 +84,7 @@ private:
 	TUniquePtr<FFXAARenderer> FXAA;
 	TUniquePtr<FDepthOfFieldRenderer> DepthOfField;
 	TUniquePtr<FCameraOverlayRenderer> CameraOverlay;
+	TUniquePtr<FNavigationDebugOverlayRenderer> NavigationDebugOverlay;
 	TUniquePtr<FTextRenderer> SceneText;
 	TUniquePtr<FSkyboxRenderer> Skybox;
 	TUniquePtr<FSkyboxRenderer> PreviewSkybox;

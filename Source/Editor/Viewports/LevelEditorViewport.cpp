@@ -75,6 +75,7 @@ void FLevelEditorViewportClient::Draw(FRenderer* Renderer)
 		EngineShowFlags.bDecalBVHCulling = S.bDecalBVHCulling;
 		EngineShowFlags.bDecalOBBTree = S.bDecalOBBTree;
 		EngineShowFlags.bShowNavigation = S.bShowNavigation;
+		EngineShowFlags.NavigationPathWidthPx = S.NavigationPathWidthPx;
 		const UWorld* ViewWorld = GetWorld();
 		EngineShowFlags.NavigationDrawMode =
 			ViewWorld && ViewWorld->GetWorldType() == EWorldType::Editor

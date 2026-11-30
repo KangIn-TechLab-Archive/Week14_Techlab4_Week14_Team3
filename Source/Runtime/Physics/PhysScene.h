@@ -3,14 +3,17 @@
 #include <memory>
 #include "Core/Types.h"
 #include "Containers/Array.h"
+#include "Math/Vector.h"
 #include "ClothBridge.h"
 
 struct FPhysicsSettings;
 class UWorld;
+class AActor;
 class UPrimitiveComponent;
 class USkeletalMeshComponent;
 class UClothComponent;
 struct FBodyInstance;
+struct FHitResult;
 
 namespace physx {
 	class PxScene;
@@ -97,6 +100,13 @@ private:
 	FPhysScene* PhysScene = nullptr;
 };
 
+struct FGroundRaycastHit
+{
+	FVector Position = FVector::ZeroVector;
+	FVector Normal = FVector::ZeroVector;
+	float Distance = 0.0f;
+};
+
 class FPhysScene
 {
 public:
@@ -122,6 +132,18 @@ public:
 	void QueueContactImpact(const FPhysicsContactImpact& Impact);
 	void RegisterClothComponent(UClothComponent* Component);
 	void UnregisterClothComponent(UClothComponent* Component);
+
+	bool SweepCharacterCapsule(
+		const FVector& Start,
+		const FVector& Delta,
+		float Radius,
+		float HalfHeigth,
+		const AActor* IgnoreActor,
+		FHitResult& OutHit);
+
+	bool RaycastGround(
+		const FVector& Origin, const FVector& Direction,
+		float MaxDistance, FGroundRaycastHit& OutHit);
 
 private:
 	void SyncComponentsToBodies();

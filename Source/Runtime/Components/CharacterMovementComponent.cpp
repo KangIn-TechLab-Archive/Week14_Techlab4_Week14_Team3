@@ -4,6 +4,7 @@
 #include "GameFramework/Character.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/PathFollowingComponent.h"
 #include "Collision/HitResult.h"
 #include "Engine/World.h"
 #include "UObject/Casts.h"
@@ -26,14 +27,42 @@ void UCharacterMovementComponent::TickComponent(float DeltaTime)
 	Super::TickComponent(DeltaTime);
 	if (!PawnOwner || !UpdatedComponent || DeltaTime <= 0.0f) return;
 
-	const FVector InputVector = ConsumeInputVector();
-	ControlledCharacterMove(InputVector, DeltaTime);
+
+	auto* Character = Cast<ACharacter>(PawnOwner);
+	auto* Follower = Character ? Character->GetPathFollowingComponent() : nullptr;
+
+	uint32 FollowerId = 0;
+	std::optional<FPathMoveIntent> Intent;
+	if (Follower)
+	{
+		FollowerId = Follower->GetUUID();
+		Intent = Follower->PrepareMove(*this, DeltaTime);
+	}
+
+	if (Intent)
+		AddInputVector(Intent->Direction);
+
+	const std::optional<float> PathSpeedLimit = Intent
+		? std::optional<float>{Intent->MaxSpeed}
+	: std::nullopt;
+
+	ControlledCharacterMove(ConsumeInputVector(), DeltaTime, PathSpeedLimit);
+
+	if (Intent)
+	{
+		auto* CurrentFollower = Character->GetPathFollowingComponent();
+		if (CurrentFollower && CurrentFollower->GetUUID() == FollowerId)
+			CurrentFollower->OnMovementUpdated(*this, Intent->RequestId, DeltaTime);
+	}
 }
 
-void UCharacterMovementComponent::ControlledCharacterMove(const FVector& InputVector, float DeltaTime)
+void UCharacterMovementComponent::ControlledCharacterMove(
+	const FVector& InputVector,
+	float DeltaTime,
+	std::optional<float> PathSpeedLimit)
 {
 	Acceleration = ScaleInputAcceleration(ConstrainInputAcceleration(InputVector));
-	PerformMovement(DeltaTime);
+	PerformMovement(DeltaTime, PathSpeedLimit);
 }
 
 FVector UCharacterMovementComponent::ConstrainInputAcceleration(const FVector& InputAcceleration) const
@@ -46,7 +75,8 @@ FVector UCharacterMovementComponent::ScaleInputAcceleration(const FVector& Input
 	return InputAcceleration.GetClampedToMaxSize(1.0f) * (MaxAcceleration * CmToWorld);
 }
 
-void UCharacterMovementComponent::PerformMovement(float DeltaTime)
+void UCharacterMovementComponent::PerformMovement(
+	float DeltaTime, std::optional<float> PathSpeedLimit)
 {
 	if (MovementMode == ECharacterMovementMode::Falling)
 	{
@@ -60,7 +90,7 @@ void UCharacterMovementComponent::PerformMovement(float DeltaTime)
 	// 루트 모션은 회전까지 직접 정하므로 PhysicsRotation을 하지 않는다
 	const bool bRootMotion = ApplyRootMotion(DeltaTime);
 	if (!bRootMotion)
-		PhysWalking(DeltaTime);
+		PhysWalking(DeltaTime, PathSpeedLimit);
 
 	MaintainFloor();
 
@@ -69,14 +99,23 @@ void UCharacterMovementComponent::PerformMovement(float DeltaTime)
 	UpdateComponentVelocity();
 }
 
-void UCharacterMovementComponent::PhysWalking(float DeltaTime)
+void UCharacterMovementComponent::PhysWalking(float DeltaTime, std::optional<float> PathSpeedLimit)
 {
 	CalcVelocity(DeltaTime, GroundFriction, BrakingDecelerationWalking * CmToWorld);
 	Velocity.Z = 0.0f;
 
+	if (PathSpeedLimit)
+		Velocity = Velocity.GetClampedToMaxSize(*PathSpeedLimit);
+
 	const FVector Delta = Velocity * DeltaTime;
-	if (Delta.SizeSquared() > SMALL_NUMBER)
-		SafeMoveWithSlide(Delta, UpdatedComponent->GetWorldRotation());
+	if (Delta.SizeSquared() <= SMALL_NUMBER)
+		return;
+
+	const FRotator Rotation = UpdatedComponent->GetWorldRotation();
+	if (UsesPhysXGroundMovement())
+		MoveAlongGeometryFloor(Delta, Rotation);
+	else
+		SafeMoveWithSlide(Delta, Rotation);
 }
 
 void UCharacterMovementComponent::PhysFalling(float DeltaTime)
@@ -91,7 +130,9 @@ void UCharacterMovementComponent::PhysFalling(float DeltaTime)
 
 	const FRotator Rotation = UpdatedComponent->GetWorldRotation();
 	const FVector Horizontal = Velocity * DeltaTime;
-	if (Horizontal.SizeSquared() > SMALL_NUMBER)
+	const bool bUseGeometry = UsesPhysXGroundMovement();
+
+	if (!bUseGeometry && Horizontal.SizeSquared() > SMALL_NUMBER)
 		SafeMoveWithSlide(Horizontal, Rotation);   // 벽에 막히면 미끄러진다 (Velocity.Z는 아직 0)
 
 	// 수직: 중력 적분 (사다리꼴)
@@ -99,6 +140,12 @@ void UCharacterMovementComponent::PhysFalling(float DeltaTime)
 	const float NewVerticalSpeed = std::max(VerticalSpeed + GravityZ * DeltaTime, -TerminalVelocity * CmToWorld);
 	const float DeltaZ = 0.5f * (VerticalSpeed + NewVerticalSpeed) * DeltaTime;
 	Velocity.Z = NewVerticalSpeed;
+
+	if (bUseGeometry)
+	{
+		MoveInAirWithGeometry(Horizontal + FVector(0.0f, 0.0f, DeltaZ), Rotation);
+		return;
+	}
 
 	if (DeltaZ > 0.0f)
 	{
@@ -126,6 +173,12 @@ void UCharacterMovementComponent::PhysFalling(float DeltaTime)
 
 void UCharacterMovementComponent::MaintainFloor()
 {
+	if (UsesPhysXGroundMovement())
+	{
+		MaintainGeometryFloor();
+		return;
+	}
+
 	if (!CanUseFloor()) return;
 
 	FHitResult Floor;
@@ -203,6 +256,32 @@ void UCharacterMovementComponent::StopMovementImmediately()
 	bLaunchActive = false;
 }
 
+std::optional<FVector> UCharacterMovementComponent::GetNavigationFeetLocation() const
+{
+	const auto* Capsule = Cast<UCapsuleComponent>(UpdatedComponent);
+	if (!Capsule)
+		return std::nullopt;
+
+	const FVector Center = Capsule->GetWorldLocation();
+
+	if (UsesPhysXGroundMovement() && IsMovingOnGround())
+	{
+		FHitResult Floor;
+		if (FindGeometryFloor(Center, GetStepHeightWorld() + 0.03f, Floor))
+		{
+			const FVector Offset = Center - Floor.ImpactPoint;
+			const FVector& N = Floor.ImpactNormal;
+			const float SurfaceZ =
+				Floor.ImpactPoint.Z - (N.X * Offset.X + N.Y * Offset.Y) / N.Z;
+
+			return FVector(Center.X, Center.Y, SurfaceZ);
+		}
+	}
+
+	return Center
+		- FVector(0.0f, 0.0f, Capsule->GetScaledCapsuleHalfHeight());
+}
+
 void UCharacterMovementComponent::ProcessLanded(const FHitResult& Hit)
 {
 	Velocity.Z = 0.0f;
@@ -240,9 +319,17 @@ bool UCharacterMovementComponent::ApplyRootMotion(float DeltaTime)
 	const FRotator NewRotation = NewQuat.ToFRotator();
 
 	if (Move.SizeSquared() > SMALL_NUMBER)
-		SafeMoveWithSlide(Move, NewRotation);   // Sweep: 벽에 막힌다
+	{
+
+		if (UsesPhysXGroundMovement())
+			MoveAlongGeometryFloor(Move, NewRotation);
+		else
+			SafeMoveWithSlide(Move, NewRotation);   // Sweep: 벽에 막힌다
+	}
 	else
+	{
 		MoveUpdatedComponent(FVector::ZeroVector, NewRotation, false, nullptr);
+	}
 
 	UpdateComponentVelocity();
 	return true;

@@ -1192,6 +1192,7 @@ void UEditorEngine::Tick(const float DeltaTime)
 					ShowFlags.bShowParticles = S.bShowParticles;
 					ShowFlags.bShowNavigation = S.bShowNavigation;
 					ShowFlags.NavigationDrawMode = S.NavigationDrawMode;
+					ShowFlags.NavigationPathWidthPx = S.NavigationPathWidthPx;
 				}
 			}
 		}
