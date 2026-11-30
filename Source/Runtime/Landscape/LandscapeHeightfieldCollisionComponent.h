@@ -7,11 +7,16 @@
 class ULandscapeComponent;
 class ULandscapeInfo;
 class ALandscapeProxy;
-namespace physx { class PxHeightField; }
+namespace physx { class PxHeightField; class PxShape; }
 
 struct PxHeightFieldDeleter
 {
 	void operator()(physx::PxHeightField* HeightField) const;
+};
+
+struct FLandscapeShapeDeleter
+{
+	void operator()(physx::PxShape* Shape) const;
 };
 
 UCLASS()
@@ -66,4 +71,6 @@ private:
 
 	// TUniquePtr에는 deleter를 지정할 수 없으므로 std::unique_ptr을 사용
 	std::unique_ptr<physx::PxHeightField, PxHeightFieldDeleter> HeightfieldRef;
+	// Transient, detached shape for CPU picking in an editor world with collision disabled.
+	std::unique_ptr<physx::PxShape, FLandscapeShapeDeleter> EditorPickingShape;
 };

@@ -23,7 +23,7 @@ public:
 	// 외부에서 지정한 Mesh 참조를 저장한다.
 	void SetMesh(UStaticMesh* InMesh);
 	// 원본 메시로 스텐실을 찍은 뒤, 확장 메시를 그 바깥에만 그려 외곽선만 남긴다.
-	void OnRender(const FOutline& InOutline, const FMatrix& ViewProj, const FViewportSettings& Viewport);
+	void OnRender(const FOutline& InOutline, const FSceneView& View, const FViewportSettings& Viewport);
 
 private:
 	FRenderer* Renderer;

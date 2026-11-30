@@ -20,6 +20,23 @@
 #include "LandscapeProxy.h"
 #include "Physics/PhysicsCore.h"
 
+namespace
+{
+	physx::PxTransform GetHeightfieldPose(const ULandscapeHeightfieldCollisionComponent& Component)
+	{
+		// PhysX row, height, column axes correspond to landscape -X, +Z, +Y.
+		const float HalfSqrtTwo = std::sqrt(0.5f);
+		const physx::PxQuat Basis(0.0f, HalfSqrtTwo, HalfSqrtTwo, 0.0f);
+		return physx::PxTransform(K2PVector(Component.GetWorldLocation()),
+			K2PQuat(Component.GetWorldRotation().Quaternion().Normalized()) * Basis);
+	}
+}
+
+void FLandscapeShapeDeleter::operator()(physx::PxShape* Shape) const
+{
+	Shape->release();
+}
+
 void PxHeightFieldDeleter::operator()(physx::PxHeightField* Heightfield) const
 {
 	if (Heightfield)
@@ -59,7 +76,7 @@ bool ULandscapeHeightfieldCollisionComponent::RaycastHeightfield(const FRay& Wor
 {
 	using namespace physx;
 	const PxRigidActor* Actor = BodyInstance.RigidActor;
-	if (!Actor || !(InOutT > 0.0f)) return false;
+	if ((!Actor && !EditorPickingShape) || !(InOutT > 0.0f)) return false;
 
 	PxVec3 Direction = K2PVector(WorldRay.Direction);
 	const float Length = Direction.magnitude();
@@ -69,11 +86,12 @@ bool ULandscapeHeightfieldCollisionComponent::RaycastHeightfield(const FRay& Wor
 	// PhysX는 월드 거리를 받고, viewport는 원래 ray의 매개변수 T를 비교한다.
 	const float MaxDistance = static_cast<float>(std::min<double>(static_cast<double>(InOutT) * Length, PX_MAX_F32));
 	FPhysSceneReadLock Lock(BodyInstance.PhysScene);
-	PxShape* Shape = nullptr;
-	if (!Actor->getShapes(&Shape, 1)) return false;
+	PxShape* Shape = EditorPickingShape.get();
+	if (Actor && !Actor->getShapes(&Shape, 1)) return false;
+	const PxTransform Pose = Actor ? Actor->getGlobalPose() : GetHeightfieldPose(*this);
 	PxGeomRaycastHit Hit;
 	if (!PxGeometryQuery::raycast(K2PVector(WorldRay.Origin), Direction, Shape->getGeometry(),
-		Actor->getGlobalPose() * Shape->getLocalPose(), MaxDistance, PxHitFlag::eDEFAULT, 1, &Hit))
+		Pose * Shape->getLocalPose(), MaxDistance, PxHitFlag::eDEFAULT, 1, &Hit))
 		return false;
 
 	const float T = Hit.distance / Length;
@@ -180,8 +198,9 @@ void ULandscapeHeightfieldCollisionComponent::OnUnregister()
 bool ULandscapeHeightfieldCollisionComponent::ShouldCreatePhysicsState() const
 {
 	const auto* Proxy = GetLandscapeProxy();
-	return Proxy && Proxy->BodyInstance.CollisionEnabled != ECollisionEnabled::NoCollision &&
-		GetWorld() && GetWorld()->GetPhysicsScene() && GetWorld()->GetPhysicsScene()->GetPxScene();
+	const UWorld* World = GetWorld();
+	return Proxy && World && World->GetPhysicsScene() && World->GetPhysicsScene()->GetPxScene() &&
+		(World->GetWorldType() == EWorldType::Editor || Proxy->BodyInstance.CollisionEnabled != ECollisionEnabled::NoCollision);
 }
 
 void ULandscapeHeightfieldCollisionComponent::OnTransformDirty(ETeleportType TeleportType)
@@ -202,11 +221,18 @@ void ULandscapeHeightfieldCollisionComponent::OnCreatePhysicsState()
 		Scale.Z * LANDSCAPE_ZSCALE, Scale.X * Spacing, Scale.Y * Spacing);
 	if (!Geometry.isValid()) return;
 
-	// PhysX row, height, column axes correspond to landscape -X, +Z, +Y.
-	const float HalfSqrtTwo = std::sqrt(0.5f);
-	const PxQuat Basis(0.0f, HalfSqrtTwo, HalfSqrtTwo, 0.0f);
-	const PxQuat Rotation = K2PQuat(GetWorldRotation().Quaternion().Normalized());
-	const PxTransform Pose(K2PVector(GetWorldLocation()), Rotation * Basis);
+	const PxTransform Pose = GetHeightfieldPose(*this);
+	const PxTransform LocalPose(PxVec3(-CollisionSizeQuads * Geometry.rowScale, 0, 0));
+	const auto& Settings = GetLandscapeProxy()->BodyInstance;
+	if (Settings.CollisionEnabled == ECollisionEnabled::NoCollision)
+	{
+		// ShouldCreatePhysicsState admits NoCollision only in the level editor.
+		EditorPickingShape.reset(FPhysicsCore::GetPhysics()->createShape(Geometry,
+			*FPhysicsCore::GetDefaultMaterial(), true, PxShapeFlag::eSCENE_QUERY_SHAPE));
+		if (EditorPickingShape) EditorPickingShape->setLocalPose(LocalPose);
+		return;
+	}
+
 	PxRigidStatic* Actor = FPhysicsCore::GetPhysics()->createRigidStatic(Pose);
 	if (!Actor) return;
 
@@ -217,9 +243,8 @@ void ULandscapeHeightfieldCollisionComponent::OnCreatePhysicsState()
 		Actor->release();
 		return;
 	}
-	Shape->setLocalPose(PxTransform(PxVec3(-CollisionSizeQuads * Geometry.rowScale, 0, 0)));
+	Shape->setLocalPose(LocalPose);
 
-	const auto& Settings = GetLandscapeProxy()->BodyInstance;
 	const FCollisionFilterData Filter = Settings.GetShapeFilterData();
 	const PxFilterData Data(Filter.Word0, Filter.Word1, Filter.Word2, Filter.Word3);
 	Shape->setQueryFilterData(Data);
@@ -235,5 +260,6 @@ void ULandscapeHeightfieldCollisionComponent::OnCreatePhysicsState()
 
 void ULandscapeHeightfieldCollisionComponent::OnDestroyPhysicsState()
 {
+	EditorPickingShape.reset();
 	BodyInstance.TermBody();
 }
