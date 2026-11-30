@@ -43,10 +43,31 @@ FVFIntermediates VF_GetIntermediates(FVertexFactoryInput Input, float4x4 World, 
 
     const float3 LocalPos = float3(float2(T0), H);
     const float2 UV = float2(T0) / CDLODGridParams.y;
-
-    // 디버그 색: 모프 진행도 K만큼 다음 레벨 색으로 넘어간다 (레벨 경계에서 색이 이어져야 정상)
+    
     const float4 Color = CDLODFlags.w > 0.5f
-        ? float4(lerp(GCDLODLevelColors[min(Level, 7u)], GCDLODLevelColors[min(Level + 1u, 7u)], K), 1.0f)
+        ? float4(GCDLODLevelColors[min(Level, 7u)], 1.0f)
         : float4(1.0f, 1.0f, 1.0f, 1.0f);
     return VF_LocalToWorld(LocalPos, N, float4(T, 1), UV, Color, World, NormalMatrix);
+}
+
+// 픽셀 노멀: 지오메트리 LOD와 상관없이 원본 해상도 노멀맵을 bilinear로 샘플한다.
+// 정점 노멀(위)은 Gouraud 등 정점 조명 경로용으로 남겨 둔다
+SamplerState LandscapeNormalSampler : register(s4);
+
+float3 LandscapeCDLODSampleLocalNormal(float2 LocalXY)
+{
+    // 로컬 XY = 텍셀 인덱스이므로 텍셀 중심(+0.5)에 맞춘다
+    const float2 TexUV = (LocalXY + 0.5f) / float2(CDLODHeightmapSize.xy);
+    return LandscapeDecodeNormal(LandscapeNormalMap.Sample(LandscapeNormalSampler, TexUV));
+}
+
+// 보간된 정점 노멀·접선을 픽셀에서 샘플한 값으로 바꾼다 (접선 부호 w는 유지)
+void LandscapeCDLODApplyPixelNormal(float3 LocalPos, float4x4 World, float4x4 NormalMatrix,
+    inout float3 WorldNormal, inout float4 WorldTangent, inout float3 LocalNormal)
+{
+    const float3 N = LandscapeCDLODSampleLocalNormal(LocalPos.xy);
+    const float3 T = normalize(float3(1.0f, 0.0f, 0.0f) - N * N.x);
+    LocalNormal = N;
+    WorldNormal = mul(float4(N, 0.0f), NormalMatrix).xyz;
+    WorldTangent.xyz = mul(float4(T, 0.0f), World).xyz;
 }

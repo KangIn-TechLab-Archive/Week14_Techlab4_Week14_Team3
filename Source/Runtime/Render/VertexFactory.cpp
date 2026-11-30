@@ -129,4 +129,9 @@ void FLandscapeCDLODVertexFactory::Bind() const
 {
 	FLandscapeVertexFactory::Bind();
 	RenderCommand::BindInstanceBuffer(NodeBuffer);
+
+	// 픽셀 셰이더가 노멀맵을 직접 샘플하고, LoadScenePrimitive로 b6(변환·플래그·하이트맵 크기)를 읽는다
+	RenderCommand::BindShaderResource(LandscapeNormalMapSlot, NormalMap, EShaderBindFlagBits::Pixel);
+	RenderCommand::BindConstantBuffer(LandscapeParamsSlot, Params, EShaderBindFlagBits::Pixel);
+	RenderCommand::BindSamplerState(LandscapeNormalSamplerSlot, ESamplerState::LinearClamp, EShaderBindFlagBits::Pixel);
 }

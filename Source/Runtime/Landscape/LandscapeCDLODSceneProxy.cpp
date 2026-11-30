@@ -89,10 +89,23 @@ void FLandscapeCDLODSceneProxy::BuildMorphTable(const TArray<float>& InRanges, f
 	}
 }
 
+void FLandscapeCDLODSceneProxy::UpdateRangesIfNeeded() const
+{
+	const FMatrix& LocalToWorld = GetLocalToWorld();
+	if (bRangesValid && std::memcmp(&RangesLocalToWorld, &LocalToWorld, sizeof(FMatrix)) == 0)
+	{
+		return;
+	}
+
+	Tree->ComputeRanges(LocalToWorld, LOD0Range, Ranges);
+	BuildMorphTable(Ranges, Morph);
+	RangesLocalToWorld = LocalToWorld;
+	bRangesValid = true;
+}
+
 void FLandscapeCDLODSceneProxy::UpdateSelection(const FViewContext& View, const FVector& CameraPosition, FPassData& Pass) const
 {
-	Tree->ComputeRanges(GetLocalToWorld(), LOD0Range, Ranges);
-	BuildMorphTable(Ranges, Pass.Morph);
+	UpdateRangesIfNeeded();
 
 	FFrustumPlanes Planes{};
 	const FFrustumPlanes* CullFrustum = nullptr;
@@ -125,26 +138,6 @@ void FLandscapeCDLODSceneProxy::UpdateSelection(const FViewContext& View, const 
 	Pass.bValid = true;
 }
 
-void FLandscapeCDLODSceneProxy::LogSelectionStats(const TArray<FLandscapeCDLODNode>& Nodes) const
-{
-	if (static_cast<uint32>(Nodes.Num()) == DebugLastNodeCount)
-	{
-		return;
-	}
-	DebugLastNodeCount = static_cast<uint32>(Nodes.Num());
-
-	int32 PerLevel[16]{};
-	for (const FLandscapeCDLODNode& Node : Nodes)
-	{
-		++PerLevel[std::min<int32>(Node.Level, 15)];
-	}
-	std::string Line;
-	for (int32 L = 0; L < Tree->GetNumLevels() && L < 16; ++L)
-	{
-		Line += std::format("L{}:{} ", L, PerLevel[L]);
-	}
-}
-
 void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View, FMeshElementCollector& Collector, uint32 LODIndex) const
 {
 	if (!Tree || !SharedBuffers || !Material || MaxNodes == 0)
@@ -174,11 +167,6 @@ void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View,
 		UpdateSelection(View, SelectionCamera, Pass);
 	}
 
-	if (PassId == Pass_Main && View.ViewIndex == 0)
-	{
-		LogSelectionStats(Pass.Nodes);
-	}
-
 	if (Pass.Nodes.IsEmpty())
 	{
 		return;
@@ -197,7 +185,7 @@ void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View,
 	Params.CameraPos[0] = Pass.LastCameraPosition.X;
 	Params.CameraPos[1] = Pass.LastCameraPosition.Y;
 	Params.CameraPos[2] = Pass.LastCameraPosition.Z;
-	std::memcpy(Params.Morph, Pass.Morph, sizeof(Params.Morph));
+	std::memcpy(Params.Morph, Morph, sizeof(Params.Morph));
 	RenderCommand::UpdateBufferData(Pass.ParamsBuffer.get(), &Params, sizeof(Params));
 
 	FMeshBatch& Batch = Collector.AddMeshDefaulted();

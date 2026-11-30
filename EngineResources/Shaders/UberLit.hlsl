@@ -444,6 +444,9 @@ FUberOutput Uber_PS(VS_OUT Input)
         Output.LitColor = float4(DebugColor * Shade, 1.0f);
         return Output;
     }
+#elif VF_LANDSCAPE_CDLOD
+    LandscapeCDLODApplyPixelNormal(Input.MaterialLocalPos, Prim.LocalToWorld, Prim.NormalMatrix,
+        Input.WorldNormal, Input.WorldTangent, Input.MaterialLocalNormal);
 #endif
     float3 ProjectedT, ProjectedB;
     float2 DynamicUVOffset = UVTransform.xy + UVScrollAndFlags.xy * ViewTimeParams.x;

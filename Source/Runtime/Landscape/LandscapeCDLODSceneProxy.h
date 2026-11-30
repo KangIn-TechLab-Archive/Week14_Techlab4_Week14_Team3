@@ -45,7 +45,6 @@ private:
 	{
 		TUniquePtr<FVertexBuffer> NodeBuffer;
 		TUniquePtr<FConstantBuffer> ParamsBuffer;
-		float Morph[LandscapeCDLODMaxLevels][4]{};
 		FLandscapeCDLODVertexFactory VertexFactory;
 		TArray<FLandscapeCDLODNode> Nodes; // 마지막 선택 결과
 		FVector LastCameraPosition{ FLT_MAX, FLT_MAX, FLT_MAX };
@@ -54,15 +53,18 @@ private:
 
 	bool IsSelectionFrozen() const;
 	void UpdateSelection(const FViewContext& View, const FVector& CameraPosition, FPassData& Pass) const;
+	void UpdateRangesIfNeeded() const;
 	void BuildMorphTable(const TArray<float>& InRanges, float (&OutMorph)[LandscapeCDLODMaxLevels][4]) const;
-	void LogSelectionStats(const TArray<FLandscapeCDLODNode>& Nodes) const;
 
 	TSharedPtr<const FLandscapeCDLODQuadTree> Tree;
 	TSharedPtr<FLandscapeSharedBuffers> SharedBuffers;
 	UMaterialInterface* Material = nullptr;
 	mutable FPassData Passes[Pass_Count];
+
 	mutable TArray<float> Ranges;
-	mutable uint32 DebugLastNodeCount = UINT32_MAX;
+	mutable float Morph[LandscapeCDLODMaxLevels][4]{};
+	mutable FMatrix RangesLocalToWorld;
+	mutable bool bRangesValid = false;
 
 	int32 GridQuads = 0;
 	int32 ComponentSizeQuads = 0;
