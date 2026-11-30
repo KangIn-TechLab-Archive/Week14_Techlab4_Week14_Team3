@@ -177,17 +177,19 @@ namespace LuaBindingsDetail
 			}
 		);
 
+		// A hit returns ImpactPoint, ImpactNormal in that order. A miss returns one nil.
+		// A single Lua assignment still receives just the first value.
 		Lua.set_function("Raycast",
-			[](sol::this_environment Env,
+			[](sol::this_state State, sol::this_environment Env,
 				const FVector& Origin,
-				const FVector& Direction) -> sol::optional<FVector>
+				const FVector& Direction) -> sol::stack_count
 			{
 				AActor* Owner = OwnerFromEnv(Env);
 				UWorld* World = Owner ? Owner->GetWorld() : nullptr;
 
 				if (!World || Direction.Dot(Direction) <= 0.0000001f)
 				{
-					return sol::nullopt;
+					return sol::stack::push(State, sol::nil);
 				}
 
 				FRay Ray{
@@ -198,10 +200,10 @@ namespace LuaBindingsDetail
 				FHitResult Hit;
 				if (!World->RaycastSingle(Ray, Hit, FLT_MAX, ECollisionChannel::Visibility, FCollisionQueryParams(Owner)))
 				{
-					return sol::nullopt;
+					return sol::stack::push(State, sol::nil);
 				}
 
-				return Hit.ImpactPoint;
+				return sol::stack::multi_push(State, FVector(Hit.ImpactPoint), FVector(Hit.ImpactNormal));
 			});
 
 		Lua.set_function("RaycastGround",
