@@ -605,7 +605,10 @@ float FLandscapeSceneProxy::ComputeFractionalLOD(const FViewContext& View) const
         DistanceSq = std::max(ToCenter.Dot(ToCenter), 1.0f);
     }
 
-    const float ScreenSizeSq = Sphere.RadiusSquared * View.ProjectionScaleSquared / DistanceSq;
+    // UE ComputeBoundsScreenRadiusSquared와 동일: ScreenMultiple = max(0.5 * Proj[0][0], 0.5 * Proj[1][1])
+    // ProjectionScaleSquared에는 0.5가 빠져 있으므로 0.25(= 0.5^2)를 곱한다.
+    // StaticMesh LOD/오클루전도 ProjectionScaleSquared를 공유하므로 SceneView가 아니라 여기서만 보정한다.
+    const float ScreenSizeSq = Sphere.RadiusSquared * 0.25f * View.ProjectionScaleSquared / DistanceSq;
 
     if (ScreenSizeSq <= LastLODScreenSizeSq)
     {
