@@ -129,9 +129,13 @@ public:
 	~FLandscapeSceneProxy() override;
 
 	void UpdateRenderState() override;
-	bool HasStaticRelevance() const override { return false; }
-	bool HasDynamicRelevance() const override { return true; }
-	void GetDynamicMeshElements(const FViewContext& View, FMeshElementCollector& Collector, uint32 LODIndex = 0) const override;
+	// UE처럼 LOD별 배치를 등록 때 한 번 만들어 캐시하고(스태틱), 매 프레임은 LOD만 고른다
+	bool HasStaticRelevance() const override { return true; }
+	bool HasDynamicRelevance() const override { return false; }
+	void DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) const override;
+	// 섹션 LOD(소수)와 이웃 LOD를 계산해 바뀌었으면 섹션 상수 버퍼를 올리고, 그릴 메시 LOD(정수)를 고른다
+	void ComputeViewLOD(const FViewContext& View, uint8& InOutLOD) const override;
+	uint32 GetLODTriangleCount(uint32 LODIndex) const override;
 
 	float ComputeFractionalLOD(const FViewContext& View) const;
 private:

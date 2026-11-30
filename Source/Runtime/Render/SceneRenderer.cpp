@@ -36,6 +36,10 @@
 
 DECLARE_CYCLE_STAT("Frustum Cull", STAT_FrustumCull);
 DECLARE_CYCLE_STAT("Gather Elements", STAT_GatherElements);
+DECLARE_CYCLE_STAT("Flush Static Caches", STAT_FlushStaticCaches);
+DECLARE_CYCLE_STAT("Shadow Depths (CPU)", STAT_ShadowDepthsCPU);
+DECLARE_CYCLE_STAT("Depth Prepass (CPU)", STAT_DepthPrepassCPU);
+DECLARE_CYCLE_STAT("Base Pass (CPU)", STAT_BasePassCPU);
 DECLARE_CYCLE_STAT("Decal Pass", STAT_DecalPass);
 DECLARE_CYCLE_STAT("Decal Gather Items", STAT_DecalGatherItems);
 DECLARE_CYCLE_STAT("Decal Draw", STAT_DecalDraw);
@@ -190,7 +194,11 @@ void FSceneRenderer::InitViews(FRenderer* Renderer, const FSceneRenderOptions& O
 	World->AddRenderedViewLocation(View.ViewLocation);
 
 	FScene& Scene = World->GetScene();
-	Scene.FlushStaticCaches(Options);
+	UMaterial::BeginGraphCacheFrame(); // 이 뷰를 그리는 동안 머티리얼 그래프 시그니처는 머티리얼당 한 번만 확인한다
+	{
+		SCOPE_CYCLE_COUNTER(STAT_FlushStaticCaches);
+		Scene.FlushStaticCaches(Options);
+	}
 
 	// 월드 프리미티브 수집 및 절두체 컬링
 	GatherViewVisibilityAndDynamicElements(Scene, RenderData, CachedViewContext, Options, &View.Frustum, Renderer);
@@ -298,7 +306,7 @@ void FSceneRenderer::BuildVisiblePassCommands(const FScene& Scene, EMeshPass Pas
 		const uint32 PrimIdx = Entry.PrimitiveIndex;
 		if (PrimIdx >= NumPrimitives || !RenderData.PrimitiveVisibilityMap[PrimIdx])
 			continue;
-		if (Pass == EMeshPass::ShadowDepth)
+		if (Pass == EMeshPass::ShadowDepth && !Entry.bShadowUsesSelectedLOD)
 		{
 			if (Entry.LODIndex != 0)
 				continue;
@@ -440,6 +448,7 @@ bool FSceneRenderer::AddCorePasses(FRenderGraphBuilder& Graph, FRenderer* Render
 		if (!Graph.AddRasterPass(std::move(ShadowDepths), [this, Renderer, &Graph, AtlasRef]
 			{
 				SCOPED_GPU_STAT(GPUStats::STAT_GPU_ShadowDepths);
+				SCOPE_CYCLE_COUNTER(STAT_ShadowDepthsCPU);
 				RenderShadowDepthMaps(Renderer, static_cast<FTexture2DArray*>(Graph.Resolve(AtlasRef)));
 			})) return false;
 	}
@@ -512,6 +521,7 @@ bool FSceneRenderer::AddCorePasses(FRenderGraphBuilder& Graph, FRenderer* Render
 			if (!Graph.AddRasterPass(std::move(Prepass), [this, Renderer, Options]
 				{
 					if (!bCorePassSucceeded || !World) return;
+					SCOPE_CYCLE_COUNTER(STAT_DepthPrepassCPU);
 					BuildVisiblePassCommands(World->GetScene(), EMeshPass::DepthPass, Options, false, RenderData.VisibleDepthPassCommands);
 					if (RenderData.VisibleDepthPassCommands.IsEmpty()) return;
 
@@ -762,6 +772,7 @@ bool FSceneRenderer::AddCorePasses(FRenderGraphBuilder& Graph, FRenderer* Render
 			}
 			{
 				SCOPED_GPU_STAT(GPUStats::STAT_GPU_ForwardOpaque);
+				SCOPE_CYCLE_COUNTER(STAT_BasePassCPU);
 				Renderer->SubmitVisibleCommands(RenderData.VisibleBasePassCommands, RenderData.GPUSceneBuffer,
 					&RenderData.RenderStats.DrawCalls, &RenderData.RenderStats.ParticleDrawCalls);
 
@@ -1339,8 +1350,20 @@ void FSceneRenderer::GatherViewVisibilityAndDynamicElements(FScene& Scene, FScen
 			if (Proxy->IsSkinned() && !View.bShowSkeletalMesh)
 				continue;
 
-			const uint8 LOD = (VisibleIndex < static_cast<uint32>(Data.SelectedLODs.Num()))
+			uint8 LOD = (VisibleIndex < static_cast<uint32>(Data.SelectedLODs.Num()))
 				? Data.SelectedLODs[VisibleIndex] : 0;
+			// 랜드스케이프처럼 LOD를 스스로 고르는 스태틱 프록시 (캐시된 LOD별 커맨드 중 이 LOD가 그려진다)
+			Proxy->ComputeViewLOD(View, LOD);
+
+			if (Proxy->IsLandscape())
+			{
+				// 랜드스케이프는 섹션마다 Base 패스 draw call 1개, 인스턴싱 없음
+				const uint32 LandscapeTris = Proxy->GetLODTriangleCount(LOD);
+				++RenderStats.LandscapeSectionsDrawn;
+				++RenderStats.LandscapeLODCounts[std::min<uint32>(LOD, 3u)];
+				RenderStats.LandscapeTriangles += LandscapeTris;
+				RenderStats.Triangles += LandscapeTris;
+			}
 
 			if (Proxy->GetPackedIndex() >= 0 && static_cast<uint32>(Proxy->GetPackedIndex()) < NumPrimitives)
 			{
@@ -1385,19 +1408,6 @@ void FSceneRenderer::GatherViewVisibilityAndDynamicElements(FScene& Scene, FScen
 		TArray<FMeshBatch>& DynamicBatches = Collector.GetMeshBatchesMutable();
 		for (FMeshBatch& Batch : DynamicBatches)
 		{
-			// 랜드스케이프는 섹션마다 배치 1개, 인스턴싱 없음 → 배치 수 = Base 패스 draw call 수
-			// 프록시에 RenderState가 없어 위의 LOD/삼각형 집계에서 빠지므로 여기서 더한다
-			if (Batch.bIsLandscape)
-			{
-				++RenderStats.LandscapeSectionsDrawn;
-				++RenderStats.LandscapeLODCounts[std::min<uint32>(Batch.LODIndex, 3u)];
-				for (const FMeshBatchElement& Element : Batch.Elements)
-				{
-					RenderStats.LandscapeTriangles += Element.IndexCount / 3;
-					RenderStats.Triangles += Element.IndexCount / 3;
-				}
-			}
-
 			if (Batch.bIsParticle || !Batch.bUsesGPUScene)
 				continue;
 

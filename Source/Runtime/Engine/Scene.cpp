@@ -36,7 +36,7 @@ namespace
 			Cmd.PrimitiveId = PrimitiveIndex;
 			const uint32 OwnerSlot = static_cast<uint32>(ProxyCachedCommands[PrimitiveIndex].Num());
 			const uint32 EntryIdx = static_cast<uint32>(List.Num());
-			List.Add({ std::move(Cmd), PrimitiveIndex, OwnerSlot, Batch.LODIndex });
+			List.Add({ std::move(Cmd), PrimitiveIndex, OwnerSlot, Batch.LODIndex, Batch.bIsLandscape });
 			ProxyCachedCommands[PrimitiveIndex].Add({ Pass, EntryIdx });
 		}
 	}

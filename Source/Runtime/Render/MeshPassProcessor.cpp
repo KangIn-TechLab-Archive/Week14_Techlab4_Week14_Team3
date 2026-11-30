@@ -136,8 +136,7 @@ namespace
 		const uint32 BufferSize = sizeof(FVector4) * MaxMaterialGraphParameters;
 		static_assert(BufferSize <= sizeof(CB.Data));
 
-		TArray<FMaterialGraphParameter> GraphParameters;
-		Material.BaseMaterial->GetGraphParameterLayout(GraphParameters);
+		const TArray<FMaterialGraphParameter>& GraphParameters = Material.BaseMaterial->GetGraphParameterLayoutRef();
 
 		for (int32 ParameterIndex = 0; ParameterIndex < GraphParameters.Num() && ParameterIndex < MaxMaterialGraphParameters; ++ParameterIndex)
 		{
@@ -731,7 +730,8 @@ bool FTranslucencyPassMeshProcessor::AddMeshBatch(const FMeshBatch& Batch, const
 bool FShadowDepthMeshProcessor::AddMeshBatch(const FMeshBatch& Batch, const FSceneRenderOptions& Options,
 	const FMeshElementCollector* Collector, TArray<FMeshDrawCommand>& OutCommands) const
 {
-	if (!Batch.bCastShadow || !Batch.IsOpaque() || Batch.bIsParticle || Batch.LODIndex != 0)
+	// 일반 메시는 그림자를 LOD0으로만 그린다. 랜드스케이프는 섹션마다 LOD가 달라 모든 LOD를 등록하고 그릴 때 고른다
+	if (!Batch.bCastShadow || !Batch.IsOpaque() || Batch.bIsParticle || (Batch.LODIndex != 0 && !Batch.bIsLandscape))
 		return true;
 	if (Batch.Material)
 	{

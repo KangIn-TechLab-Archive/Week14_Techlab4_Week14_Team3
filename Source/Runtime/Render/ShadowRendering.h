@@ -30,6 +30,9 @@ struct FShadowConsoleVariables
 	uint32 MaxCSMResolution = 2048;
 	// 카메라에서 본 겉보기 크기(반지름 / 거리)가 이보다 작은 Caster는 그림자를 그리지 않는다.
 	float RadiusThreshold = 0.01f;
+	// 랜드스케이프 섹션이 들어가는 캐스케이드 수 (가까운 쪽부터). 기본은 전부 (줄이면 먼 곳 지형 그림자가 다가가야 생긴다).
+	// 섹션이 수백~천 개라 캐스케이드마다 그만큼 draw call이 늘므로, 느리면 줄여서 비교한다. 0이면 CSM에 그림자를 드리우지 않는다
+	int32 LandscapeMaxCascades = 8;
 
 	// Depth bias (UE r.Shadow.*DepthBias). UpdateShaderDepthBias가 읽는다.
 	float CSMDepthBias = 10.0f;

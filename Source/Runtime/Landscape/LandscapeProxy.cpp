@@ -216,6 +216,17 @@ void ALandscapeProxy::PostEditChangeProperty(const FProperty& Property)
 			break;
 		}
 	}
+	// 머티리얼은 씬 프록시가 생성자에서 한 번 잡는다 → 프록시를 다시 만들어야 새 머티리얼로 그린다
+	if (Property.Name == "LandscapeMaterial")
+	{
+		for (ULandscapeComponent* Component : LandscapeComponents)
+		{
+			if (Component)
+			{
+				Component->RecreateRenderState();
+			}
+		}
+	}
 	// Splat* 속성은 굽기 설정일 뿐이다. 바꿔도 칠해 둔 가중치는 그대로고, Bake 버튼을 눌러야 반영된다 (UE와 같음)
 }
 

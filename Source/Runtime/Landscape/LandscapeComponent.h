@@ -74,6 +74,9 @@ public:
 	// 채널 할당이 그대로면 웨이트맵 텍스처 내용만 고치고(붓질 중 매 프레임), 바뀌었으면 텍스처와 씬 프록시를 다시 만든다
 	void UpdateWeightmapsFromLayerWeights();
 
+	// 씬 프록시를 버리고 다시 만든다 (프록시가 생성 때 잡는 값, 예: 랜드스케이프 머티리얼이 바뀌었을 때)
+	void RecreateRenderState();
+
 	ULandscapeInfo* GetLandscapeInfo() const;
 	ALandscapeProxy* GetLandscapeProxy() const;
 

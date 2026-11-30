@@ -438,6 +438,7 @@ UTexture2D* LandscapeRender::CreateWeightmapTexture(const std::vector<uint8>& Pi
 FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
     : FPrimitiveSceneProxy(InComponent)
 {
+    bLandscape = true;
     const int32 SubsectionSizeVerts = InComponent->ComponentSizeQuads + 1;
     SharedBuffers = FLandscapeSharedBuffers::GetOrCreate(SubsectionSizeVerts);
 
@@ -507,9 +508,52 @@ void FLandscapeSceneProxy::UpdateRenderState()
     }
 }
 
-void FLandscapeSceneProxy::GetDynamicMeshElements(const FViewContext& View, FMeshElementCollector& Collector, uint32 LODIndex) const
+void FLandscapeSceneProxy::DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) const
 {
-    if (!SharedBuffers || !VertexFactory.IsValid() || !Material)
+    if (!PDI || !SharedBuffers || !VertexFactory.IsValid() || !Material)
+    {
+        return;
+    }
+
+    // LOD마다 배치 하나. 캐시된 커맨드는 같은 상수 버퍼(ParamsBuffer)를 가리키므로 섹션 LOD가 바뀌어도 다시 만들 필요가 없다
+    for (int32 LOD = 0; LOD <= LastLODIndex; ++LOD)
+    {
+        FStaticMeshBatch Batch;
+        Batch.PrimitiveSceneProxy = this;
+        Batch.PrimitiveIndex = GetPrimitiveId();
+        Batch.VertexFactory = &VertexFactory;
+        Batch.Material = Material;
+        Batch.LODIndex = static_cast<uint8>(LOD);
+        Batch.bCastShadow = bCastsShadow;
+        Batch.bUsesGPUScene = true;
+        Batch.bIsLandscape = true;
+
+        FMeshBatchElement& Element = Batch.Elements.AddDefaulted_GetRef();
+        Element.Proxy = this;
+        Element.IndexBuffer = SharedBuffers->GetIndexBuffer();
+        Element.FirstIndex = SharedBuffers->GetLODFirstIndex(LOD);
+        Element.IndexCount = SharedBuffers->GetLODIndexCount(LOD);
+        Element.BaseVertexLocation = SharedBuffers->GetLODVertexOffset(LOD);
+        Element.PrimitiveId = GetPrimitiveId();
+        Element.bReceiveShadow = bReceiveShadow;
+        Element.bReceiveDecal = bReceivesDecals;
+
+        PDI->DrawMesh(Batch);
+    }
+}
+
+uint32 FLandscapeSceneProxy::GetLODTriangleCount(uint32 LODIndex) const
+{
+    if (!SharedBuffers)
+    {
+        return 0;
+    }
+    return SharedBuffers->GetLODIndexCount(std::min(static_cast<int32>(LODIndex), LastLODIndex)) / 3;
+}
+
+void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOutLOD) const
+{
+    if (!SharedBuffers || !ParamsBuffer)
     {
         return;
     }
@@ -547,24 +591,7 @@ void FLandscapeSceneProxy::GetDynamicMeshElements(const FViewContext& View, FMes
         RenderCommand::UpdateBufferData(ParamsBuffer.get(), &Params, sizeof(Params));
     }
 
-    const int32 LOD = std::min(static_cast<int32>(SectionLOD), LastLODIndex);
-
-    FMeshBatch& Batch = Collector.AddMeshDefaulted();
-    Batch.VertexFactory = &VertexFactory;
-    Batch.Material = Material;
-    Batch.LODIndex = static_cast<uint8>(LOD);
-    Batch.bCastShadow = bCastsShadow;
-    Batch.bUsesGPUScene = true;
-    Batch.bIsLandscape = true;
-
-    FMeshBatchElement& Element = Batch.Elements.AddDefaulted_GetRef();
-    Element.Proxy = this;
-    Element.IndexBuffer = SharedBuffers->GetIndexBuffer();
-    Element.FirstIndex = SharedBuffers->GetLODFirstIndex(LOD);
-    Element.IndexCount = SharedBuffers->GetLODIndexCount(LOD);
-    Element.BaseVertexLocation = SharedBuffers->GetLODVertexOffset(LOD);
-    Element.bReceiveShadow = bReceiveShadow;
-    Element.bReceiveDecal = bReceivesDecals;
+    InOutLOD = static_cast<uint8>(std::clamp(static_cast<int32>(SectionLOD), 0, LastLODIndex));
 }
 
 float FLandscapeSceneProxy::ComputeFractionalLOD(const FViewContext& View) const

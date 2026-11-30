@@ -229,6 +229,16 @@ public:
 	bool GetCachedGraphHash(uint64 Signature, FString& OutHash, bool& OutValid, FString& OutError) const;
 	void SetCachedGraphHash(uint64 Signature, const FString& InHash, bool bInValid, const FString& InError) const;
 
+	// 렌더 경로 전용: 그래프 시그니처 확인을 렌더 프레임마다 한 번만 한다 (같은 머티리얼을 쓰는 섹션 수천 개가 매번 해시하지 않게)
+	void EnsureGraphCacheThisFrame() const;
+	// 렌더 경로 전용: 파라미터 레이아웃을 복사 없이 참조로 준다
+	const TArray<FMaterialGraphParameter>& GetGraphParameterLayoutRef() const;
+	// 이미 만든 그래프 셰이더를 (PSO, 조명 모델, 정점 형식)으로 찾는다. 그래프가 바뀌면 비워진다
+	FShaderProgram* FindCachedGraphProgram(EPSOType PSO, ELightingModel LightingModel, EVertexFactoryType VFType) const;
+	void AddCachedGraphProgram(EPSOType PSO, ELightingModel LightingModel, EVertexFactoryType VFType, FShaderProgram* Program) const;
+	// 렌더 프레임(뷰) 시작에 한 번 부른다. 다음 EnsureGraphCacheThisFrame이 그래프가 바뀌었는지 다시 확인한다
+	static void BeginGraphCacheFrame() { ++GraphCacheFrame; }
+
 	int32 GetExpressionInputPinCount(EMaterialExpressionType Type) const;
 	int32 GetExpressionOutputPinCount(EMaterialExpressionType Type) const;
 	const char* GetExpressionInputPinName(EMaterialExpressionType Type, int32 PinIndex) const;
@@ -307,6 +317,17 @@ private:
 	mutable TArray<FMaterialGraphParameter> CachedGraphParameters;
 	mutable TArray<int32> CachedGraphTextureNodeIds;
 	mutable TArray<UTexture2D*> CachedGraphTextures;
+
+	struct FCachedGraphProgram
+	{
+		EPSOType PSO;
+		ELightingModel LightingModel;
+		EVertexFactoryType VFType;
+		FShaderProgram* Program;
+	};
+	mutable TArray<FCachedGraphProgram> CachedGraphPrograms; // 그래프 시그니처가 바뀌면 EnsureGraphCache가 비운다
+	mutable uint64 GraphSignatureCheckedFrame = 0;
+	inline static uint64 GraphCacheFrame = 1;
 
 	inline static uint16 NextSortID = 0;
 };

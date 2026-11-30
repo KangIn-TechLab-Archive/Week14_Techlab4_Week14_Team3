@@ -23,8 +23,13 @@ public:
 	virtual void DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) const {}
 	virtual void GetDynamicMeshElements(const FViewContext& View, FMeshElementCollector& Collector, uint32 LODIndex = 0) const {}
 	virtual int32 GetDebugWeightBone() const { return -1; }
+	// 스태틱 프록시가 뷰마다 LOD를 직접 고를 때 (랜드스케이프: 화면 크기 + 이웃 LOD 보정). SelectLODs 결과를 덮어쓴다. 기본은 그대로
+	virtual void ComputeViewLOD(const FViewContext& View, uint8& InOutLOD) const {}
+	// stat landscape용: LOD 하나의 삼각형 수 (RenderState가 없는 프록시)
+	virtual uint32 GetLODTriangleCount(uint32 LODIndex) const { return 0; }
 
 	bool IsSkinned() const { return bSkinned; }
+	bool IsLandscape() const { return bLandscape; }
 	bool IsParticleSystem() const { return bParticleSystem; }
 
 	void UpdateTransform();
@@ -57,6 +62,7 @@ public:
 protected:
 	bool bSkinned = false;
 	bool bParticleSystem = false;
+	bool bLandscape = false;
 	TSharedPtr<const FMeshRenderState> RenderState;
 	void UpdateCommonFlags();
 private:

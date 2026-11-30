@@ -273,6 +273,9 @@ void FSceneRenderer::AddInteractingPrimitives(FScene& Scene, FProjectedShadowInf
 	// Directional은 근평면(Planes[4], 빛 쪽)을 검사하지 않는다. 근평면 너머 Caster는 ShadowDepth에서 z = 0으로 붙여 그리므로,
 	// 낮은 각도에서 멀리 있는 높은 Caster가 작은 근거리 캐스케이드에서 빠지지 않는다 (UE도 CSM은 빛 쪽으로 무한히 늘린 볼륨으로 컬링).
 	const uint32 PlaneMask = Shadow.IsWholeSceneDirectionalShadow() ? (FrustumAllPlanesMask & ~(1u << 4)) : FrustumAllPlanesMask;
+	// 랜드스케이프는 가까운 캐스케이드에만 넣는다 (먼 캐스케이드는 섹션 수만큼 draw call만 늘고 그림자 해상도도 낮다)
+	const bool bAllowLandscape = !Shadow.IsWholeSceneDirectionalShadow() ||
+		Shadow.CascadeSettings.ShadowSplitIndex < GShadowCVars.LandscapeMaxCascades;
 	Scene.BVH.QueryCull(PlaneMask,
 		[&Frustum](const FBox& Bounds, uint32& Mask)
 		{
@@ -284,9 +287,10 @@ void FSceneRenderer::AddInteractingPrimitives(FScene& Scene, FProjectedShadowInf
 			if (Proxy->IsSkinned() && !CachedViewContext.bShowSkeletalMesh) return;
 			// 그릴 배치가 없는 프록시는 제외한다.
 			if (!Proxy->HasStaticRelevance() && !Proxy->HasDynamicRelevance()) return;
-			// RenderState(메시 섹션·LOD 캐시)는 정적 경로만 필요하다.
-			// 동적 프록시(랜드스케이프 등)는 GetDynamicMeshElements로 배치를 직접 내므로 RenderState 없이도 그릴 수 있다.
-			if (!Proxy->HasDynamicRelevance() && !Proxy->GetRenderState()) return;
+			if (Proxy->IsLandscape() && !bAllowLandscape) return;
+			// RenderState(메시 섹션·LOD 캐시)는 스태틱 메시 경로만 필요하다.
+			// 동적 프록시는 GetDynamicMeshElements로, 랜드스케이프는 LOD별 캐시 커맨드로 그리므로 RenderState 없이도 그릴 수 있다.
+			if (!Proxy->HasDynamicRelevance() && !Proxy->GetRenderState() && !Proxy->IsLandscape()) return;
 
 			// 카메라에서 너무 작게 보이는 Caster는 그림자도 눈에 띄지 않는다 (r.Shadow.RadiusThreshold).
 			const FAABB& Bounds = Proxy->GetBounds();
@@ -372,7 +376,16 @@ void FSceneRenderer::RenderShadowDepthMaps(FRenderer* Renderer, FTexture2DArray*
 				continue;
 			if (Proxy->HasStaticRelevance() && Proxy->GetPackedIndex() >= 0 && static_cast<uint32>(Proxy->GetPackedIndex()) < NumPrimitives)
 			{
-				RenderData.ShadowVisibilityMap[static_cast<uint32>(Proxy->GetPackedIndex())] = 1;
+				const uint32 PrimIdx = static_cast<uint32>(Proxy->GetPackedIndex());
+				RenderData.ShadowVisibilityMap[PrimIdx] = 1;
+				// 화면 밖에서 그림자만 드리우는 랜드스케이프 섹션은 메인 뷰가 LOD를 고르지 않았다 → 여기서 고른다 (안 하면 0 = 가장 촘촘한 LOD)
+				if (Proxy->IsLandscape() && PrimIdx < static_cast<uint32>(RenderData.PrimitiveVisibilityMap.Num()) &&
+					!RenderData.PrimitiveVisibilityMap[PrimIdx])
+				{
+					uint8 LOD = 0;
+					Proxy->ComputeViewLOD(CachedViewContext, LOD);
+					RenderData.PrimitiveSelectedLODs[PrimIdx] = LOD;
+				}
 			}
 			else if (Proxy->HasDynamicRelevance())
 			{
@@ -385,6 +398,12 @@ void FSceneRenderer::RenderShadowDepthMaps(FRenderer* Renderer, FTexture2DArray*
 		{
 			if (Entry.PrimitiveIndex < NumPrimitives && RenderData.ShadowVisibilityMap[Entry.PrimitiveIndex])
 			{
+				// 랜드스케이프는 LOD마다 그림자 커맨드가 있다 → 이 섹션의 LOD 하나만 그린다
+				if (Entry.bShadowUsesSelectedLOD && Entry.PrimitiveIndex < static_cast<uint32>(RenderData.PrimitiveSelectedLODs.Num()) &&
+					Entry.LODIndex != RenderData.PrimitiveSelectedLODs[Entry.PrimitiveIndex])
+				{
+					continue;
+				}
 				FVisibleMeshDrawCommand Vis{};
 				Vis.Command = &Entry.Command;
 				Vis.PrimitiveId = Entry.Command.PrimitiveId;

@@ -31,6 +31,8 @@ struct FCachedMeshDrawEntry
 	uint32 PrimitiveIndex = InvalidPrimitiveId;
 	uint32 OwnerEntryIndex = 0;
 	uint8 LODIndex = 0;
+	// 그림자 패스에서도 뷰가 고른 LOD만 그린다 (랜드스케이프: 모든 LOD를 그림자용으로 캐시한다. 다른 메시는 LOD0만 캐시된다)
+	bool bShadowUsesSelectedLOD = false;
 };
 
 class FScene

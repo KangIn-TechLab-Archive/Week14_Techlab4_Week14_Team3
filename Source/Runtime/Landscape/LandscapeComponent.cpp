@@ -277,6 +277,15 @@ void ULandscapeComponent::UpdateWeightmapsFromLayerWeights()
 	}
 }
 
+void ULandscapeComponent::RecreateRenderState()
+{
+	if (IsRenderStateCreated())
+	{
+		DestroyRenderState();
+		CreateRenderState();
+	}
+}
+
 void ULandscapeComponent::OnRegister()
 {
 	Super::OnRegister();

@@ -814,6 +814,7 @@ void UMaterial::EnsureGraphCache() const
 	CachedGraphParameters.Reset();
 	CachedGraphTextureNodeIds.Reset();
 	CachedGraphTextures.Reset();
+	CachedGraphPrograms.Reset(); // 그래프가 바뀌었으니 예전 그래프로 만든 셰이더 포인터는 버린다
 
 	if (ExpressionNodes.IsEmpty() || OutputNodeId == 0)
 	{
@@ -904,6 +905,43 @@ void UMaterial::GetGraphParameterLayout(TArray<FMaterialGraphParameter>& OutPara
 {
 	EnsureGraphCache();
 	OutParameters = CachedGraphParameters;
+}
+
+void UMaterial::EnsureGraphCacheThisFrame() const
+{
+	if (bGraphCacheValid && GraphSignatureCheckedFrame == GraphCacheFrame)
+	{
+		return;
+	}
+	GraphSignatureCheckedFrame = GraphCacheFrame;
+	EnsureGraphCache();
+}
+
+const TArray<FMaterialGraphParameter>& UMaterial::GetGraphParameterLayoutRef() const
+{
+	EnsureGraphCacheThisFrame();
+	return CachedGraphParameters;
+}
+
+FShaderProgram* UMaterial::FindCachedGraphProgram(EPSOType PSO, ELightingModel LightingModel, EVertexFactoryType VFType) const
+{
+	EnsureGraphCacheThisFrame();
+	for (const FCachedGraphProgram& Entry : CachedGraphPrograms)
+	{
+		if (Entry.PSO == PSO && Entry.LightingModel == LightingModel && Entry.VFType == VFType)
+		{
+			return Entry.Program;
+		}
+	}
+	return nullptr;
+}
+
+void UMaterial::AddCachedGraphProgram(EPSOType PSO, ELightingModel LightingModel, EVertexFactoryType VFType, FShaderProgram* Program) const
+{
+	if (Program && !FindCachedGraphProgram(PSO, LightingModel, VFType))
+	{
+		CachedGraphPrograms.Add({ PSO, LightingModel, VFType, Program });
+	}
 }
 
 bool UMaterial::ConnectExpressionPins(int32 OutputId, int32 OutputPin, int32 InputId, int32 InputPin, FString& OutError)
@@ -1611,7 +1649,7 @@ void UMaterial::GetRenderProxy(FMaterialRenderProxy& OutProxy) const
 
 	if (HasGraphOutput())
 	{
-		EnsureGraphCache();
+		EnsureGraphCacheThisFrame();
 		OutProxy.GraphTextureNodeIds = CachedGraphTextureNodeIds;
 		OutProxy.GraphTextures = CachedGraphTextures;
 	}

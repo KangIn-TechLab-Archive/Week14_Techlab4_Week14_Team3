@@ -1068,6 +1068,13 @@ namespace
 FShaderProgram* FRenderResourceManager::GetMaterialGraphShaderProgram(const UMaterial& Material, EPSOType TargetPSO,
 	ELightingModel LightingModel, EVertexFactoryType VFType, FString& OutError)
 {
+	// 빠른 경로: 이 머티리얼이 같은 (PSO, 조명, 정점 형식)으로 이미 만든 셰이더 → 시그니처 해시·문자열 키·맵 조회 없이 바로 쓴다
+	if (FShaderProgram* CachedFast = Material.FindCachedGraphProgram(TargetPSO, LightingModel, VFType))
+	{
+		OutError.clear();
+		return CachedFast;
+	}
+
 	FString ShaderPath;
 	if (!ResolveMaterialGraphShaderPath(TargetPSO, VFType, ShaderPath))
 	{
@@ -1095,6 +1102,7 @@ FShaderProgram* FRenderResourceManager::GetMaterialGraphShaderProgram(const UMat
 		FShaderProgram* CachedProgram = LookupCachedMaterialGraphProgram(Get().ShaderProgramMap, Get().MaterialGraphErrorMap, Key, OutError, bTerminal);
 		if (bTerminal)
 		{
+			Material.AddCachedGraphProgram(TargetPSO, LightingModel, VFType, CachedProgram);
 			return CachedProgram;
 		}
 	}
@@ -1116,6 +1124,7 @@ FShaderProgram* FRenderResourceManager::GetMaterialGraphShaderProgram(const UMat
 		FShaderProgram* CachedProgram = LookupCachedMaterialGraphProgram(Get().ShaderProgramMap, Get().MaterialGraphErrorMap, Key, OutError, bTerminal);
 		if (bTerminal)
 		{
+			Material.AddCachedGraphProgram(TargetPSO, LightingModel, VFType, CachedProgram);
 			return CachedProgram;
 		}
 	}
@@ -1204,7 +1213,9 @@ FShaderProgram* FRenderResourceManager::GetMaterialGraphShaderProgram(const UMat
 	Get().ShaderProgramMap[Key]->bUsesVertexFactory = BaseProgram->bUsesVertexFactory;
 
 	OutError.clear();
-	return Get().ShaderProgramMap[Key].get();
+	FShaderProgram* NewProgram = Get().ShaderProgramMap[Key].get();
+	Material.AddCachedGraphProgram(TargetPSO, LightingModel, VFType, NewProgram);
+	return NewProgram;
 }
 
 FShaderProgram* FRenderResourceManager::ResolveShader(FShaderProgram* Base, EVertexFactoryType VF)

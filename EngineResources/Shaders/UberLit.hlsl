@@ -424,12 +424,24 @@ FUberOutput Uber_PS(VS_OUT Input)
     // 레이어 타일링은 랜드스케이프 공간(쿼드) 기준 → 액터를 옮기거나 회전해도 텍스처가 지형에 붙어 있다
     const float2 LandscapeXY = LandscapeLayerXY(Input.MaterialLocalPos.xy);
     GLandscapeLayerXY = LandscapeXY;
-    if (LandscapeHeightmapOffset.z != 0)
+
+    const bool bLandscapeLODDebug = LandscapeSectionParams.w > 0.5f;
+    if (bLandscapeLODDebug || LandscapeHeightmapOffset.z != 0)
     {
-        // LOD 색 디버그가 켜져 있으면 Input.Color에 LOD 색이 들어와 Splat 위에 겹쳐 보인다 (꺼져 있으면 흰색)
-        const float3 SplatColor = LandscapeLayerUsageDebugColor();
+        // 디버그 뷰는 머티리얼·조명을 거치지 않는다: 단색 × 간단한 음영 (와이어프레임에서도 선이 이 색으로 그려진다)
         const float Shade = 0.35f + 0.65f * saturate(dot(normalize(Input.WorldNormal), normalize(float3(0.4f, 0.3f, 0.85f))));
-        Output.LitColor = float4(SplatColor * Shade * Input.Color.rgb, 1.0f);
+        float3 DebugColor = float3(1.0f, 1.0f, 1.0f);
+        if (LandscapeHeightmapOffset.z != 0)
+        {
+            DebugColor = LandscapeLayerUsageDebugColor();
+        }
+        if (bLandscapeLODDebug)
+        {
+            // Input.Color.r = 이 픽셀의 LOD (VF가 넘긴 값). Splat 디버그와 같이 켜면 레이어 색 위에 LOD 색을 곱해 본다
+            const float3 LODColor = LandscapeLODColor(LandscapeSectionParams.z);
+            DebugColor = (LandscapeHeightmapOffset.z != 0) ? DebugColor * LODColor : LODColor;
+        }
+        Output.LitColor = float4(DebugColor * Shade, 1.0f);
         return Output;
     }
 #endif

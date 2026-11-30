@@ -37,9 +37,16 @@ float2 LandscapeLayerXY(float2 SectionLocalXY)
 
 float3 LandscapeLODColor(float LOD)
 {
-    const float3 Colors[4] = { float3(1.0f, 0.2f, 0.2f), float3(0.2f, 1.0f, 0.2f), float3(0.2f, 0.4f, 1.0f), float3(1.0f, 1.0f, 0.2f) };
-    const int L = min((int) LOD, 2);
-    return lerp(Colors[L], Colors[L + 1], saturate(LOD - (float) L));
+    const float3 Colors[6] =
+    {
+        float3(1.0f, 0.2f, 0.2f),
+        float3(0.2f, 1.0f, 0.2f),
+        float3(0.2f, 0.4f, 1.0f),
+        float3(1.0f, 1.0f, 0.2f),
+        float3(1.0f, 0.2f, 1.0f),
+        float3(0.2f, 1.0f, 1.0f)
+    }; // LOD5 청록
+    return Colors[min((uint) max(LOD, 0.0f), 5u)];
 }
 
 // 섹션 0~1 UV로 웨이트맵을 읽는다 (정점 = 텍셀 중심). 정규화는 데이터를 만들 때 이미 했다 (UE와 같음)
@@ -122,7 +129,10 @@ void LandscapeSampleAtLOD(uint2 Grid, uint MeshLOD, uint L, out float2 LocalXY, 
     Texel = LandscapeHeightmap.Load(int3(int2(G) + (LandscapeHeightmapOffset.xy >> L), L));
 }
 
-// 정점의 LOD: 섹션 중앙은 섹션 LOD, 가장자리는 max(내 LOD, 이웃 LOD). UV01은 모핑 전 메시 격자 기준 0~1
+// 가장자리 보간 띠의 폭 (거친 쪽 LOD의 쿼드 수). 클수록 전이가 부드럽고, 작을수록 섹션 안쪽이 자기 LOD를 넓게 유지
+static const float LandscapeEdgeBandQuads = 2.0f;
+
+// 정점의 LOD: 섹션 안쪽은 섹션 LOD 그대로, 경계 근처 띠 안에서만 max(내 LOD, 이웃 LOD)로 넘어간다
 // 가장 가까운 변 하나만 보므로 변 위의 정점은 그 변을 공유하는 두 섹션이 같은 값을 쓴다 (Crack 방지)
 float LandscapeVertexLOD(float2 UV01)
 {
@@ -136,9 +146,13 @@ float LandscapeVertexLOD(float2 UV01)
     else
         NeighborLOD = (FromCenter.y < 0.0f) ? LandscapeNeighborLODs.z : LandscapeNeighborLODs.w;
     const float EdgeLOD = max(SectionLOD, NeighborLOD);
-    const float T = saturate(max(Dist.x, Dist.y) * 2.0f);
     
-    return (T >= 1.0f) ? EdgeLOD : lerp(SectionLOD, EdgeLOD, T);
+    const float EdgeDist = max(Dist.x, Dist.y) * 2.0f;
+    
+    const float Band = saturate(2.0f * LandscapeEdgeBandQuads * exp2(EdgeLOD) / LandscapeSectionParams.x);
+    const float T = saturate((EdgeDist - (1.0f - Band)) / max(Band, 1.0e-4f));
+
+    return (EdgeDist >= 1.0f) ? EdgeLOD : lerp(SectionLOD, EdgeLOD, T);
 }
 
 FVFIntermediates VF_GetIntermediates(FVertexFactoryInput Input, float4x4 World, float4x4 NormalMatrix)
@@ -172,7 +186,7 @@ FVFIntermediates VF_GetIntermediates(FVertexFactoryInput Input, float4x4 World, 
     float4 Color = float4(1.0f, 1.0f, 1.0f, 1.0f);
     if (LandscapeSectionParams.w > 0.5f)
     {
-        Color = float4(LandscapeLODColor(TargetLOD), 1.0f);
+        Color = float4(TargetLOD, 0.0f, 0.0f, 1.0f);
     }
 
     return VF_LocalToWorld(LocalPos, LocalNormal, float4(LocalTangent, 1.0f), UV, Color, World, NormalMatrix);
