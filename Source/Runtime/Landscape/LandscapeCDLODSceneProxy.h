@@ -24,6 +24,14 @@ struct FLandscapeCDLODParams
 	float GridParams[4]{};     // x: 그리드 쿼드 수, y: ComponentSizeQuads
 	float CameraPos[4]{};      // xyz: 이 패스의 선택에 쓴 카메라 위치 (모프 거리 기준)
 	float Morph[LandscapeCDLODMaxLevels][4]{}; // 레벨별 x: 모프 시작 거리 s_L, y: 1 / (e_L - s_L)
+
+	// ---- 레이어(Splat). 이름은 섹션 경로(FLandscapeShaderParams)와 같은 HLSL 이름으로 나간다 → LandscapeLayerCommon.hlsli를 같이 쓴다 ----
+	int32 LayerFlags[4]{};     // x: Splat 디버그 on/off, y: 쓰는 웨이트맵 텍스처 수 (0~2)
+	float LayerParams[4]{};    // x: 기본 레이어 타일 크기(쿼드), y: 미사용, zw: 하이트맵 원점 (랜드스케이프 쿼드 좌표)
+	float LayerMapping[4]{ 1.0f, 0.0f, 0.0f, 0.0f }; // x: cos, y: sin, z: PanU, w: PanV
+	float LayerMasks0[LandscapeMaxGraphLayers][4]{};
+	float LayerMasks1[LandscapeMaxGraphLayers][4]{};
+	float ChannelDebugColors[LandscapeMaxComponentLayers][4]{};
 };
 static_assert(sizeof(FLandscapeCDLODParams) % 16 == 0);
 
@@ -55,6 +63,8 @@ private:
 	void UpdateSelection(const FViewContext& View, const FVector& CameraPosition, FPassData& Pass) const;
 	void UpdateRangesIfNeeded() const;
 	void BuildMorphTable(const TArray<float>& InRanges, float (&OutMorph)[LandscapeCDLODMaxLevels][4]) const;
+	// 액터 설정·전체 웨이트맵 할당·머티리얼 그래프 레이어 이름 → CachedLayerParams. bForce가 아니면 할당·머티리얼 리비전이 바뀌었을 때만 다시 계산한다
+	void UpdateLayerParams(bool bForce) const;
 
 	TSharedPtr<const FLandscapeCDLODQuadTree> Tree;
 	TSharedPtr<FLandscapeSharedBuffers> SharedBuffers;
@@ -65,6 +75,11 @@ private:
 	mutable float Morph[LandscapeCDLODMaxLevels][4]{};
 	mutable FMatrix RangesLocalToWorld;
 	mutable bool bRangesValid = false;
+
+	// Layer* 필드만 채운 상수. 매 프레임 이것을 복사한 뒤 변환·모프 값을 덮어쓴다
+	mutable FLandscapeCDLODParams CachedLayerParams{};
+	mutable uint64 CachedWeightmapRevision = UINT64_MAX;
+	mutable uint64 CachedMaterialRevision = UINT64_MAX;
 
 	int32 GridQuads = 0;
 	int32 ComponentSizeQuads = 0;

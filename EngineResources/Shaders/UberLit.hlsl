@@ -447,6 +447,15 @@ FUberOutput Uber_PS(VS_OUT Input)
 #elif VF_LANDSCAPE_CDLOD
     LandscapeCDLODApplyPixelNormal(Input.MaterialLocalPos, Prim.LocalToWorld, Prim.NormalMatrix,
         Input.WorldNormal, Input.WorldTangent, Input.MaterialLocalNormal);
+    // 랜드스케이프 전체 웨이트맵 → 그래프 Landscape 노드와 Splat 디버그 뷰 (섹션 경로의 LandscapeLoadWeights와 같은 역할)
+    LandscapeCDLODLoadWeights(Input.MaterialLocalPos.xy);
+    if (CDLODLayerFlags.x != 0)
+    {
+        // Splat 디버그: 섹션 경로와 같은 단색 × 간단한 음영. 레벨 디버그 색(Input.Color)이 켜져 있으면 곱해서 같이 본다
+        const float Shade = 0.35f + 0.65f * saturate(dot(normalize(Input.WorldNormal), normalize(float3(0.4f, 0.3f, 0.85f))));
+        Output.LitColor = float4(LandscapeLayerUsageDebugColor() * Input.Color.rgb * Shade, 1.0f);
+        return Output;
+    }
 #endif
     float3 ProjectedT, ProjectedB;
     float2 DynamicUVOffset = UVTransform.xy + UVScrollAndFlags.xy * ViewTimeParams.x;
@@ -559,7 +568,7 @@ FUberOutput Uber_PS(VS_OUT Input)
     float3 Albedo = SurfaceColor.rgb * BaseColor.rgb;
 #endif
 
-#if VF_LANDSCAPE && defined(MATERIAL_GRAPH_HAS_BASE_COLOR)
+#if (VF_LANDSCAPE || VF_LANDSCAPE_CDLOD) && defined(MATERIAL_GRAPH_HAS_BASE_COLOR)
     // 레이어 블렌딩은 머티리얼 그래프가 맡는다 (UE). Input.Color = LOD 디버그 색(평소 흰색)이라 그래프 결과 위에 LOD 색을 겹쳐 볼 수 있다
     // (그래프가 없는 경로는 위에서 이미 Input.Color를 곱한다)
     Albedo *= Input.Color.rgb;

@@ -1,5 +1,6 @@
 #include "LandscapeCommon.hlsli"
 #include "LandscapeCDLODCommon.hlsli"
+#include "LandscapeLayerCommon.hlsli"
 
 struct FVertexFactoryInput
 {
@@ -59,6 +60,17 @@ float3 LandscapeCDLODSampleLocalNormal(float2 LocalXY)
     // 로컬 XY = 텍셀 인덱스이므로 텍셀 중심(+0.5)에 맞춘다
     const float2 TexUV = (LocalXY + 0.5f) / float2(CDLODHeightmapSize.xy);
     return LandscapeDecodeNormal(LandscapeNormalMap.Sample(LandscapeNormalSampler, TexUV));
+}
+
+// 랜드스케이프 전체 웨이트맵을 하이트맵과 같은 텍셀 좌표로 읽는다 (로컬 XY = 텍셀 인덱스, 텍셀 중심 +0.5).
+// 레이어 타일링 좌표는 랜드스케이프 공간(쿼드) = 하이트맵 원점 + 로컬 XY (섹션 경로의 SectionBase + 섹션 로컬과 같은 값)
+void LandscapeCDLODLoadWeights(float2 LocalXY)
+{
+    GLandscapeLayerXY = LandscapeLayerParams.zw + LocalXY;
+    const float2 SplatUV = (LocalXY + 0.5f) / float2(CDLODHeightmapSize.xy);
+    const int NumWeightmaps = CDLODLayerFlags.y;
+    GLandscapeWeights0 = NumWeightmaps > 0 ? LandscapeWeightmap0.Sample(LandscapeWeightSampler, SplatUV) : float4(0.0f, 0.0f, 0.0f, 0.0f);
+    GLandscapeWeights1 = NumWeightmaps > 1 ? LandscapeWeightmap1.Sample(LandscapeWeightSampler, SplatUV) : float4(0.0f, 0.0f, 0.0f, 0.0f);
 }
 
 // 보간된 정점 노멀·접선을 픽셀에서 샘플한 값으로 바꾼다 (접선 부호 w는 유지)

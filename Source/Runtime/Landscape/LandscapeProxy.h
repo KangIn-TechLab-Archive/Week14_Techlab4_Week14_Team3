@@ -4,6 +4,7 @@
 #include <functional>
 #include "Physics/BodyInstance.h"
 #include "Core/Misc/Optional.h"
+#include "LandscapeComponent.h" // FWeightmapLayerAllocationInfo
 #include "LandscapeProxy.generated.h"
 
 struct FRay;
@@ -135,6 +136,14 @@ public:
 	FIntPoint GetHeightmapSize() const { return HeightmapSize; }
 	TSharedPtr<const FLandscapeCDLODQuadTree> GetCDLODTree() const { return CDLODTree; }
 
+	// CDLOD용 랜드스케이프 전체 웨이트맵 (하이트맵과 같은 텍셀 격자, 항상 LandscapeMaxWeightmaps장).
+	// 할당 i번 레이어 = 텍스처 i/4의 채널 i%4. 할당이 바뀌면 리비전이 오른다 (프록시가 레이어 마스크를 다시 계산)
+	const TArray<UTexture2D*>& GetCDLODWeightmaps() const { return CDLODWeightmapTextures; }
+	const TArray<FWeightmapLayerAllocationInfo>& GetCDLODWeightmapAllocations() const { return CDLODWeightmapAllocations; }
+	uint64 GetCDLODWeightmapRevision() const { return CDLODWeightmapRevision; }
+	// 컴포넌트의 LayerWeights가 바뀐 뒤: 그 컴포넌트 영역만 다시 올린다. 새 레이어가 칠해졌으면 할당부터 다시 만든다
+	void UpdateCDLODWeightmapRegion(const ULandscapeComponent* Component);
+
 	void ReleaseDerivedData();
 
 	using Super::Serialize;
@@ -185,6 +194,12 @@ private:
 	void BuildDerivedData();
 	void ClearLandscapeComponents();
 	void EnsureCDLODComponent();
+	// 컴포넌트 박스의 Z 범위로 CDLOD 컴포넌트(랜드스케이프 전체 하나)의 위치·경계를 맞춘다
+	void UpdateCDLODBounds();
+	// 모든 컴포넌트의 LayerWeights로 CDLOD 웨이트맵의 레이어 할당과 전체 픽셀을 다시 만든다
+	void RebuildCDLODWeightmaps();
+	// 컴포넌트 하나의 가중치를 CDLOD 웨이트맵의 해당 영역에 올린다 (할당에 없는 레이어는 무시)
+	void WriteCDLODWeightmapRegion(const ULandscapeComponent* Component);
 
 	void RecreateLandscapeRenderState();
 
@@ -211,5 +226,11 @@ private:
 	FIntPoint HeightmapSize;
 	// 하이트맵 텍스처의 CPU 사본 (HeightmapSize.X × HeightmapSize.Y). 스컬프트 때 바뀐 영역만 다시 올리는 데 쓴다
 	TArray<uint16> HeightmapData;
-	TSharedPtr<const FLandscapeCDLODQuadTree> CDLODTree;
+	// CDLOD 프록시가 같은 객체를 잡고 있으므로 스컬프트 후에는 새로 만들지 않고 제자리에서 다시 빌드한다
+	TSharedPtr<FLandscapeCDLODQuadTree> CDLODTree;
+
+	// CDLOD는 랜드스케이프 전체를 한 번에 그리므로 컴포넌트별 웨이트맵 대신 전체 크기 웨이트맵을 쓴다 (하이트맵과 같이 만들고 지운다)
+	TArray<UTexture2D*> CDLODWeightmapTextures;
+	TArray<FWeightmapLayerAllocationInfo> CDLODWeightmapAllocations;
+	uint64 CDLODWeightmapRevision = 0;
 };

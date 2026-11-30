@@ -13,6 +13,7 @@ class FConstantBuffer;
 class UTexture2D;
 class UMaterialInterface;
 class ULandscapeComponent;
+struct FWeightmapLayerAllocationInfo;
 class FLandscapeSceneProxy;
 enum class ELandscapeLODMethod : uint8;
 
@@ -48,6 +49,14 @@ namespace LandscapeRender
 
 	// RGBA8 픽셀(정점 Size²개) → 웨이트맵 텍스처 1장
 	UTexture2D* CreateWeightmapTexture(const std::vector<uint8>& Pixels, int32 Size);
+	// RGBA8 픽셀(SizeX × SizeY) → 웨이트맵 텍스처 1장 (CDLOD 전체 웨이트맵)
+	UTexture2D* CreateWeightmapTexture(const std::vector<uint8>& Pixels, int32 SizeX, int32 SizeY);
+
+	// 웨이트맵 채널 할당 + 머티리얼 그래프 레이어 이름(슬롯 순서) → 슬롯별 채널 마스크와 채널별 디버그 색 (UE LayerMask_<이름>, LayerUsageDebugColor)
+	// 섹션 프록시(컴포넌트 할당)와 CDLOD 프록시(랜드스케이프 전체 할당)가 같이 쓴다. 출력은 먼저 0으로 비운다
+	void BuildLayerMasks(const TArray<FWeightmapLayerAllocationInfo>& Allocations, const UMaterialInterface* Material,
+		float (&OutMasks0)[LandscapeMaxGraphLayers][4], float (&OutMasks1)[LandscapeMaxGraphLayers][4],
+		float (&OutChannelDebugColors)[LandscapeMaxComponentLayers][4]);
 }
 
 struct FLandscapeVertex

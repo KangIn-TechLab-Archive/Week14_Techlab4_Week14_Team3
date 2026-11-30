@@ -570,7 +570,7 @@ namespace
 
 		if (bUsesLandscapeNodes)
 		{
-			OutSource += "#if !VF_LANDSCAPE\n";
+			OutSource += "#if !VF_LANDSCAPE && !VF_LANDSCAPE_CDLOD\n";
 			OutSource += "float LandscapeGraphLayerWeight(uint Index) { return Index == 0u ? 1.0f : 0.0f; }\n";
 			OutSource += "float2 LandscapeGraphLayerCoords(float3 WorldPosition, float4 Mapping) { return WorldPosition.xy / (Mapping.x > 0.0f ? Mapping.x : 1.0f); }\n";
 			OutSource += "#endif\n";

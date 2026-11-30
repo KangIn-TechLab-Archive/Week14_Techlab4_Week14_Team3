@@ -8,10 +8,7 @@ struct FVertexFactoryInput
 };
 
 // 하이트맵(t19)·노멀맵(t20)은 LandscapeCommon.hlsli. 섹션은 LandscapeHeightmapOffset으로 전체 하이트맵 안의 자기 영역을 찾는다
-// UE WeightmapTextures: 컴포넌트에 칠해진 레이어를 4개씩 RGBA에 담은 텍스처 (최대 2장)
-Texture2D<float4> LandscapeWeightmap0 : register(t21);
-Texture2D<float4> LandscapeWeightmap1 : register(t22);
-SamplerState LandscapeWeightSampler : register(s1);
+// 웨이트맵(t21~t22)과 레이어 함수는 LandscapeLayerCommon.hlsli (아래 cbuffer 뒤에서 포함)
 
 // FLandscapeShaderParams(LandscapeRender.h)와 레이아웃이 같아야 한다
 cbuffer LandscapeParams : register(b6)
@@ -27,10 +24,7 @@ cbuffer LandscapeParams : register(b6)
     float4 LandscapeChannelDebugColors[8]; // 웨이트맵 채널(텍스처*4+채널)의 레이어 디버그 색 (UE LayerUsageDebugColor)
 };
 
-// Uber_PS가 머티리얼 그래프 평가 전에 채운다. 그래프 함수는 Uber_PS의 지역 변수를 볼 수 없어서 static 전역으로 넘긴다
-static float4 GLandscapeWeights0 = float4(0.0f, 0.0f, 0.0f, 0.0f);
-static float4 GLandscapeWeights1 = float4(0.0f, 0.0f, 0.0f, 0.0f);
-static float2 GLandscapeLayerXY = float2(0.0f, 0.0f); // 랜드스케이프 공간 좌표 (쿼드)
+#include "LandscapeLayerCommon.hlsli"
 
 float2 LandscapeLayerXY(float2 SectionLocalXY)
 {
@@ -60,48 +54,6 @@ void LandscapeLoadWeights(float2 UV01)
     const int NumWeightmaps = LandscapeHeightmapOffset.w;
     GLandscapeWeights0 = NumWeightmaps > 0 ? LandscapeWeightmap0.Sample(LandscapeWeightSampler, SplatUV) : float4(0.0f, 0.0f, 0.0f, 0.0f);
     GLandscapeWeights1 = NumWeightmaps > 1 ? LandscapeWeightmap1.Sample(LandscapeWeightSampler, SplatUV) : float4(0.0f, 0.0f, 0.0f, 0.0f);
-}
-
-// Splat(레이어 사용) 디버그: 각 채널 가중치 × 그 레이어의 디버그 색
-float3 LandscapeLayerUsageDebugColor()
-{
-    float3 Color = float3(0.0f, 0.0f, 0.0f);
-    [unroll] for (int Channel = 0; Channel < 4; ++Channel)
-    {
-        Color += GLandscapeWeights0[Channel] * LandscapeChannelDebugColors[Channel].rgb;
-        Color += GLandscapeWeights1[Channel] * LandscapeChannelDebugColors[4 + Channel].rgb;
-    }
-    return Color;
-}
-
-// UE LandscapeLayerCoords와 같은 순서: 스케일 → 회전 → 이동 (액터 기본 매핑)
-float2 LandscapeLayerTileUV(float2 LandscapeXY)
-{
-    const float2 Scaled = LandscapeXY / LandscapeLayerParams.x;
-    const float C = LandscapeLayerMapping.x;
-    const float S = LandscapeLayerMapping.y;
-    return float2(C * Scaled.x - S * Scaled.y, S * Scaled.x + C * Scaled.y) + LandscapeLayerMapping.zw;
-}
-
-// 머티리얼 그래프 Landscape 노드가 부르는 함수 (RenderResourceManager의 그래프 코드 생성).
-// Slot = 그래프의 레이어 이름 순서 (UMaterial::GetLandscapeLayerNames). 이 컴포넌트에 칠해지지 않은 레이어는 마스크가 0이라 0
-float LandscapeGraphLayerWeight(uint Slot)
-{
-    return dot(GLandscapeWeights0, LandscapeLayerMask0[Slot]) + dot(GLandscapeWeights1, LandscapeLayerMask1[Slot]);
-}
-
-// UE LandscapeLayerCoords. Mapping = (Scale(쿼드), Rotation(도), PanU, PanV). Scale ≤ 0이면 액터의 LayerTileSize/회전/Pan을 쓴다
-// WorldPosition은 랜드스케이프가 아닌 VF용 기본 구현과 시그니처를 맞추려고만 받는다
-float2 LandscapeGraphLayerCoords(float3 WorldPosition, float4 Mapping)
-{
-    if (Mapping.x <= 0.0f)
-    {
-        return LandscapeLayerTileUV(GLandscapeLayerXY);
-    }
-    float S, C;
-    sincos(radians(Mapping.y), S, C);
-    const float2 Scaled = GLandscapeLayerXY / Mapping.x;
-    return float2(C * Scaled.x - S * Scaled.y, S * Scaled.x + C * Scaled.y) + Mapping.zw;
 }
 
 // 메시 LOD(MeshLOD)로 그린 정점 Grid가 더 거친 LOD L에서 겹쳐지는 정점의 위치와 텍셀 (L >= MeshLOD)

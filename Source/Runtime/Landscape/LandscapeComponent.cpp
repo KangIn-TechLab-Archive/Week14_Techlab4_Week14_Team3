@@ -313,6 +313,10 @@ void ULandscapeComponent::UpdateWeightmapsFromLayerWeights()
 				WeightmapTextures[TextureIndex]->UpdateDynamicPixels(Pixels.data(), static_cast<uint32>(Size) * 4u);
 			}
 		}
+		if (ALandscapeProxy* Landscape = GetLandscapeProxy())
+		{
+			Landscape->UpdateCDLODWeightmapRegion(this);
+		}
 		return;
 	}
 
@@ -326,6 +330,11 @@ void ULandscapeComponent::UpdateWeightmapsFromLayerWeights()
 	if (bHadRenderState)
 	{
 		CreateRenderState();
+	}
+	// CDLOD 전체 웨이트맵: 텍스처는 그대로 두고 이 영역(필요하면 채널 할당까지)만 다시 올린다
+	if (ALandscapeProxy* Landscape = GetLandscapeProxy())
+	{
+		Landscape->UpdateCDLODWeightmapRegion(this);
 	}
 }
 

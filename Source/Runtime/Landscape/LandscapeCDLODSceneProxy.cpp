@@ -10,6 +10,7 @@
 #include "Render/RenderCommand.h"
 #include "Render/MeshBatch.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 FLandscapeCDLODSceneProxy::FLandscapeCDLODSceneProxy(ULandscapeCDLODComponent* InComponent)
@@ -39,11 +40,12 @@ FLandscapeCDLODSceneProxy::FLandscapeCDLODSceneProxy(ULandscapeCDLODComponent* I
 		Pass.NodeBuffer = RenderCommand::CreateDynamicVertexBuffer(MaxNodes * sizeof(FLandscapeCDLODNode), sizeof(FLandscapeCDLODNode));
 		Pass.ParamsBuffer = RenderCommand::CreateConstantBuffer(sizeof(FLandscapeCDLODParams));
 		Pass.VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(),
-			Landscape->GetHeightMap(), Landscape->GetNormalMap(), Pass.ParamsBuffer.get());
+			Landscape->GetHeightMap(), Landscape->GetNormalMap(), Landscape->GetCDLODWeightmaps(), Pass.ParamsBuffer.get());
 		Pass.VertexFactory.InitInstances(Pass.NodeBuffer.get());
 	}
 
 	Material = Landscape->LandscapeMaterial ? Landscape->LandscapeMaterial : UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");
+	UpdateLayerParams(true);
 
 	KRS_LOG(Info, "[LandscapeCDLOD] Heightmap {}x{}, grid {} quads, {} levels, max {} nodes",
 		HeightmapSize.X, HeightmapSize.Y, GridQuads, Tree ? Tree->GetNumLevels() : 0, MaxNodes);
@@ -55,6 +57,42 @@ void FLandscapeCDLODSceneProxy::UpdateRenderState()
 {
 	RenderState.reset();
 	UpdateCommonFlags();
+	// bDebugSplat·LayerTileSize·레이어 매핑, 레이어 이름/디버그 색 (ALandscapeProxy::RefreshLayerRenderState)
+	UpdateLayerParams(true);
+}
+
+void FLandscapeCDLODSceneProxy::UpdateLayerParams(bool bForce) const
+{
+	const auto* CDLODComponent = Cast<ULandscapeCDLODComponent>(GetComponent());
+	const ALandscapeProxy* Landscape = CDLODComponent ? CDLODComponent->GetLandscapeProxy() : nullptr;
+	if (!Landscape)
+	{
+		return;
+	}
+
+	const uint64 WeightmapRevision = Landscape->GetCDLODWeightmapRevision();
+	const uint64 MaterialRevision = UMaterialInterface::GetRenderDataRevision();
+	if (!bForce && WeightmapRevision == CachedWeightmapRevision && MaterialRevision == CachedMaterialRevision)
+	{
+		return;
+	}
+	CachedWeightmapRevision = WeightmapRevision;
+	CachedMaterialRevision = MaterialRevision;
+
+	const TArray<FWeightmapLayerAllocationInfo>& Allocations = Landscape->GetCDLODWeightmapAllocations();
+	FLandscapeCDLODParams& P = CachedLayerParams;
+	LandscapeRender::BuildLayerMasks(Allocations, Material, P.LayerMasks0, P.LayerMasks1, P.ChannelDebugColors);
+
+	P.LayerFlags[0] = Landscape->bDebugSplat ? 1 : 0;
+	P.LayerFlags[1] = std::min((Allocations.Num() + 3) / 4, static_cast<int32>(Landscape->GetCDLODWeightmaps().Num()));
+	P.LayerParams[0] = std::max(Landscape->LayerTileSize, 0.01f);
+	P.LayerParams[2] = static_cast<float>(Landscape->GetHeightmapOrigin().X);
+	P.LayerParams[3] = static_cast<float>(Landscape->GetHeightmapOrigin().Y);
+	const float MappingRadians = FMath::DegreesToRadians(Landscape->LayerMappingRotation);
+	P.LayerMapping[0] = std::cos(MappingRadians);
+	P.LayerMapping[1] = std::sin(MappingRadians);
+	P.LayerMapping[2] = Landscape->LayerMappingPanU;
+	P.LayerMapping[3] = Landscape->LayerMappingPanV;
 }
 
 bool FLandscapeCDLODSceneProxy::IsSelectionFrozen() const
@@ -172,7 +210,9 @@ void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View,
 		return;
 	}
 
-	FLandscapeCDLODParams Params{};
+	// 페인트로 새 레이어가 칠해졌거나(웨이트맵 할당) 머티리얼 그래프가 바뀌었으면 레이어 마스크를 다시 계산한다
+	UpdateLayerParams(false);
+	FLandscapeCDLODParams Params = CachedLayerParams;
 	Params.LocalToWorld = GetLocalToWorld();
 	Params.NormalMatrix = GetWorldToLocal().GetTransposed();
 	Params.Flags[0] = bReceiveShadow ? 1.0f : 0.0f;

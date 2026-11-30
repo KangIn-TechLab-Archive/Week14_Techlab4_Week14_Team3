@@ -70,45 +70,10 @@ namespace
     void ApplyLandscapeRenderSettings(const ALandscapeProxy* Landscape, const ULandscapeComponent* Component,
         const UMaterialInterface* Material, FLandscapeShaderParams& Params)
     {
-        std::memset(Params.LayerMasks0, 0, sizeof(Params.LayerMasks0));
-        std::memset(Params.LayerMasks1, 0, sizeof(Params.LayerMasks1));
-        std::memset(Params.ChannelDebugColors, 0, sizeof(Params.ChannelDebugColors));
         Params.NumWeightmaps = Component ? Component->GetWeightmapTextures().Num() : 0;
-
-        if (Component)
-        {
-            for (const FWeightmapLayerAllocationInfo& Allocation : Component->WeightmapLayerAllocations)
-            {
-                if (!Allocation.LayerInfo)
-                {
-                    continue;
-                }
-                const int32 Channel = Allocation.WeightmapTextureIndex * 4 + Allocation.WeightmapTextureChannel;
-                const FLinearColor& Color = Allocation.LayerInfo->LayerUsageDebugColor;
-                Params.ChannelDebugColors[Channel][0] = Color.R;
-                Params.ChannelDebugColors[Channel][1] = Color.G;
-                Params.ChannelDebugColors[Channel][2] = Color.B;
-                Params.ChannelDebugColors[Channel][3] = 1.0f;
-            }
-
-            TArray<FString> GraphLayers;
-            if (const UMaterial* BaseMaterial = Material ? Material->GetBaseMaterial() : nullptr)
-            {
-                BaseMaterial->GetLandscapeLayerNames(GraphLayers);
-            }
-            for (int32 Slot = 0; Slot < GraphLayers.Num() && Slot < LandscapeMaxGraphLayers; ++Slot)
-            {
-                for (const FWeightmapLayerAllocationInfo& Allocation : Component->WeightmapLayerAllocations)
-                {
-                    if (Allocation.LayerInfo && Allocation.LayerInfo->LayerName == GraphLayers[Slot])
-                    {
-                        float (*Masks)[4] = Allocation.WeightmapTextureIndex == 0 ? Params.LayerMasks0 : Params.LayerMasks1;
-                        Masks[Slot][Allocation.WeightmapTextureChannel] = 1.0f;
-                        break;
-                    }
-                }
-            }
-        }
+        static const TArray<FWeightmapLayerAllocationInfo> NoAllocations{};
+        LandscapeRender::BuildLayerMasks(Component ? Component->WeightmapLayerAllocations : NoAllocations, Material,
+            Params.LayerMasks0, Params.LayerMasks1, Params.ChannelDebugColors);
 
         Params.DebugLODColor = (Landscape && Landscape->bDebugLODColor) ? 1.0f : 0.0f;
         Params.GeomorphEnabled = (Landscape && Landscape->LODMethod == ELandscapeLODMethod::Geomorph) ? 1.0f : 0.0f;
@@ -456,6 +421,54 @@ UTexture2D* LandscapeRender::CreateWeightmapTexture(const std::vector<uint8>& Pi
     std::vector<std::vector<uint8>> Mips;
     Mips.push_back(Pixels);
     return UTexture2D::CreateDynamicTextureMips(static_cast<uint32>(Size), static_cast<uint32>(Size), Mips);
+}
+
+UTexture2D* LandscapeRender::CreateWeightmapTexture(const std::vector<uint8>& Pixels, int32 SizeX, int32 SizeY)
+{
+    std::vector<std::vector<uint8>> Mips;
+    Mips.push_back(Pixels);
+    return UTexture2D::CreateDynamicTextureMips(static_cast<uint32>(SizeX), static_cast<uint32>(SizeY), Mips);
+}
+
+void LandscapeRender::BuildLayerMasks(const TArray<FWeightmapLayerAllocationInfo>& Allocations, const UMaterialInterface* Material,
+    float (&OutMasks0)[LandscapeMaxGraphLayers][4], float (&OutMasks1)[LandscapeMaxGraphLayers][4],
+    float (&OutChannelDebugColors)[LandscapeMaxComponentLayers][4])
+{
+    std::memset(OutMasks0, 0, sizeof(OutMasks0));
+    std::memset(OutMasks1, 0, sizeof(OutMasks1));
+    std::memset(OutChannelDebugColors, 0, sizeof(OutChannelDebugColors));
+
+    for (const FWeightmapLayerAllocationInfo& Allocation : Allocations)
+    {
+        if (!Allocation.LayerInfo)
+        {
+            continue;
+        }
+        const int32 Channel = Allocation.WeightmapTextureIndex * 4 + Allocation.WeightmapTextureChannel;
+        const FLinearColor& Color = Allocation.LayerInfo->LayerUsageDebugColor;
+        OutChannelDebugColors[Channel][0] = Color.R;
+        OutChannelDebugColors[Channel][1] = Color.G;
+        OutChannelDebugColors[Channel][2] = Color.B;
+        OutChannelDebugColors[Channel][3] = 1.0f;
+    }
+
+    TArray<FString> GraphLayers;
+    if (const UMaterial* BaseMaterial = Material ? Material->GetBaseMaterial() : nullptr)
+    {
+        BaseMaterial->GetLandscapeLayerNames(GraphLayers);
+    }
+    for (int32 Slot = 0; Slot < GraphLayers.Num() && Slot < LandscapeMaxGraphLayers; ++Slot)
+    {
+        for (const FWeightmapLayerAllocationInfo& Allocation : Allocations)
+        {
+            if (Allocation.LayerInfo && Allocation.LayerInfo->LayerName == GraphLayers[Slot])
+            {
+                float (*Masks)[4] = Allocation.WeightmapTextureIndex == 0 ? OutMasks0 : OutMasks1;
+                Masks[Slot][Allocation.WeightmapTextureChannel] = 1.0f;
+                break;
+            }
+        }
+    }
 }
 
 FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
