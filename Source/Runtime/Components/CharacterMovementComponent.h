@@ -1,6 +1,9 @@
 #pragma once
 
 #include "PawnMovementComponent.h"
+
+#include <optional>
+
 #include "CharacterMovementComponent.generated.h"
 
 // UE EMovementMode의 일부
@@ -72,6 +75,7 @@ public:
 	void Launch(const FVector& LaunchVelocity);
 	bool IsLaunchActive() const { return bLaunchActive; }
 	void StopMovementImmediately() override;
+	std::optional<FVector> GetNavigationFeetLocation() const;
 
 protected:
 	// UE: 입력 벡터를 가속도로 바꾼 뒤 PerformMovement

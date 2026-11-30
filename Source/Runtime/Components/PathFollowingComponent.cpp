@@ -1,0 +1,237 @@
+#include "EnginePCH.h"
+#include "PathFollowingComponent.h"
+
+#include "Components/CharacterMovementComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/Character.h"
+#include "Math/EngineMath.h"
+#include "Navigation/NavigationSystem.h"
+#include "UObject/Casts.h"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace
+{
+	constexpr float CornerTolerance = 0.10f;
+	constexpr float GoalHorizontalTolerance = 0.20f;
+	constexpr float HeightTolerance = 0.15f;
+	constexpr float RequiredProgress = 0.05f;
+	constexpr float BlockedTimeout = 0.75f;
+
+	FVector HorizontalOffset(const FVector& From, const FVector& To)
+	{
+		return FVector(To.X - From.X, To.Y - From.Y, 0.0f);
+	}
+
+	bool IsWithinTolerance(
+		const FVector& Feet, const FVector& Target, float HorizontalTolerance)
+	{
+		return HorizontalOffset(Feet, Target).SizeSquared()
+			<= HorizontalTolerance * HorizontalTolerance
+			&& std::abs(Feet.Z - Target.Z) <= HeightTolerance;
+	}
+}
+
+const FVector& UPathFollowingComponent::FActivePath::GetCurrentTarget() const
+{
+	if (NextCornerIndex == Corners.Num() - 1)
+		return ProjectedGoal;
+
+	return Corners[NextCornerIndex];
+}
+
+void UPathFollowingComponent::FActivePath::AdvanceReachedCorners(
+	const FVector& Feet)
+{ 
+	const int32 PreviousCorner = NextCornerIndex;
+
+	while (NextCornerIndex < Corners.Num() - 1
+		&& IsWithinTolerance(Feet, Corners[NextCornerIndex], CornerTolerance))
+	{
+		++NextCornerIndex;
+	}
+
+	if (NextCornerIndex != PreviousCorner)
+	{
+		ProgressReferenceDistance =
+			HorizontalOffset(Feet, GetCurrentTarget()).Size();
+		NoProgressTime = 0.0f;
+	}
+}
+
+UCharacterMovementComponent*
+UPathFollowingComponent::ResolveCharacterMovement() const
+{
+	auto* Character = Cast<ACharacter>(GetOwner());
+	return Character ? Character->GetCharacterMovement() : nullptr;
+}
+
+ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
+{
+	CancelMove();
+
+	UWorld* World = GetWorld();
+	auto* Movement = ResolveCharacterMovement();
+	if (!HasBegunPlay() || !World || !Movement ||
+		Movement->GetWorld() != World ||
+		!Movement->IsComponentTickEnabled() ||
+		World->IsPendingDestroy(GetOwner()))
+	{
+		return ENavPathStatus::QueryFailed;
+	}
+
+	const auto Feet = Movement->GetNavigationFeetLocation();
+	if (!Feet)
+		return ENavPathStatus::QueryFailed;
+
+	FNavigationSystem& Navigation = World->GetNavigationSystem();
+	const FPathFindingQuery Query{ *Feet, Goal };
+	FPathFindingResult Result = Navigation.FindPath(Query);
+
+	if (Result.Status == ENavPathStatus::Success &&
+		(!Result.ProjectedGoal || Result.Corners.IsEmpty()))
+	{
+		Result.Status = ENavPathStatus::QueryFailed;
+	}
+
+	Navigation.SetPathDebugData({ Query, Result });
+	if (Result.Status != ENavPathStatus::Success)
+		return Result.Status;
+
+	FActivePath& Path = ActivePath.emplace();
+	Path.Corners = std::move(Result.Corners);
+	Path.ProjectedGoal = *Result.ProjectedGoal;
+	Path.NavMeshVersion = Result.NavMeshVersion;
+	Path.RequestId = ++LastRequestId;
+	Path.AdvanceReachedCorners(*Feet);
+	Path.ProgressReferenceDistance =
+		HorizontalOffset(*Feet, Path.GetCurrentTarget()).Size();
+	MoveState = ENavMoveState::Following;
+	
+	return ENavPathStatus::Success;
+}
+
+std::optional<FPathMoveIntent> UPathFollowingComponent::PrepareMove(
+	UCharacterMovementComponent& Movement, float DeltaTime)
+{
+	if (!ActivePath || DeltaTime <= 0.0f)
+		return std::nullopt;
+
+	const UWorld* World = GetWorld();
+	if (!World ||
+		World->GetNavigationSystem().GetNavMeshVersion() != ActivePath->NavMeshVersion)
+	{
+		FinishMove(ENavMoveState::Cancelled);
+		return std::nullopt;
+	}
+
+	if (!Movement.IsMovingOnGround())
+		return std::nullopt;
+
+	const auto Feet = Movement.GetNavigationFeetLocation();
+	if (!Feet)
+	{
+		FinishMove(ENavMoveState::Cancelled);
+		return std::nullopt;
+	}
+
+	FActivePath& Path = *ActivePath;
+	if (IsWithinTolerance(*Feet, Path.ProjectedGoal, GoalHorizontalTolerance))
+	{
+		FinishMove(ENavMoveState::Reached);
+		return std::nullopt;
+	}
+
+	Path.AdvanceReachedCorners(*Feet);
+
+	const FVector Offset = HorizontalOffset(*Feet, Path.GetCurrentTarget());
+	const float Distance = Offset.Size();
+	const float WalkSpeed = std::max(0.0f, Movement.MaxWalkSpeed * CmToWorld);
+	const float BrakingDeceleration =
+		Movement.BrakingDecelerationWalking * CmToWorld;
+
+	float SpeedLimit = std::min(WalkSpeed, Distance / DeltaTime);
+	if (BrakingDeceleration > 0.0f)
+	{
+		const float BrakingSpeed =
+			std::sqrt(2.0f * BrakingDeceleration * Distance);
+		SpeedLimit = std::min(SpeedLimit, BrakingSpeed);
+	}
+
+	return FPathMoveIntent{ Offset.GetSafeNormal(), SpeedLimit, Path.RequestId };
+}
+
+void UPathFollowingComponent::OnMovementUpdated(
+	UCharacterMovementComponent& Movement, uint64 RequestId, float DeltaTime)
+{
+	if (!ActivePath || ActivePath->RequestId != RequestId ||
+		DeltaTime <= 0.0f || !Movement.IsMovingOnGround())
+	{
+		return;
+	}
+
+	const auto Feet = Movement.GetNavigationFeetLocation();
+	if (!Feet)
+	{
+		FinishMove(ENavMoveState::Cancelled);
+		return;
+	}
+
+	FActivePath& Path = *ActivePath;
+	if (IsWithinTolerance(*Feet, Path.ProjectedGoal, GoalHorizontalTolerance))
+	{
+		FinishMove(ENavMoveState::Reached);
+		return;
+	}
+
+	const int32 PreviousCorner = Path.NextCornerIndex;
+	Path.AdvanceReachedCorners(*Feet);
+	if (Path.NextCornerIndex != PreviousCorner)
+		return;
+
+	const float Distance = HorizontalOffset(*Feet, Path.GetCurrentTarget()).Size();
+	if (Path.ProgressReferenceDistance - Distance >= RequiredProgress)
+	{
+		Path.ProgressReferenceDistance = Distance;
+		Path.NoProgressTime = 0.0f;
+		return;
+	}
+
+	Path.NoProgressTime += DeltaTime;
+	if (Path.NoProgressTime >= BlockedTimeout)
+	{
+		KRS_LOG(Info, "Navigation: blocked at ({}, {}, {})",
+			Feet->X, Feet->Y, Feet->Z);
+		FinishMove(ENavMoveState::Blocked);
+	}
+}
+
+void UPathFollowingComponent::CancelMove()
+{
+	if (ActivePath)
+		FinishMove(ENavMoveState::Cancelled);
+}
+
+void UPathFollowingComponent::FinishMove(ENavMoveState FinalState)
+{
+	ActivePath.reset();
+	MoveState = FinalState;
+
+	auto* Movement = ResolveCharacterMovement();
+	if (Movement && Movement->IsRegistered() && Movement->IsMovingOnGround())
+		Movement->StopMovementImmediately();
+}
+
+void UPathFollowingComponent::EndPlay()
+{
+	CancelMove();
+	Super::EndPlay();
+}
+
+void UPathFollowingComponent::OnUnregister()
+{
+	CancelMove();
+	Super::OnUnregister();
+}

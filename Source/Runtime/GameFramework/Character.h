@@ -9,6 +9,7 @@ class UCapsuleComponent;
 class UCharacterMovementComponent;
 class UMaterialInstanceDynamic;
 class UParticleSystemComponent;
+class UPathFollowingComponent;
 struct FHitResult;
 struct FParticleEventCollisionData;
 
@@ -36,6 +37,7 @@ public:
 
 	UCapsuleComponent* GetCapsuleComponent() const { return CapsuleComponent; }
 	UCharacterMovementComponent* GetCharacterMovement() const { return CharacterMovementComponent; }
+	UPathFollowingComponent* GetPathFollowingComponent() const;
 	USkeletalMeshComponent* GetSkeletalMeshComponent() const { return SkeletalMeshComponent; }
 
 	virtual FVector GetVelocity() const override;

@@ -203,6 +203,16 @@ void UCharacterMovementComponent::StopMovementImmediately()
 	bLaunchActive = false;
 }
 
+std::optional<FVector> UCharacterMovementComponent::GetNavigationFeetLocation() const
+{
+	const auto* Capsule = Cast<UCapsuleComponent>(UpdatedComponent);
+	if (!Capsule)
+		return std::nullopt;
+
+	return Capsule->GetWorldLocation()
+		- FVector(0.0f, 0.0f, Capsule->GetScaledCapsuleHalfHeight());
+}
+
 void UCharacterMovementComponent::ProcessLanded(const FHitResult& Hit)
 {
 	Velocity.Z = 0.0f;
