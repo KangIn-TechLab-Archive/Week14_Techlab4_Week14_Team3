@@ -714,17 +714,29 @@ void FLandscapeRenderSystem::UnregisterSection(FIntPoint SectionKey, const FLand
 
 void FLandscapeRenderSystem::UpdateLODs(const FViewContext& View)
 {
+    // 액터를 옮기거나 스케일하면 섹션 LOD 구가 바뀐다 → 카메라가 그대로여도 다시 계산해야 한다
+    double SphereChecksum = 0.0;
+    for (const auto& [Key, Proxy] : Sections)
+    {
+        const FLODSphere& Sphere = Proxy->GetLODSphere();
+        SphereChecksum += static_cast<double>(Sphere.Center.X) * 1.0 + static_cast<double>(Sphere.Center.Y) * 3.0 +
+            static_cast<double>(Sphere.Center.Z) * 7.0 + static_cast<double>(Sphere.RadiusSquared) * 11.0;
+    }
     const bool bSameView =
         View.CameraPosition.X == LastCameraPosition.X &&
         View.CameraPosition.Y == LastCameraPosition.Y &&
         View.CameraPosition.Z == LastCameraPosition.Z &&
-        View.ProjectionScaleSquared == LastProjectionScaleSquared;
+        View.ProjectionScaleSquared == LastProjectionScaleSquared &&
+        View.bOrthographic == bLastOrthographic &&
+        SphereChecksum == LastSphereChecksum;
     if (bSameView && !bDirty)
     {
         return;
     }
     LastCameraPosition = View.CameraPosition;
     LastProjectionScaleSquared = View.ProjectionScaleSquared;
+    bLastOrthographic = View.bOrthographic;
+    LastSphereChecksum = SphereChecksum;
     bDirty = false;
 
     SectionLODs.Empty();

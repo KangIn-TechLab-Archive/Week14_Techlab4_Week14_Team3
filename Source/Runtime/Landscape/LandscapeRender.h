@@ -134,6 +134,8 @@ private:
 	FVector LastCameraPosition = FVector::ZeroVector;
 	float LastProjectionScaleSquared = -1.0f;
 	bool bDirty = true;
+	bool bLastOrthographic = false;
+	double LastSphereChecksum = 0.0;
 };
 
 class FLandscapeSceneProxy : public FPrimitiveSceneProxy

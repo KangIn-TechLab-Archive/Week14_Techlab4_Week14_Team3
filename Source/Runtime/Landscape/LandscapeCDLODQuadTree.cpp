@@ -16,7 +16,7 @@ namespace
 	}
 }
 
-void FLandscapeCDLODQuadTree::Build(const TArray<uint16>& Heights, int32 InSizeX, int32 InSizeY, int32 InLeafQuads)
+void FLandscapeCDLODQuadTree::Build(const TArray<uint16>& Heights, int32 InSizeX, int32 InSizeY, int32 InLeafQuads, const TArray<uint8>* LeafOccupancy)
 {
 	assert(InSizeX >= 2 && InSizeY >= 2 && InLeafQuads >= 2 && Heights.Num() == InSizeX * InSizeY);
 
@@ -28,6 +28,12 @@ void FLandscapeCDLODQuadTree::Build(const TArray<uint16>& Heights, int32 InSizeX
 	const int32 QuadsX = SizeX - 1;
 	const int32 QuadsY = SizeY - 1;
 
+	if (QuadsX > 0xFFFF || QuadsY > 0xFFFF)
+	{
+		KRS_LOG(Error, "[Landscape] CDLOD: landscape is {} x {} quads, max is 65535 per side. CDLOD is disabled", QuadsX, QuadsY);
+		return;
+	}
+
 	// 레벨 0
 	{
 		FLevel& Leaf = Levels.AddDefaulted_GetRef();
@@ -35,6 +41,16 @@ void FLandscapeCDLODQuadTree::Build(const TArray<uint16>& Heights, int32 InSizeX
 		Leaf.NumY = (QuadsY + LeafQuads - 1) / LeafQuads;
 		Leaf.MinZ.Init(FLT_MAX, Leaf.NumX * Leaf.NumY);
 		Leaf.MaxZ.Init(-FLT_MAX, Leaf.NumX * Leaf.NumY);
+
+		const bool bUseOccupancy = LeafOccupancy && LeafOccupancy->Num() == Leaf.NumX * Leaf.NumY;
+		Leaf.Occupancy.Init(2, Leaf.NumX * Leaf.NumY);
+		if (bUseOccupancy)
+		{
+			for (int32 i = 0; i < Leaf.NumX * Leaf.NumY; ++i)
+			{
+				Leaf.Occupancy[i] = (*LeafOccupancy)[i] ? 2 : 0;
+			}
+		}
 
 		for (int32 NY = 0; NY < Leaf.NumY; ++NY)
 		{
@@ -67,6 +83,7 @@ void FLandscapeCDLODQuadTree::Build(const TArray<uint16>& Heights, int32 InSizeX
 			Parent.NumY = (Child.NumY + 1) / 2;
 			Parent.MinZ.Init(FLT_MAX, Parent.NumX * Parent.NumY);
 			Parent.MaxZ.Init(-FLT_MAX, Parent.NumX * Parent.NumY);
+			Parent.Occupancy.Init(0, Parent.NumX * Parent.NumY);
 
 			for (int32 Y = 0; Y < Parent.NumY; ++Y)
 			{
@@ -76,20 +93,47 @@ void FLandscapeCDLODQuadTree::Build(const TArray<uint16>& Heights, int32 InSizeX
 					int32 CX1 = std::min(CX0 + 2, Child.NumX);
 					int32 CY0 = Y * 2;
 					int32 CY1 = std::min(CY0 + 2, Child.NumY);
+					int32 NumChildren = 0;
+					int32 NumFull = 0;
+					bool bAnyOccupied = false;
 					for (int32 CY = CY0; CY < CY1; ++CY)
 					{
 						for (int32 CX = CX0; CX < CX1; ++CX)
 						{
-							Parent.MinZ[Y * Parent.NumX + X] = std::min(Parent.MinZ[Y * Parent.NumX + X], Child.MinZ[CY * Child.NumX + CX]);
-							Parent.MaxZ[Y * Parent.NumX + X] = std::max(Parent.MaxZ[Y * Parent.NumX + X], Child.MaxZ[CY * Child.NumX + CX]);
+							const int32 ChildIndex = CY * Child.NumX + CX;
+							const uint8 ChildOccupancy = Child.Occupancy[ChildIndex];
+							++NumChildren;
+							NumFull += ChildOccupancy == 2 ? 1 : 0;
+							if (ChildOccupancy == 0)
+							{
+								continue;
+							}
+							bAnyOccupied = true;
+							Parent.MinZ[Y * Parent.NumX + X] = std::min(Parent.MinZ[Y * Parent.NumX + X], Child.MinZ[ChildIndex]);
+							Parent.MaxZ[Y * Parent.NumX + X] = std::max(Parent.MaxZ[Y * Parent.NumX + X], Child.MaxZ[ChildIndex]);
 						}
 					}
+					Parent.Occupancy[Y * Parent.NumX + X] = !bAnyOccupied ? 0 : (NumFull == NumChildren ? 2 : 1);
 
 				}
 			}
 		}
 		Levels.Add(std::move(Parent));
 	}
+}
+
+uint8 FLandscapeCDLODQuadTree::GetOccupancy(int32 Level, int32 NX, int32 NY) const
+{
+	if (Level < 0 || Level >= Levels.Num())
+	{
+		return 0;
+	}
+	const FLevel& L = Levels[Level];
+	if (NX < 0 || NY < 0 || NX >= L.NumX || NY >= L.NumY)
+	{
+		return 0;
+	}
+	return L.Occupancy.IsEmpty() ? 2 : L.Occupancy[NY * L.NumX + NX];
 }
 
 bool FLandscapeCDLODQuadTree::GetNodeBox(int32 Level, int32 NX, int32 NY, FBox& OutBox) const
@@ -149,6 +193,12 @@ void FLandscapeCDLODQuadTree::Select(const FLandscapeCDLODSelectParams& Params, 
 
 bool FLandscapeCDLODQuadTree::SelectNode(const FLandscapeCDLODSelectParams& Params, int32 Level, int32 NX, int32 NY, uint32 PlaneMask, TArray<FLandscapeCDLODNode>& OutNodes) const
 {
+	// 컴포넌트가 하나도 없는 노드: 그릴 것이 없다 (true = 처리 끝, 부모가 대신 그리지도 않는다)
+	if (GetOccupancy(Level, NX, NY) == 0)
+	{
+		return true;
+	}
+
 	FBox Local;
 	if (!GetNodeBox(Level, NX, NY, Local))
 	{
@@ -202,6 +252,23 @@ void FLandscapeCDLODQuadTree::AddQuadrants(const FLandscapeCDLODSelectParams& Pa
 		if (OX >= SizeX - 1 || OY >= SizeY - 1)
 		{
 			continue;
+		}
+
+		if (Level > 0)
+		{
+			const int32 ChildNX = NX * 2 + (i & 1);
+			const int32 ChildNY = NY * 2 + (i >> 1);
+			const uint8 ChildOccupancy = GetOccupancy(Level - 1, ChildNX, ChildNY);
+			if (ChildOccupancy == 0)
+			{
+				continue; // 이 사분면은 통째로 비었다
+			}
+			if (ChildOccupancy == 1)
+			{
+				// 일부만 있으면 이 레벨 크기로 그리면 빈 칸까지 덮는다 → 한 단계 작게 나눠서 있는 칸만 그린다
+				AddQuadrants(Params, Level - 1, ChildNX, ChildNY, 0xF, PlaneMask, OutNodes);
+				continue;
+			}
 		}
 
 		if (Params.Frustum && PlaneMask != 0)

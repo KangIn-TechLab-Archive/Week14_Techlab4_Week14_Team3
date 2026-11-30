@@ -152,6 +152,30 @@ namespace
 			OutMessage = std::format("Cannot write {}", FPaths::ToUtf8(Path));
 			return false;
 		}
+		// 원래 모양 복원용 메타 (.r16은 정사각형이라 크기·빈 칸 정보가 없다). 같은 이름의 .r16meta를 임포트가 읽는다
+		{
+			const int32 CSQ = Landscape.ComponentSizeQuads;
+			FString Components;
+			for (const ULandscapeComponent* Component : Landscape.LandscapeComponents)
+			{
+				if (!Component)
+				{
+					continue;
+				}
+				Components += std::format("{}[{}, {}]", Components.empty() ? "" : ", ",
+					(Component->SectionBaseX - Min.X) / CSQ, (Component->SectionBaseY - Min.Y) / CSQ);
+			}
+			std::filesystem::path MetaPath = Path;
+			MetaPath.replace_extension(".r16meta");
+			std::ofstream Meta(MetaPath, std::ios::trunc);
+			Meta << std::format("{{\n  \"Version\": 1,\n  \"ComponentSizeQuads\": {},\n  \"SizeX\": {},\n  \"SizeY\": {},\n  \"Components\": [{}]\n}}\n",
+				CSQ, Max.X - Min.X + 1, Max.Y - Min.Y + 1, Components);
+			if (!Meta)
+			{
+				OutMessage = std::format("Cannot write {}", FPaths::ToUtf8(MetaPath));
+				return false;
+			}
+		}
 		OutMessage = std::format("Exported {} ({} x {})", FPaths::ToUtf8(Path.filename()), Size, Size);
 		return true;
 	}

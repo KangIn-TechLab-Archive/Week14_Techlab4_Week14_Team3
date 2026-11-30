@@ -17,6 +17,8 @@ public:
 
 	FPrimitiveSceneProxy* CreateSceneProxy() override;
 
+	bool LineTraceComponentLocal(const FRay& LocalRay, float& OutT) override;
+
 	void RecreateRenderState();
 
 	ALandscapeProxy* GetLandscapeProxy() const;

@@ -77,19 +77,24 @@ namespace
 	}
 
 	// UE 페인트 규칙: bNoWeightBlend가 아닌 레이어들의 합을 정점마다 255로 맞춘다 (셰이더는 정규화하지 않는다)
+	// 반올림 오차는 마지막 레이어가 흡수해서 합이 정확히 255가 되게 한다 (예: 1,1,2 → 64,64,127)
 	void NormalizeLayerWeights(TArray<FLandscapeComponentLayerWeights>& Layers)
 	{
 		if (Layers.IsEmpty())
 		{
 			return;
 		}
+		auto IsBlended = [](const FLandscapeComponentLayerWeights& Layer, int32 Vertex)
+			{
+				return Layer.LayerInfo && !Layer.LayerInfo->bNoWeightBlend && Layer.Weights.IsValidIndex(Vertex);
+			};
 		const int32 NumVerts = Layers[0].Weights.Num();
 		for (int32 i = 0; i < NumVerts; ++i)
 		{
 			int32 Sum = 0;
 			for (const FLandscapeComponentLayerWeights& Layer : Layers)
 			{
-				if (Layer.LayerInfo && !Layer.LayerInfo->bNoWeightBlend && Layer.Weights.IsValidIndex(i))
+				if (IsBlended(Layer, i))
 				{
 					Sum += Layer.Weights[i];
 				}
@@ -98,13 +103,23 @@ namespace
 			{
 				continue;
 			}
-			const float Scale = 255.0f / static_cast<float>(Sum);
-			for (FLandscapeComponentLayerWeights& Layer : Layers)
+			int32 Assigned = 0;
+			int32 LastIndex = -1;
+			for (int32 L = 0; L < Layers.Num(); ++L)
 			{
-				if (Layer.LayerInfo && !Layer.LayerInfo->bNoWeightBlend && Layer.Weights.IsValidIndex(i))
+				FLandscapeComponentLayerWeights& Layer = Layers[L];
+				if (!IsBlended(Layer, i) || Layer.Weights[i] == 0)
 				{
-					Layer.Weights[i] = static_cast<uint8>(std::min(255.0f, static_cast<float>(Layer.Weights[i]) * Scale + 0.5f));
+					continue;
 				}
+				const int32 Scaled = std::min((Layer.Weights[i] * 255 + Sum / 2) / Sum, 255);
+				Layer.Weights[i] = static_cast<uint8>(Scaled);
+				Assigned += Scaled;
+				LastIndex = L;
+			}
+			if (LastIndex >= 0)
+			{
+				Layers[LastIndex].Weights[i] = static_cast<uint8>(std::clamp(Layers[LastIndex].Weights[i] + (255 - Assigned), 0, 255));
 			}
 		}
 	}
@@ -186,7 +201,27 @@ TOptional<float> ALandscapeProxy::GetHeightAtLocation(const FVector& WorldLocati
 	if (!(KeyX >= INT32_MIN && KeyX <= INT32_MAX && KeyY >= INT32_MIN && KeyY <= INT32_MAX)) return {};
 
 	const FIntPoint Key(static_cast<int32>(KeyX), static_cast<int32>(KeyY));
-	const auto* Component = LandscapeInfo->XYtoCollisionComponentMap.FindRef(Key);
+	// 경계(로컬 X/Y가 CSQ의 배수)에서 오른쪽/위 컴포넌트가 없으면 왼쪽/아래 컴포넌트의 마지막 열에서 읽는다 (GetVertexHeight와 같은 규칙)
+	const ULandscapeHeightfieldCollisionComponent* Component = nullptr;
+	constexpr float BoundaryEpsilon = 1e-3f;
+	const float CSQ = static_cast<float>(ComponentSizeQuads);
+	for (int32 DY = 0; DY <= 1 && !Component; ++DY)
+	{
+		for (int32 DX = 0; DX <= 1 && !Component; ++DX)
+		{
+			const auto* Candidate = LandscapeInfo->XYtoCollisionComponentMap.FindRef({ Key.X - DX, Key.Y - DY });
+			if (!Candidate)
+			{
+				continue;
+			}
+			const float LX = Local.X - static_cast<float>(Candidate->SectionBaseX);
+			const float LY = Local.Y - static_cast<float>(Candidate->SectionBaseY);
+			if (LX >= -BoundaryEpsilon && LY >= -BoundaryEpsilon && LX <= CSQ + BoundaryEpsilon && LY <= CSQ + BoundaryEpsilon)
+			{
+				Component = Candidate;
+			}
+		}
+	}
 	if (!Component) return {};
 
 	const FVector ComponentLocal = ToLocalPosition(*Component);
@@ -197,7 +232,7 @@ TOptional<float> ALandscapeProxy::GetHeightAtLocation(const FVector& WorldLocati
 	return Component->GetWorldLocation().Z + Offset.Z;
 }
 
-void ALandscapeProxy::Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, const TArray<uint16>& HeightData)
+void ALandscapeProxy::Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, const TArray<uint16>& HeightData, const TArray<FIntPoint>* OnlyComponentKeys)
 {
 	assert(MinX % ComponentSizeQuads == 0 && MinY % ComponentSizeQuads == 0 && MaxX % ComponentSizeQuads == 0 && MaxY % ComponentSizeQuads == 0);
 	assert(MinX < MaxX && MinY < MaxY);
@@ -211,6 +246,11 @@ void ALandscapeProxy::Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, con
 	{
 		for (int32 y = MinY; y < MaxY; y += ComponentSizeQuads)
 		{
+			if (OnlyComponentKeys && !OnlyComponentKeys->Contains(FIntPoint{ (x - MinX) / ComponentSizeQuads, (y - MinY) / ComponentSizeQuads }))
+			{
+				continue; // .r16meta에 없는 칸: 원래 비어 있던 자리
+			}
+
 			const FVector Offset{ static_cast<float>(x) , static_cast<float>(y), 0.0f };
 
 			auto* RenderComponent = Cast<ULandscapeComponent>(AddComponent(ULandscapeComponent::StaticClass(), std::format("LandscapeComponent_{}_{}", x / ComponentSizeQuads, y / ComponentSizeQuads)));
@@ -560,7 +600,9 @@ void ALandscapeProxy::BuildDerivedData()
 		NormalMapTexture = LandscapeRender::CreateNormalMapTexture(GridHeights, GridSizeX, GridSizeY);
 
 		auto Tree = std::make_shared<FLandscapeCDLODQuadTree>();
-		Tree->Build(GridHeights, GridSizeX, GridSizeY, ComponentSizeQuads);
+		TArray<uint8> Occupancy;
+		BuildCDLODLeafOccupancy(Occupancy); // HeightmapOrigin/Size를 위에서 정한 뒤라야 한다
+		Tree->Build(GridHeights, GridSizeX, GridSizeY, ComponentSizeQuads, &Occupancy);
 		CDLODTree = Tree;
 	}
 
@@ -661,6 +703,7 @@ void ALandscapeProxy::ReplaceLayerInfo(ULandscapeLayerInfoObject* From, ULandsca
 			Component->UpdateWeightmapsFromLayerWeights();
 		}
 	}
+	RebuildCDLODWeightmaps();
 }
 
 bool ALandscapeProxy::ImportLayerWeightmap(ULandscapeLayerInfoObject* Layer, const FString& ImagePath, FString& OutError)
@@ -729,24 +772,38 @@ bool ALandscapeProxy::GetLocalHeightAt(float LocalX, float LocalY, float& OutZ) 
 	}
 	const int32 CSQ = ComponentSizeQuads;
 	const FIntPoint Key{ FMath::FloorToInt(LocalX / static_cast<float>(CSQ)), FMath::FloorToInt(LocalY / static_cast<float>(CSQ)) };
-	const ULandscapeHeightfieldCollisionComponent* Collision = LandscapeInfo->XYtoCollisionComponentMap.FindRef(Key);
-	if (!Collision || Collision->CollisionHeightData.IsEmpty())
+	// 오른쪽/위 끝 경계는 floor가 바깥 칸을 가리킨다 → 그 칸이 없으면 왼쪽/아래 칸의 마지막 열에서 읽는다
+	constexpr float BoundaryEpsilon = 1e-3f;
+	for (int32 DY = 0; DY <= 1; ++DY)
 	{
-		return false;
+		for (int32 DX = 0; DX <= 1; ++DX)
+		{
+			const ULandscapeHeightfieldCollisionComponent* Collision = LandscapeInfo->XYtoCollisionComponentMap.FindRef({ Key.X - DX, Key.Y - DY });
+			if (!Collision || Collision->CollisionHeightData.IsEmpty())
+			{
+				continue;
+			}
+			const int32 Verts = Collision->CollisionSizeQuads + 1;
+			const float RawX = LocalX - static_cast<float>(Collision->SectionBaseX);
+			const float RawY = LocalY - static_cast<float>(Collision->SectionBaseY);
+			if (RawX < -BoundaryEpsilon || RawY < -BoundaryEpsilon || RawX > Verts - 1 + BoundaryEpsilon || RawY > Verts - 1 + BoundaryEpsilon)
+			{
+				continue;
+			}
+			const float FX = std::clamp(RawX, 0.0f, static_cast<float>(Verts - 1));
+			const float FY = std::clamp(RawY, 0.0f, static_cast<float>(Verts - 1));
+			const int32 X0 = std::min(static_cast<int32>(FX), Verts - 2);
+			const int32 Y0 = std::min(static_cast<int32>(FY), Verts - 2);
+			const float TX = FX - static_cast<float>(X0);
+			const float TY = FY - static_cast<float>(Y0);
+			auto H = [&](int32 X, int32 Y) { return LandscapeDataAccess::GetLocalHeight(Collision->CollisionHeightData[Y * Verts + X]); };
+			const float Top = H(X0, Y0) + (H(X0 + 1, Y0) - H(X0, Y0)) * TX;
+			const float Bottom = H(X0, Y0 + 1) + (H(X0 + 1, Y0 + 1) - H(X0, Y0 + 1)) * TX;
+			OutZ = Top + (Bottom - Top) * TY;
+			return true;
+		}
 	}
-
-	const int32 Verts = Collision->CollisionSizeQuads + 1;
-	const float FX = std::clamp(LocalX - static_cast<float>(Collision->SectionBaseX), 0.0f, static_cast<float>(Verts - 1));
-	const float FY = std::clamp(LocalY - static_cast<float>(Collision->SectionBaseY), 0.0f, static_cast<float>(Verts - 1));
-	const int32 X0 = std::min(static_cast<int32>(FX), Verts - 2);
-	const int32 Y0 = std::min(static_cast<int32>(FY), Verts - 2);
-	const float TX = FX - static_cast<float>(X0);
-	const float TY = FY - static_cast<float>(Y0);
-	auto H = [&](int32 X, int32 Y) { return LandscapeDataAccess::GetLocalHeight(Collision->CollisionHeightData[Y * Verts + X]); };
-	const float Top = H(X0, Y0) + (H(X0 + 1, Y0) - H(X0, Y0)) * TX;
-	const float Bottom = H(X0, Y0 + 1) + (H(X0 + 1, Y0 + 1) - H(X0, Y0 + 1)) * TX;
-	OutZ = Top + (Bottom - Top) * TY;
-	return true;
+	return false;
 }
 
 bool ALandscapeProxy::GetWorldHeightAt(float WorldX, float WorldY, float& OutWorldZ) const
@@ -1208,15 +1265,30 @@ bool ALandscapeProxy::CanAddComponentAt(const FIntPoint& Key) const
 	{
 		return false;
 	}
-	static constexpr int32 Dirs[4][2] = { { 1,0 },{ -1,0 },{ 0,1 },{ 0,-1 } };
+	static constexpr int32 Dirs[4][2] = { { 1, 0 },{ -1, 0 },{ 0, 1 },{ 0, -1 } };
+	bool bHasNeighbor = false;
 	for (const auto& D : Dirs)
 	{
-		if (HasComponentAt({ Key.X + D[0], Key.Y + D[1] }))
+		bHasNeighbor |= HasComponentAt({ Key.X + D[0], Key.Y + D[1] });
+	}
+	if (!bHasNeighbor)
+	{
+		return false;
+	}
+	// CDLOD 노드 원점이 uint16이라 랜드스케이프 한 변은 65535쿼드를 넘을 수 없다
+	FIntPoint ExtMin, ExtMax;
+	if (GetVertexExtent(ExtMin, ExtMax))
+	{
+		const int32 NewMinX = std::min(ExtMin.X, Key.X * ComponentSizeQuads);
+		const int32 NewMinY = std::min(ExtMin.Y, Key.Y * ComponentSizeQuads);
+		const int32 NewMaxX = std::max(ExtMax.X, (Key.X + 1) * ComponentSizeQuads);
+		const int32 NewMaxY = std::max(ExtMax.Y, (Key.Y + 1) * ComponentSizeQuads);
+		if (NewMaxX - NewMinX > 0xFFFF || NewMaxY - NewMinY > 0xFFFF)
 		{
-			return true;
+			return false;
 		}
 	}
-	return false;
+	return true;
 }
 
 bool ALandscapeProxy::AddComponentAt(const FIntPoint& Key)
@@ -1229,42 +1301,111 @@ bool ALandscapeProxy::AddComponentAt(const FIntPoint& Key)
 	const int32 Size = CSQ + 1;
 	const int32 BaseX = Key.X * CSQ;
 	const int32 BaseY = Key.Y * CSQ;
-	
-	TArray<uint16> Heights;
-	Heights.SetNum(Size * Size);
-	for (int32 Y = 0; Y < Size; ++Y)
-	{
-		for (int32 X = 0; X < Size; ++X)
+
+	// 경계 정점은 이웃 값 그대로(틈·이음새 방지), 나머지는 네 변까지 거리의 역수로 섞는다 (높이·레이어 가중치 공용)
+	auto FillFromEdges = [&](auto&& SampleVertex, float DefaultValue, TArray<float>& Out)
+		{
+			Out.SetNum(Size * Size);
+			for (int32 Y = 0; Y < Size; ++Y)
+			{
+				for (int32 X = 0; X < Size; ++X)
+				{
+					float Value = 0.0f;
+					const bool bOnEdge = X == 0 || Y == 0 || X == CSQ || Y == CSQ;
+					if (bOnEdge && SampleVertex(BaseX + X, BaseY + Y, Value))
+					{
+						Out[Y * Size + X] = Value;
+						continue;
+					}
+					float Sum = 0.0f;
+					float WeightSum = 0.0f;
+					auto Accumulate = [&](int32 VX, int32 VY, float Distance)
+						{
+							float EdgeValue = 0.0f;
+							if (SampleVertex(VX, VY, EdgeValue))
+							{
+								const float Weight = 1.0f / Distance;
+								Sum += Weight * EdgeValue;
+								WeightSum += Weight;
+							}
+						};
+					Accumulate(BaseX, BaseY + Y, static_cast<float>(X + 1));             // 왼쪽 변
+					Accumulate(BaseX + CSQ, BaseY + Y, static_cast<float>(CSQ - X + 1)); // 오른쪽 변
+					Accumulate(BaseX + X, BaseY, static_cast<float>(Y + 1));             // 아래 변
+					Accumulate(BaseX + X, BaseY + CSQ, static_cast<float>(CSQ - Y + 1)); // 위 변
+					Out[Y * Size + X] = WeightSum > 0.0f ? Sum / WeightSum : DefaultValue;
+				}
+			}
+		};
+
+	// 1) 높이
+	TArray<float> HeightValues;
+	FillFromEdges([this](int32 X, int32 Y, float& Out)
 		{
 			uint16 Height = 0;
-			const bool bOnEdge = X == 0 || Y == 0 || X == CSQ || Y == CSQ;
-			if (bOnEdge && GetVertexHeight(BaseX + X, BaseY + Y, Height))
+			if (!GetVertexHeight(X, Y, Height))
 			{
-				Heights[Y * Size + X] = Height;
-				continue;
+				return false;
 			}
-			float Sum = 0.0f;
-			float WeightSum = 0.0f;
-			auto Accumulate = [&](int32 VX, int32 VY, float Distance)
-				{
-					uint16 EdgeHeight = 0;
-					if (GetVertexHeight(VX, VY, EdgeHeight))
-					{
-						const float Weight = 1.0f / Distance;
-						Sum += Weight * static_cast<float>(EdgeHeight);
-						WeightSum += Weight;
-					}
-				};
-			Accumulate(BaseX, BaseY + Y, static_cast<float>(X + 1));             // 왼쪽 변
-			Accumulate(BaseX + CSQ, BaseY + Y, static_cast<float>(CSQ - X + 1)); // 오른쪽 변
-			Accumulate(BaseX + X, BaseY, static_cast<float>(Y + 1));             // 아래 변
-			Accumulate(BaseX + X, BaseY + CSQ, static_cast<float>(CSQ - Y + 1)); // 위 변
-			Heights[Y * Size + X] = WeightSum > 0.0f
-				? static_cast<uint16>(std::clamp(Sum / WeightSum + 0.5f, 0.0f, 65535.0f))
-				: static_cast<uint16>(LandscapeDataAccess::MidValue);
-		}
+			Out = static_cast<float>(Height);
+			return true;
+		}, LandscapeDataAccess::MidValue, HeightValues);
+	TArray<uint16> Heights;
+	Heights.SetNum(Size * Size);
+	for (int32 i = 0; i < Size * Size; ++i)
+	{
+		Heights[i] = static_cast<uint16>(std::clamp(HeightValues[i] + 0.5f, 0.0f, 65535.0f));
 	}
 
+	// 2) 레이어 가중치: 맞닿은 이웃이 쓰는 레이어마다 높이와 같은 방식으로 채우고, 합을 255로 맞춘다
+	TArray<ULandscapeLayerInfoObject*> NeighborLayers;
+	static constexpr int32 Dirs[4][2] = { { 1, 0 },{ -1, 0 },{ 0, 1 },{ 0, -1 } };
+	for (const auto& D : Dirs)
+	{
+		if (const ULandscapeComponent* Neighbor = LandscapeInfo->XYtoComponentMap.FindRef({ Key.X + D[0], Key.Y + D[1] }))
+		{
+			for (const FLandscapeComponentLayerWeights& Weights : Neighbor->LayerWeights)
+			{
+				if (Weights.LayerInfo && !NeighborLayers.Contains(Weights.LayerInfo))
+				{
+					NeighborLayers.Add(Weights.LayerInfo);
+				}
+			}
+		}
+	}
+	TArray<FLandscapeComponentLayerWeights> NewLayers;
+	for (ULandscapeLayerInfoObject* Layer : NeighborLayers)
+	{
+		TArray<float> Values;
+		FillFromEdges([this, Layer](int32 X, int32 Y, float& Out)
+			{
+				uint8 Weight = 0;
+				if (!GetVertexLayerWeight(X, Y, Layer, Weight))
+				{
+					return false;
+				}
+				Out = static_cast<float>(Weight);
+				return true;
+			}, 0.0f, Values);
+		FLandscapeComponentLayerWeights& Out = NewLayers.AddDefaulted_GetRef();
+		Out.LayerInfo = Layer;
+		Out.Weights.SetNum(Size * Size);
+		for (int32 i = 0; i < Size * Size; ++i)
+		{
+			Out.Weights[i] = static_cast<uint8>(std::clamp(Values[i] + 0.5f, 0.0f, 255.0f));
+		}
+	}
+	NormalizeLayerWeights(NewLayers);
+	if (NewLayers.IsEmpty() && !TargetLayers.IsEmpty() && TargetLayers[0])
+	{
+		// 이웃이 아무것도 칠해지지 않았으면 첫 번째 레이어 100%
+		FLandscapeComponentLayerWeights& Out = NewLayers.AddDefaulted_GetRef();
+		Out.LayerInfo = TargetLayers[0];
+		Out.Weights.SetNum(Size * Size);
+		std::ranges::fill(Out.Weights, static_cast<uint8>(255));
+	}
+
+	// 3) LandscapeInfo를 먼저 지운다. AddComponent는 바로 등록하는데, 그때는 SectionBase가 아직 (0,0)이라 키가 겹친다
 	UnregisterAllComponents();
 
 	const FVector Offset{ static_cast<float>(BaseX), static_cast<float>(BaseY), 0.0f };
@@ -1277,13 +1418,7 @@ bool ALandscapeProxy::AddComponentAt(const FIntPoint& Key)
 		Render->ComponentSizeQuads = CSQ;
 		Render->SetRelativeLocation(Offset);
 		Render->HeightData = std::move(Heights);
-		if (!TargetLayers.IsEmpty() && TargetLayers[0])
-		{
-			FLandscapeComponentLayerWeights& Layer = Render->LayerWeights.AddDefaulted_GetRef();
-			Layer.LayerInfo = TargetLayers[0];
-			Layer.Weights.SetNum(Size * Size);
-			std::ranges::fill(Layer.Weights, static_cast<uint8>(255));
-		}
+		Render->LayerWeights = std::move(NewLayers);
 	}
 	if (Collision)
 	{
@@ -1293,12 +1428,10 @@ bool ALandscapeProxy::AddComponentAt(const FIntPoint& Key)
 		Collision->SetRelativeLocation(Offset);
 	}
 
+	// 4) 다시 등록: 전체 하이트맵·노멀맵·CDLOD 트리·웨이트맵이 새 범위로 다시 만들어진다 (UnregisterAllComponents → ReleaseDerivedData)
 	UnregisterAllComponents();
 	RebuildComponentReferences();
 	RegisterAllComponents();
-
-	TArray<ULandscapeComponent*> NoChangedHeights;
-	RefreshHeightDerivedData({ BaseX, BaseY }, { BaseX + CSQ, BaseY + CSQ }, NoChangedHeights);
 	return Render && Collision;
 }
 
@@ -1323,10 +1456,10 @@ bool ALandscapeProxy::DeleteComponentAt(const FIntPoint& Key)
 		DestroyComponent(Collision);
 	}
 	DestroyComponent(Render);
-	RebuildComponentReferences();
 
-	TArray<ULandscapeComponent*> NoChangedHeights;
-	RefreshHeightDerivedData(Base, { Base.X + CSQ, Base.Y + CSQ }, NoChangedHeights);
+	UnregisterAllComponents();
+	RebuildComponentReferences();
+	RegisterAllComponents();
 	return true;
 }
 
@@ -1462,16 +1595,18 @@ void ALandscapeProxy::RefreshHeightDerivedData(const FIntPoint& DirtyMin, const 
 	// CDLOD: 노드 선택이 쿼드트리의 min/max Z와 전체 경계를 쓰므로 같이 갱신한다
 	if (CDLODTree)
 	{
-		CDLODTree->Build(HeightmapData, HeightmapSize.X, HeightmapSize.Y, ComponentSizeQuads);
+		TArray<uint8> Occupancy;
+		BuildCDLODLeafOccupancy(Occupancy);
+		CDLODTree->Build(HeightmapData, HeightmapSize.X, HeightmapSize.Y, ComponentSizeQuads, &Occupancy);
 	}
 	UpdateCDLODBounds();
 }
 
-bool ALandscapeProxy::GetVertexHeight(int32 X, int32 Y, uint16& OutHeight) const
+const ULandscapeComponent* ALandscapeProxy::FindComponentForVertex(int32 X, int32 Y) const
 {
 	if (!LandscapeInfo || ComponentSizeQuads <= 0)
 	{
-		return false;
+		return nullptr;
 	}
 	const int32 CSQ = ComponentSizeQuads;
 	const int32 KeyX = FMath::FloorToInt(static_cast<float>(X) / static_cast<float>(CSQ));
@@ -1492,11 +1627,41 @@ bool ALandscapeProxy::GetVertexHeight(int32 X, int32 Y, uint16& OutHeight) const
 			{
 				continue;
 			}
-			OutHeight = Component->HeightData[LY * (CSQ + 1) + LX];
-			return true;
+			return Component;
 		}
 	}
-	return false;
+	return nullptr;
+}
+
+bool ALandscapeProxy::GetVertexHeight(int32 X, int32 Y, uint16& OutHeight) const
+{
+	const ULandscapeComponent* Component = FindComponentForVertex(X, Y);
+	if (!Component)
+	{
+		return false;
+	}
+	OutHeight = Component->HeightData[(Y - Component->SectionBaseY) * (Component->ComponentSizeQuads + 1) + (X - Component->SectionBaseX)];
+	return true;
+}
+
+bool ALandscapeProxy::GetVertexLayerWeight(int32 X, int32 Y, const ULandscapeLayerInfoObject* Layer, uint8& OutWeight) const
+{
+	const ULandscapeComponent* Component = FindComponentForVertex(X, Y);
+	if (!Component)
+	{
+		return false;
+	}
+	OutWeight = 0;
+	const int32 Index = (Y - Component->SectionBaseY) * (Component->ComponentSizeQuads + 1) + (X - Component->SectionBaseX);
+	for (const FLandscapeComponentLayerWeights& Weights : Component->LayerWeights)
+	{
+		if (Weights.LayerInfo == Layer && Weights.Weights.IsValidIndex(Index))
+		{
+			OutWeight = Weights.Weights[Index];
+			break;
+		}
+	}
+	return true;
 }
 
 bool ALandscapeProxy::GetVertexExtent(FIntPoint& OutMin, FIntPoint& OutMax) const
@@ -1715,7 +1880,7 @@ void ALandscapeProxy::UpdateCDLODWeightmapRegion(const ULandscapeComponent* Comp
 		}
 		const bool bAllocated = std::any_of(CDLODWeightmapAllocations.begin(), CDLODWeightmapAllocations.end(),
 			[&Layer](const FWeightmapLayerAllocationInfo& Allocation) { return Allocation.LayerInfo == Layer.LayerInfo; });
-		if (!bAllocated && CDLODWeightmapAllocations.Num() < LandscapeMaxComponentLayers)
+		if (!bAllocated && (CDLODWeightmapAllocations.Num() < LandscapeMaxComponentLayers || HasUnusedCDLODAllocation()))
 		{
 			RebuildCDLODWeightmaps();
 			return;
@@ -1764,4 +1929,64 @@ void ALandscapeProxy::RecreateLandscapeRenderState()
 	{
 		CDLODComponent->RecreateRenderState();
 	}
+}
+
+void ALandscapeProxy::BuildCDLODLeafOccupancy(TArray<uint8>& OutOccupancy) const
+{
+	OutOccupancy.Empty();
+	const int32 CSQ = ComponentSizeQuads;
+	if (CSQ <= 0 || HeightmapSize.X < 2 || HeightmapSize.Y < 2)
+	{
+		return;
+	}
+	// 쿼드트리 리프 한 칸 = LeafQuads(= ComponentSizeQuads)이고, HeightmapOrigin이 컴포넌트 경계라 리프와 컴포넌트가 1:1로 맞는다
+	const int32 NumX = (HeightmapSize.X - 1 + CSQ - 1) / CSQ;
+	const int32 NumY = (HeightmapSize.Y - 1 + CSQ - 1) / CSQ;
+	OutOccupancy.Init(0, NumX * NumY);
+	for (const ULandscapeComponent* Component : LandscapeComponents)
+	{
+		if (!Component || !Component->HasValidHeightData())
+		{
+			continue;
+		}
+		const int32 NX = (Component->SectionBaseX - HeightmapOrigin.X) / CSQ;
+		const int32 NY = (Component->SectionBaseY - HeightmapOrigin.Y) / CSQ;
+		if (NX >= 0 && NY >= 0 && NX < NumX && NY < NumY)
+		{
+			OutOccupancy[NY * NumX + NX] = 1;
+		}
+	}
+}
+
+bool ALandscapeProxy::HasUnusedCDLODAllocation() const
+{
+	for (const FWeightmapLayerAllocationInfo& Allocation : CDLODWeightmapAllocations)
+	{
+		bool bUsed = false;
+		for (const ULandscapeComponent* Component : LandscapeComponents)
+		{
+			if (!Component)
+			{
+				continue;
+			}
+			const int32 NumVerts = (Component->ComponentSizeQuads + 1) * (Component->ComponentSizeQuads + 1);
+			for (const FLandscapeComponentLayerWeights& Layer : Component->LayerWeights)
+			{
+				if (Layer.LayerInfo == Allocation.LayerInfo && IsLayerPainted(Layer, NumVerts))
+				{
+					bUsed = true;
+					break;
+				}
+			}
+			if (bUsed)
+			{
+				break;
+			}
+		}
+		if (!bUsed)
+		{
+			return true;
+		}
+	}
+	return false;
 }
