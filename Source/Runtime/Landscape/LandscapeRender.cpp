@@ -29,6 +29,19 @@ namespace
         return static_cast<uint8>(std::clamp(V * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f + 0.5f);
     }
 
+    // 전체 높이 배열의 (X, Y) 정점 노멀 → R8G8 (중앙차분, 가장자리는 한쪽 차분). 생성과 부분 갱신이 같은 식을 써야 이음새가 없다
+    void PackNormalTexel(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 X, int32 Y, uint8* OutTexel)
+    {
+        auto RawAt = [&](int32 PX, int32 PY) -> float { return Heights[PY * SizeX + PX]; };
+        const int32 X0 = std::max(X - 1, 0), X1 = std::min(X + 1, SizeX - 1);
+        const int32 Y0 = std::max(Y - 1, 0), Y1 = std::min(Y + 1, SizeY - 1);
+        const float DhDx = (RawAt(X1, Y) - RawAt(X0, Y)) * LANDSCAPE_ZSCALE / static_cast<float>(std::max(X1 - X0, 1));
+        const float DhDy = (RawAt(X, Y1) - RawAt(X, Y0)) * LANDSCAPE_ZSCALE / static_cast<float>(std::max(Y1 - Y0, 1));
+        const FVector N = FVector(-DhDx, -DhDy, 1.0f).Normalized();
+        OutTexel[0] = PackUnit(N.X);
+        OutTexel[1] = PackUnit(N.Y);
+    }
+
     TMap<const void*, TWeakPtr<FLandscapeRenderSystem>>& GetRenderSystemCache()
     {
         static TMap<const void*, TWeakPtr<FLandscapeRenderSystem>> Cache;
@@ -57,47 +70,13 @@ namespace
     void ApplyLandscapeRenderSettings(const ALandscapeProxy* Landscape, const ULandscapeComponent* Component,
         const UMaterialInterface* Material, FLandscapeShaderParams& Params)
     {
-        std::memset(Params.LayerMasks0, 0, sizeof(Params.LayerMasks0));
-        std::memset(Params.LayerMasks1, 0, sizeof(Params.LayerMasks1));
-        std::memset(Params.ChannelDebugColors, 0, sizeof(Params.ChannelDebugColors));
         Params.NumWeightmaps = Component ? Component->GetWeightmapTextures().Num() : 0;
-
-        if (Component)
-        {
-            for (const FWeightmapLayerAllocationInfo& Allocation : Component->WeightmapLayerAllocations)
-            {
-                if (!Allocation.LayerInfo)
-                {
-                    continue;
-                }
-                const int32 Channel = Allocation.WeightmapTextureIndex * 4 + Allocation.WeightmapTextureChannel;
-                const FLinearColor& Color = Allocation.LayerInfo->LayerUsageDebugColor;
-                Params.ChannelDebugColors[Channel][0] = Color.R;
-                Params.ChannelDebugColors[Channel][1] = Color.G;
-                Params.ChannelDebugColors[Channel][2] = Color.B;
-                Params.ChannelDebugColors[Channel][3] = 1.0f;
-            }
-
-            TArray<FString> GraphLayers;
-            if (const UMaterial* BaseMaterial = Material ? Material->GetBaseMaterial() : nullptr)
-            {
-                BaseMaterial->GetLandscapeLayerNames(GraphLayers);
-            }
-            for (int32 Slot = 0; Slot < GraphLayers.Num() && Slot < LandscapeMaxGraphLayers; ++Slot)
-            {
-                for (const FWeightmapLayerAllocationInfo& Allocation : Component->WeightmapLayerAllocations)
-                {
-                    if (Allocation.LayerInfo && Allocation.LayerInfo->LayerName == GraphLayers[Slot])
-                    {
-                        float (*Masks)[4] = Allocation.WeightmapTextureIndex == 0 ? Params.LayerMasks0 : Params.LayerMasks1;
-                        Masks[Slot][Allocation.WeightmapTextureChannel] = 1.0f;
-                        break;
-                    }
-                }
-            }
-        }
+        static const TArray<FWeightmapLayerAllocationInfo> NoAllocations{};
+        LandscapeRender::BuildLayerMasks(Component ? Component->WeightmapLayerAllocations : NoAllocations, Material,
+            Params.LayerMasks0, Params.LayerMasks1, Params.ChannelDebugColors);
 
         Params.DebugLODColor = (Landscape && Landscape->bDebugLODColor) ? 1.0f : 0.0f;
+        Params.GeomorphEnabled = (Landscape && Landscape->LODMethod == ELandscapeLODMethod::Geomorph) ? 1.0f : 0.0f;
         Params.DebugSplat = (Landscape && Landscape->bDebugSplat) ? 1 : 0;
         Params.LayerTileSize = Landscape ? std::max(Landscape->LayerTileSize, 0.01f) : 8.0f;
         const float MappingRadians = FMath::DegreesToRadians(Landscape ? Landscape->LayerMappingRotation : 0.0f);
@@ -118,62 +97,6 @@ namespace
         KRS_LOG(Info, "[Landscape] Splat {}: {}x{}, Grass {:.1f}% Dirt {:.1f}% Rock {:.1f}% Snow {:.1f}%",
             Source, SizeX, SizeY, Sum[0] * Inv, Sum[1] * Inv, Sum[2] * Inv, Sum[3] * Inv);
     }
-
-    std::vector<std::vector<uint8>> BuildHeightmapMips(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 Size)
-    {
-        auto RawAt = [&](int32 X, int32 Y) -> float
-            {
-                X = std::clamp(X, 0, SizeX - 1);
-                Y = std::clamp(Y, 0, SizeY - 1);
-                return static_cast<float>(Heights[Y * SizeX + X]);
-            };
-        auto SampleRaw = [&](float GX, float GY) -> float
-            {
-                GX = std::clamp(GX, 0.0f, static_cast<float>(SizeX - 1));
-                GY = std::clamp(GY, 0.0f, static_cast<float>(SizeY - 1));
-                const int32 X0 = static_cast<int32>(std::floor(GX));
-                const int32 Y0 = static_cast<int32>(std::floor(GY));
-                const float TX = GX - static_cast<float>(X0);
-                const float TY = GY - static_cast<float>(Y0);
-                const float Top = RawAt(X0, Y0) + (RawAt(X0 + 1, Y0) - RawAt(X0, Y0)) * TX;
-                const float Bottom = RawAt(X0, Y0 + 1) + (RawAt(X0 + 1, Y0 + 1) - RawAt(X0, Y0 + 1)) * TX;
-                return Top + (Bottom - Top) * TY;
-            };
-        auto LocalHeight = [&](float GX, float GY) -> float
-            {
-                return LandscapeDataAccess::GetLocalHeight(static_cast<uint16>(std::lround(SampleRaw(GX, GY))));
-            };
-
-        std::vector<std::vector<uint8>> Mips;
-        for (int32 Verts = Size; Verts >= 2; Verts >>= 1)
-        {
-            const float Step = static_cast<float>(Size - 1) / static_cast<float>(Verts - 1);
-            std::vector<uint8>& Pixels = Mips.emplace_back(static_cast<size_t>(Verts * Verts * 4));
-
-            for (int32 Y = 0; Y < Verts; ++Y)
-            {
-                for (int32 X = 0; X < Verts; ++X)
-                {
-                    const float GX = static_cast<float>(BaseX) + static_cast<float>(X) * Step;
-                    const float GY = static_cast<float>(BaseY) + static_cast<float>(Y) * Step;
-                    const uint16 Raw = static_cast<uint16>(std::lround(SampleRaw(GX, GY)));
-
-                    const float X0 = std::max(GX - 1.0f, 0.0f), X1 = std::min(GX + 1.0f, static_cast<float>(SizeX - 1));
-                    const float Y0 = std::max(GY - 1.0f, 0.0f), Y1 = std::min(GY + 1.0f, static_cast<float>(SizeY - 1));
-                    const float DhDx = (LocalHeight(X1, GY) - LocalHeight(X0, GY)) / std::max(X1 - X0, 1.0f);
-                    const float DhDy = (LocalHeight(GX, Y1) - LocalHeight(GX, Y0)) / std::max(Y1 - Y0, 1.0f);
-                    const FVector N = FVector(-DhDx, -DhDy, 1.0f).Normalized();
-
-                    uint8* P = &Pixels[static_cast<size_t>((Y * Verts + X) * 4)];
-                    P[0] = static_cast<uint8>(Raw >> 8);
-                    P[1] = static_cast<uint8>(Raw & 0xFF);
-                    P[2] = PackUnit(N.X);
-                    P[3] = PackUnit(N.Y);
-                }
-            }
-        }
-        return Mips;
-    }
 }
 
 TSharedPtr<FLandscapeSharedBuffers> FLandscapeSharedBuffers::GetOrCreate(int32 SubsectionSizeVerts)
@@ -191,13 +114,16 @@ TSharedPtr<FLandscapeSharedBuffers> FLandscapeSharedBuffers::GetOrCreate(int32 S
 FLandscapeSharedBuffers::FLandscapeSharedBuffers(int32 InSubsectionSizeVerts)
     : SubsectionSizeVerts(InSubsectionSizeVerts)
 {
+	int32 Quads = SubsectionSizeVerts - 1;
     assert(InSubsectionSizeVerts >= 2 && InSubsectionSizeVerts <= 256);
-    assert((InSubsectionSizeVerts & (InSubsectionSizeVerts - 1)) == 0);
+    assert((Quads & (Quads - 1)) == 0);
 
     std::vector<FLandscapeVertex> Vertices;
     std::vector<uint32> Indices;
-    for (int32 LOD = 0, Verts = SubsectionSizeVerts; Verts >= 2; ++LOD, Verts >>= 1)
+    for (int32 LOD = 0; Quads >= 1; ++LOD, Quads >>= 1)
     {
+		const int32 Verts = Quads + 1;
+
         LODVertexOffsets.push_back(static_cast<int32>(Vertices.size()));
         for (int32 Y = 0; Y < Verts; ++Y)
         {
@@ -243,23 +169,59 @@ FLandscapeSharedBuffers::~FLandscapeSharedBuffers()
     KRS_LOG(Info, "[Landscape] SharedBuffers released: {} verts/side", SubsectionSizeVerts);
 }
 
-UTexture2D* LandscapeRender::CreateHeightmapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts)
+UTexture2D* LandscapeRender::CreateHeightmapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY)
 {
-    const std::vector<std::vector<uint8>> Mips = BuildHeightmapMips(Heights, SizeX, SizeY, BaseX, BaseY, SubsectionSizeVerts);
-    return UTexture2D::CreateDynamicTextureMips(static_cast<uint32>(SubsectionSizeVerts), static_cast<uint32>(SubsectionSizeVerts), Mips);
+    assert(SizeX > 0 && SizeY > 0 && Heights.Num() == SizeX * SizeY);
+    return UTexture2D::CreateDynamicTexture(static_cast<uint32>(SizeX), static_cast<uint32>(SizeY), ETextureFormat::R16_UNorm, Heights.GetData());
 }
 
-void LandscapeRender::UpdateHeightmapTexture(UTexture2D* Texture, const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts)
+UTexture2D* LandscapeRender::CreateNormalMapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY)
 {
-    if (!Texture || !Texture->GetResource() || Texture->GetWidth() != static_cast<uint32>(SubsectionSizeVerts))
+    assert(SizeX > 0 && SizeY > 0 && Heights.Num() == SizeX * SizeY);
+
+    std::vector<uint8> Pixels(static_cast<size_t>(SizeX) * SizeY * 2);
+    for (int32 Y = 0; Y < SizeY; ++Y)
+    {
+        for (int32 X = 0; X < SizeX; ++X)
+        {
+            PackNormalTexel(Heights, SizeX, SizeY, X, Y, &Pixels[(static_cast<size_t>(Y) * SizeX + X) * 2]);
+        }
+    }
+
+    return UTexture2D::CreateDynamicTexture(static_cast<uint32>(SizeX), static_cast<uint32>(SizeY), ETextureFormat::R8G8_UNorm, Pixels.data());
+}
+
+void LandscapeRender::UpdateHeightmapRegion(UTexture2D* Heightmap, UTexture2D* NormalMap, const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, FIntPoint Min, FIntPoint Max)
+{
+    Min.X = std::max(Min.X, 0);
+    Min.Y = std::max(Min.Y, 0);
+    Max.X = std::min(Max.X, SizeX - 1);
+    Max.Y = std::min(Max.Y, SizeY - 1);
+    if (Min.X > Max.X || Min.Y > Max.Y || Heights.Num() != SizeX * SizeY)
     {
         return;
     }
-    const std::vector<std::vector<uint8>> Mips = BuildHeightmapMips(Heights, SizeX, SizeY, BaseX, BaseY, SubsectionSizeVerts);
-    for (uint32 Mip = 0; Mip < static_cast<uint32>(Mips.size()); ++Mip)
+
+    const int32 W = Max.X - Min.X + 1;
+    const int32 H = Max.Y - Min.Y + 1;
+    if (Heightmap && Heightmap->GetResource())
     {
-        const uint32 MipWidth = std::max(static_cast<uint32>(SubsectionSizeVerts) >> Mip, 1u);
-        RenderCommand::UpdateTextureMip(Texture->GetResource(), Mip, Mips[Mip].data(), MipWidth * 4u);
+        // 원본 배열의 한 행이 그대로 텍스처 한 행이다 → 시작 위치와 원본 행 간격만 넘긴다
+        RenderCommand::UpdateTextureSubregion(Heightmap->GetResource(), static_cast<uint32>(Min.X), static_cast<uint32>(Min.Y),
+            static_cast<uint32>(W), static_cast<uint32>(H), &Heights[Min.Y * SizeX + Min.X], static_cast<uint32>(SizeX) * sizeof(uint16));
+    }
+    if (NormalMap && NormalMap->GetResource())
+    {
+        std::vector<uint8> Pixels(static_cast<size_t>(W) * H * 2);
+        for (int32 Y = 0; Y < H; ++Y)
+        {
+            for (int32 X = 0; X < W; ++X)
+            {
+                PackNormalTexel(Heights, SizeX, SizeY, Min.X + X, Min.Y + Y, &Pixels[(static_cast<size_t>(Y) * W + X) * 2]);
+            }
+        }
+        RenderCommand::UpdateTextureSubregion(NormalMap->GetResource(), static_cast<uint32>(Min.X), static_cast<uint32>(Min.Y),
+            static_cast<uint32>(W), static_cast<uint32>(H), Pixels.data(), static_cast<uint32>(W) * 2u);
     }
 }
 
@@ -461,6 +423,54 @@ UTexture2D* LandscapeRender::CreateWeightmapTexture(const std::vector<uint8>& Pi
     return UTexture2D::CreateDynamicTextureMips(static_cast<uint32>(Size), static_cast<uint32>(Size), Mips);
 }
 
+UTexture2D* LandscapeRender::CreateWeightmapTexture(const std::vector<uint8>& Pixels, int32 SizeX, int32 SizeY)
+{
+    std::vector<std::vector<uint8>> Mips;
+    Mips.push_back(Pixels);
+    return UTexture2D::CreateDynamicTextureMips(static_cast<uint32>(SizeX), static_cast<uint32>(SizeY), Mips);
+}
+
+void LandscapeRender::BuildLayerMasks(const TArray<FWeightmapLayerAllocationInfo>& Allocations, const UMaterialInterface* Material,
+    float (&OutMasks0)[LandscapeMaxGraphLayers][4], float (&OutMasks1)[LandscapeMaxGraphLayers][4],
+    float (&OutChannelDebugColors)[LandscapeMaxComponentLayers][4])
+{
+    std::memset(OutMasks0, 0, sizeof(OutMasks0));
+    std::memset(OutMasks1, 0, sizeof(OutMasks1));
+    std::memset(OutChannelDebugColors, 0, sizeof(OutChannelDebugColors));
+
+    for (const FWeightmapLayerAllocationInfo& Allocation : Allocations)
+    {
+        if (!Allocation.LayerInfo)
+        {
+            continue;
+        }
+        const int32 Channel = Allocation.WeightmapTextureIndex * 4 + Allocation.WeightmapTextureChannel;
+        const FLinearColor& Color = Allocation.LayerInfo->LayerUsageDebugColor;
+        OutChannelDebugColors[Channel][0] = Color.R;
+        OutChannelDebugColors[Channel][1] = Color.G;
+        OutChannelDebugColors[Channel][2] = Color.B;
+        OutChannelDebugColors[Channel][3] = 1.0f;
+    }
+
+    TArray<FString> GraphLayers;
+    if (const UMaterial* BaseMaterial = Material ? Material->GetBaseMaterial() : nullptr)
+    {
+        BaseMaterial->GetLandscapeLayerNames(GraphLayers);
+    }
+    for (int32 Slot = 0; Slot < GraphLayers.Num() && Slot < LandscapeMaxGraphLayers; ++Slot)
+    {
+        for (const FWeightmapLayerAllocationInfo& Allocation : Allocations)
+        {
+            if (Allocation.LayerInfo && Allocation.LayerInfo->LayerName == GraphLayers[Slot])
+            {
+                float (*Masks)[4] = Allocation.WeightmapTextureIndex == 0 ? OutMasks0 : OutMasks1;
+                Masks[Slot][Allocation.WeightmapTextureChannel] = 1.0f;
+                break;
+            }
+        }
+    }
+}
+
 FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
     : FPrimitiveSceneProxy(InComponent)
 {
@@ -477,6 +487,8 @@ FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
         RenderSystem = FLandscapeRenderSystem::GetOrCreate(Landscape);
         RenderSystem->RegisterSection(SectionKey, this);
     }
+
+    LODMethod = Landscape ? Landscape->LODMethod : ELandscapeLODMethod::Discrete;
 
     LastLODIndex = std::min(SharedBuffers->GetNumLODs() - 1, 3);
 
@@ -497,11 +509,13 @@ FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
     Params.SectionLOD = 0.0f;
     Params.SectionBaseX = static_cast<float>(InComponent->SectionBaseX);
     Params.SectionBaseY = static_cast<float>(InComponent->SectionBaseY);
+    Params.HeightmapOffsetX = InComponent->SectionBaseX - Landscape->GetHeightmapOrigin().X;
+    Params.HeightmapOffsetY = InComponent->SectionBaseY - Landscape->GetHeightmapOrigin().Y;
     ParamsBuffer = RenderCommand::CreateConstantBuffer(sizeof(FLandscapeShaderParams));
 
     Material = (Landscape && Landscape->LandscapeMaterial) ? Landscape->LandscapeMaterial : UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");
 
-    VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(), InComponent->GetHeightmap(), InComponent->GetWeightmapTextures(), ParamsBuffer.get());
+    VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(), Landscape->GetHeightMap(), Landscape->GetNormalMap(), InComponent->GetWeightmapTextures(), ParamsBuffer.get());
     ApplyLandscapeRenderSettings(Landscape, InComponent, Material, Params);
     CachedMaterialRevision = UMaterialInterface::GetRenderDataRevision();
 
@@ -584,7 +598,10 @@ void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOut
         return;
     }
 
-    float SectionLOD = ComputeFractionalLOD(View);
+    // None: 항상 LOD0 / Discrete: 정수 LOD만 (모핑 없음) / Geomorph: 소수 LOD로 이웃 경계 띠를 모핑
+    // CDLOD는 섹션 프록시를 만들지 않는다 (ULandscapeComponent::CreateSceneProxy)
+    const bool bUseLOD = LODMethod == ELandscapeLODMethod::Discrete || LODMethod == ELandscapeLODMethod::Geomorph;
+    float SectionLOD = bUseLOD ? ComputeFractionalLOD(View) : 0.0f;
     FLandscapeShaderParams Params = CachedParams;
 
     // 머티리얼 그래프가 편집되면(Landscape 노드의 레이어 이름 등) 레이어 슬롯 마스크를 다시 계산한다
@@ -596,7 +613,7 @@ void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOut
         ApplyLandscapeRenderSettings(LandscapeComponent ? LandscapeComponent->GetLandscapeProxy() : nullptr, LandscapeComponent, Material, Params);
     }
 
-    if (RenderSystem)
+    if (RenderSystem && bUseLOD)
     {
         RenderSystem->UpdateLODs(View);
         SectionLOD = RenderSystem->GetSectionLOD(SectionKey, SectionLOD);
@@ -608,6 +625,12 @@ void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOut
     else
     {
         for (float& NeighborLOD : Params.NeighborLODs) NeighborLOD = SectionLOD;
+    }
+    if (LODMethod != ELandscapeLODMethod::Geomorph)
+    {
+        // 이웃 차이 ≤1 보정은 소수 LOD에서 했으므로 내림해도 차이는 ≤1로 남는다
+        SectionLOD = std::floor(SectionLOD);
+        for (float& NeighborLOD : Params.NeighborLODs) NeighborLOD = std::floor(NeighborLOD);
     }
     Params.SectionLOD = SectionLOD;
 
@@ -625,7 +648,7 @@ void FLandscapeSceneProxy::DrawSectionPerimeter() const
     if (!SharedBuffers || !VertexFactory.IsValid()) return;
     const int32 LOD = std::clamp(static_cast<int32>(CachedParams.SectionLOD), 0, LastLODIndex);
     const uint32 First = SharedBuffers->GetLODFirstIndex(LOD) + SharedBuffers->GetLODIndexCount(LOD);
-    const int32 Quads = (SharedBuffers->GetSubsectionSizeVerts() >> LOD) - 1;
+    const int32 Quads = (SharedBuffers->GetSubsectionSizeVerts() - 1) >> LOD;
     VertexFactory.Bind();
     RenderCommand::DrawIndexed(4 * Quads + 1, First, SharedBuffers->GetLODVertexOffset(LOD));
 }

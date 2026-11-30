@@ -13,16 +13,20 @@ class FConstantBuffer;
 class UTexture2D;
 class UMaterialInterface;
 class ULandscapeComponent;
+struct FWeightmapLayerAllocationInfo;
 class FLandscapeSceneProxy;
+enum class ELandscapeLODMethod : uint8;
 
 namespace LandscapeRender
 {
-	// 전체 지형 높이 배열(SizeX × SizeY)에서 한 섹션(정점 SubsectionSizeVerts², 경계 중복)을 RGBA8 하이트맵으로 만든다.
-	// R,G = 16bit 높이 상위·하위 바이트 / B,A = 노멀 XY.
-	// 노멀은 전체 배열 기준 중앙차분이라 이웃 섹션과 경계가 일치한다.
-	UTexture2D* CreateHeightmapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts);
+	// 전체 높이 배열을 R16_UNorm 텍스처로 올린다.
+	UTexture2D* CreateHeightmapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY);
 
-	void UpdateHeightmapTexture(UTexture2D* Texture, const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 SubsectionSizeVerts);
+	// 같은 배열에서 노멀 XY를 R8G8_UNorm 텍스처로 올린다.
+	UTexture2D* CreateNormalMapTexture(const TArray<uint16>& Heights, int32 SizeX, int32 SizeY);
+
+	// 전체 높이 배열 중 정점 사각형 [Min, Max]만 하이트맵·노멀맵 텍스처에 다시 올린다 (스컬프트). 범위는 텍스처 안으로 자른다
+	void UpdateHeightmapRegion(UTexture2D* Heightmap, UTexture2D* NormalMap, const TArray<uint16>& Heights, int32 SizeX, int32 SizeY, FIntPoint Min, FIntPoint Max);
 
 	struct FSplatAutoSettings
 	{
@@ -45,6 +49,14 @@ namespace LandscapeRender
 
 	// RGBA8 픽셀(정점 Size²개) → 웨이트맵 텍스처 1장
 	UTexture2D* CreateWeightmapTexture(const std::vector<uint8>& Pixels, int32 Size);
+	// RGBA8 픽셀(SizeX × SizeY) → 웨이트맵 텍스처 1장 (CDLOD 전체 웨이트맵)
+	UTexture2D* CreateWeightmapTexture(const std::vector<uint8>& Pixels, int32 SizeX, int32 SizeY);
+
+	// 웨이트맵 채널 할당 + 머티리얼 그래프 레이어 이름(슬롯 순서) → 슬롯별 채널 마스크와 채널별 디버그 색 (UE LayerMask_<이름>, LayerUsageDebugColor)
+	// 섹션 프록시(컴포넌트 할당)와 CDLOD 프록시(랜드스케이프 전체 할당)가 같이 쓴다. 출력은 먼저 0으로 비운다
+	void BuildLayerMasks(const TArray<FWeightmapLayerAllocationInfo>& Allocations, const UMaterialInterface* Material,
+		float (&OutMasks0)[LandscapeMaxGraphLayers][4], float (&OutMasks1)[LandscapeMaxGraphLayers][4],
+		float (&OutChannelDebugColors)[LandscapeMaxComponentLayers][4]);
 }
 
 struct FLandscapeVertex
@@ -58,8 +70,8 @@ static_assert(sizeof(FLandscapeVertex) == 4);
 
 struct FLandscapeShaderParams
 {
-	float SectionSizeQuads = 63.0f;
-	float SubsectionSizeVerts = 64.0f;
+	float SectionSizeQuads = 64.0f;
+	float SubsectionSizeVerts = 65.0f;
 	float SectionLOD = 0.0f;
 	float DebugLODColor = 0.0f;
 	int32 HeightmapOffsetX = 0;
@@ -68,7 +80,7 @@ struct FLandscapeShaderParams
 	int32 NumWeightmaps = 0;  // HLSL LandscapeHeightmapOffset.w. 이 컴포넌트의 웨이트맵 텍스처 수 (0~2)
 	float NeighborLODs[4]{};
 	float LayerTileSize = 8.0f;      // HLSL LandscapeLayerParams.x (쿼드 단위)
-	float LayerParamsPad = 0.0f;     // HLSL LandscapeLayerParams.y (미사용)
+	float GeomorphEnabled = 0.0f;    // HLSL LandscapeLayerParams.y. 1: 이웃 경계 띠에서 LOD를 모핑(Geomorph), 0: 정수 LOD만(Discrete/None)
 	float SectionBaseX = 0.0f;       // HLSL LandscapeLayerParams.z. 랜드스케이프 안에서 이 섹션의 시작 쿼드
 	float SectionBaseY = 0.0f;       // HLSL LandscapeLayerParams.w
 	float LayerMapping[4]{ 1.0f, 0.0f, 0.0f, 0.0f }; // HLSL LandscapeLayerMapping. x: cos, y: sin, z: PanU, w: PanV
@@ -149,6 +161,7 @@ private:
 	mutable uint64 CachedMaterialRevision = 0;
 	UMaterialInterface* Material = nullptr;
 
+	ELandscapeLODMethod LODMethod{};
 	float LOD0ScreenSizeSq = 0.25f;
 	float LOD1ScreenSizeSq = 0.16f;
 	float LastLODScreenSizeSq = 0.0f;

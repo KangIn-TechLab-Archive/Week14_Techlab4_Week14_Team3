@@ -222,10 +222,12 @@ struct FViewContext
 	float NearZ = 0.0f;
 	bool bOrthographic = false;
 	bool bGameView = false;
+	bool bShadowPass = false;
 	bool bShowSkeletalMesh = true;
 	bool bShowParticles = true;
 	float CameraDepth = 0.0f;
 	FMatrix ViewProjection = FMatrix::Identity;
+	const FFrustumPlanes* ShadowCasterFrustum = nullptr;
 
 	void Prepare()
 	{

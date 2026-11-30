@@ -48,6 +48,11 @@ namespace
 		{ "POSITION", 0, DXGI_FORMAT_R8G8B8A8_UINT, 0, 0, PerVertex, 0 },
 	};
 
+	const D3D11_INPUT_ELEMENT_DESC GLandscapeCDLODElements[] = {
+		{ "POSITION",   0, DXGI_FORMAT_R8G8B8A8_UINT,     0, 0, PerVertex,   0 },
+		{ "CDLOD_NODE", 0, DXGI_FORMAT_R16G16B16A16_UINT, 1, 0, PerInstance, 1 }
+	};
+
 	const FVertexFactoryTypeInfo GTypeInfos[] =
 	{
 		{ "Local",             "VF_LOCAL",                GLocalElements },
@@ -57,7 +62,8 @@ namespace
 		{ "Trail",             "VF_TRAIL",                {} },
 		{ "GpuSpriteParticle", "VF_GPU_SPRITE_PARTICLE",  {} },
 		{ "GpuMeshParticle",   "VF_GPU_MESH_PARTICLE",    GLocalElements },
-		{ "Landscape",		   "VF_LANDSCAPE",			  GLandscapeElements}
+		{ "Landscape",		   "VF_LANDSCAPE",			  GLandscapeElements},
+		{ "LandscapeCDLOD",    "VF_LANDSCAPE_CDLOD",      GLandscapeCDLODElements },
 	};
 	static_assert(std::size(GTypeInfos) == static_cast<size_t>(EVertexFactoryType::Count));
 }
@@ -108,6 +114,7 @@ void FLandscapeVertexFactory::Bind() const
 {
 	FVertexFactory::Bind();
 	RenderCommand::BindShaderResource(LandscapeHeightmapSlot, Heightmap, EShaderBindFlagBits::Vertex);
+	RenderCommand::BindShaderResource(LandscapeNormalMapSlot, NormalMap, EShaderBindFlagBits::Vertex);
 	for (int32 i = 0; i < LandscapeMaxWeightmaps; ++i)
 	{
 		if (Weightmaps[i])
@@ -116,4 +123,15 @@ void FLandscapeVertexFactory::Bind() const
 		}
 	}
 	RenderCommand::BindConstantBuffer(LandscapeParamsSlot, Params, EShaderBindFlagBits::Vertex | EShaderBindFlagBits::Pixel);
+}
+
+void FLandscapeCDLODVertexFactory::Bind() const
+{
+	FLandscapeVertexFactory::Bind();
+	RenderCommand::BindInstanceBuffer(NodeBuffer);
+
+	// 픽셀 셰이더가 노멀맵을 직접 샘플하고, LoadScenePrimitive로 b6(변환·플래그·하이트맵 크기)를 읽는다
+	RenderCommand::BindShaderResource(LandscapeNormalMapSlot, NormalMap, EShaderBindFlagBits::Pixel);
+	RenderCommand::BindConstantBuffer(LandscapeParamsSlot, Params, EShaderBindFlagBits::Pixel);
+	RenderCommand::BindSamplerState(LandscapeNormalSamplerSlot, ESamplerState::LinearClamp, EShaderBindFlagBits::Pixel);
 }

@@ -1,4 +1,4 @@
-﻿#include "EnginePCH.h"
+#include "EnginePCH.h"
 #include "Render/SceneRenderer.h"
 #include "Render/Renderer.h"
 #include "Render/SceneLightResources.h"
@@ -1416,7 +1416,22 @@ void FSceneRenderer::GatherViewVisibilityAndDynamicElements(FScene& Scene, FScen
 
 			if (Proxy->HasDynamicRelevance())
 			{
+				const int32 FirstNewBatch = Collector.GetMeshBatches().Num();
 				Proxy->GetDynamicMeshElements(View, Collector, LOD);
+
+				if (!Proxy->GetRenderState() && !Proxy->IsParticleSystem())
+				{
+					const TArray<FMeshBatch>& Batches = Collector.GetMeshBatches();
+					for (int32 b = FirstNewBatch; b < Batches.Num(); ++b)
+					{
+						for (const FMeshBatchElement& Element : Batches[b].Elements)
+						{
+							const uint64 Indices = Element.IndexCount ? Element.IndexCount
+								: (Element.IndexBuffer ? Element.IndexBuffer->GetIndexCount() : 0u);
+							RenderStats.Triangles += Indices / 3 * std::max(Element.InstanceCount, 1u);
+						}
+					}
+				}
 			}
 		}
 

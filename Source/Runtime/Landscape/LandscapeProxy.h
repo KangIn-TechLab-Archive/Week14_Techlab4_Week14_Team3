@@ -4,6 +4,7 @@
 #include <functional>
 #include "Physics/BodyInstance.h"
 #include "Core/Misc/Optional.h"
+#include "LandscapeComponent.h" // FWeightmapLayerAllocationInfo
 #include "LandscapeProxy.generated.h"
 
 struct FRay;
@@ -24,10 +25,21 @@ enum class ELandscapeSculptTool : uint8
 
 class ULandscapeHeightfieldCollisionComponent;
 class ULandscapeComponent;
+class ULandscapeCDLODComponent;
+class FLandscapeCDLODQuadTree;
 class ALandscape;
 class ULandscapeInfo;
 class UMaterialInterface;
 class ULandscapeLayerInfoObject;
+
+UENUM()
+enum class ELandscapeLODMethod : uint8
+{
+	None,
+	Discrete,
+	Geomorph,
+	CDLOD,
+};
 
 UCLASS()
 class ALandscapeProxy : public AActor
@@ -42,13 +54,17 @@ public:
 	FBodyInstance BodyInstance;
 	bool bGenerateOverlapEvents = false;
 
+	~ALandscapeProxy() override;
+
 	UPROPERTY(VisibleAnywhere)
-	int32 ComponentSizeQuads = 63; // 2^n - 1
+	int32 ComponentSizeQuads = 64; // 2^n
 	UPROPERTY(VisibleAnywhere)
 	int32 CollisionMipLevel = 0;
 	UPROPERTY(EditAnywhere)
 	UMaterialInterface* LandscapeMaterial = nullptr;
 	
+	UPROPERTY(EditAnywhere)
+	ELandscapeLODMethod LODMethod = ELandscapeLODMethod::Discrete;
 	UPROPERTY(EditAnywhere)
 	float LOD0ScreenSize = 0.5f;          // 화면 크기가 이 값 이상이면 LOD0
 	UPROPERTY(EditAnywhere)
@@ -93,6 +109,16 @@ public:
 	TArray<ULandscapeComponent*> LandscapeComponents;
 	UPROPERTY()
 	TArray<ULandscapeHeightfieldCollisionComponent*> CollisionComponents;
+	UPROPERTY()
+	ULandscapeCDLODComponent* CDLODComponent = nullptr;
+	UPROPERTY(EditAnywhere)
+	float CDLODLOD0Range = 0.0f;
+	UPROPERTY(EditAnywhere, meta=(ClampMin=0.5, ClampMax=0.95, Delta=0.01))
+	float CDLODMorphStartRatio = 0.7f;
+	UPROPERTY(EditAnywhere)
+	bool bCDLODDebugLevelColor = false;
+	UPROPERTY(EditAnywhere)
+	bool bCDLODFreezeSelection = false;
 
 	ULandscapeInfo* LandscapeInfo = nullptr;
 
@@ -103,6 +129,22 @@ public:
 
 	// 높이 데이터로 컴포넌트, 텍스처, 콜리전 데이터를 생성
 	void Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, const TArray<uint16>& HeightData);
+	
+	UTexture2D* GetHeightMap() const { return HeightmapTexture; }
+	UTexture2D* GetNormalMap() const { return NormalMapTexture; }
+	FIntPoint GetHeightmapOrigin() const { return HeightmapOrigin; }
+	FIntPoint GetHeightmapSize() const { return HeightmapSize; }
+	TSharedPtr<const FLandscapeCDLODQuadTree> GetCDLODTree() const { return CDLODTree; }
+
+	// CDLOD용 랜드스케이프 전체 웨이트맵 (하이트맵과 같은 텍셀 격자, 항상 LandscapeMaxWeightmaps장).
+	// 할당 i번 레이어 = 텍스처 i/4의 채널 i%4. 할당이 바뀌면 리비전이 오른다 (프록시가 레이어 마스크를 다시 계산)
+	const TArray<UTexture2D*>& GetCDLODWeightmaps() const { return CDLODWeightmapTextures; }
+	const TArray<FWeightmapLayerAllocationInfo>& GetCDLODWeightmapAllocations() const { return CDLODWeightmapAllocations; }
+	uint64 GetCDLODWeightmapRevision() const { return CDLODWeightmapRevision; }
+	// 컴포넌트의 LayerWeights가 바뀐 뒤: 그 컴포넌트 영역만 다시 올린다. 새 레이어가 칠해졌으면 할당부터 다시 만든다
+	void UpdateCDLODWeightmapRegion(const ULandscapeComponent* Component);
+
+	void ReleaseDerivedData();
 
 	using Super::Serialize;
 	virtual void Serialize(FStructuredArchive::FRecord Record) override;
@@ -159,6 +201,15 @@ private:
 	void RebuildComponentReferences();
 	void BuildDerivedData();
 	void ClearLandscapeComponents();
+	void EnsureCDLODComponent();
+	// 컴포넌트 박스의 Z 범위로 CDLOD 컴포넌트(랜드스케이프 전체 하나)의 위치·경계를 맞춘다
+	void UpdateCDLODBounds();
+	// 모든 컴포넌트의 LayerWeights로 CDLOD 웨이트맵의 레이어 할당과 전체 픽셀을 다시 만든다
+	void RebuildCDLODWeightmaps();
+	// 컴포넌트 하나의 가중치를 CDLOD 웨이트맵의 해당 영역에 올린다 (할당에 없는 레이어는 무시)
+	void WriteCDLODWeightmapRegion(const ULandscapeComponent* Component);
+
+	void RecreateLandscapeRenderState();
 
 	// 로컬 좌표(쿼드)의 높이. 컴포넌트가 없는 곳이면 false
 	bool GetLocalHeightAt(float LocalX, float LocalY, float& OutZ) const;
@@ -173,4 +224,21 @@ private:
 
 	// 다음 BuildDerivedData에서 가중치가 없는 컴포넌트를 Auto/PNG로 채운다 (굽기, 하이트맵 임포트, 가중치가 없는 옛 씬)
 	bool bBakeSplatPending = false;
+
+	// 랜드스케이프 전체를 덮는 하이트맵 하나 (R16 높이 + R8G8 노멀). 섹션은 HeightmapOrigin 기준 오프셋으로 자기 영역을 읽는다
+	UPROPERTY(VisibleAnywhere, Transient)
+	UTexture2D* HeightmapTexture = nullptr;
+	UPROPERTY(VisibleAnywhere, Transient)
+	UTexture2D* NormalMapTexture = nullptr;
+	FIntPoint HeightmapOrigin;
+	FIntPoint HeightmapSize;
+	// 하이트맵 텍스처의 CPU 사본 (HeightmapSize.X × HeightmapSize.Y). 스컬프트 때 바뀐 영역만 다시 올리는 데 쓴다
+	TArray<uint16> HeightmapData;
+	// CDLOD 프록시가 같은 객체를 잡고 있으므로 스컬프트 후에는 새로 만들지 않고 제자리에서 다시 빌드한다
+	TSharedPtr<FLandscapeCDLODQuadTree> CDLODTree;
+
+	// CDLOD는 랜드스케이프 전체를 한 번에 그리므로 컴포넌트별 웨이트맵 대신 전체 크기 웨이트맵을 쓴다 (하이트맵과 같이 만들고 지운다)
+	TArray<UTexture2D*> CDLODWeightmapTextures;
+	TArray<FWeightmapLayerAllocationInfo> CDLODWeightmapAllocations;
+	uint64 CDLODWeightmapRevision = 0;
 };

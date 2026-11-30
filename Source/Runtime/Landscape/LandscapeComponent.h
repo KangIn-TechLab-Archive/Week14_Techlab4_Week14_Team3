@@ -43,7 +43,7 @@ public:
 	int32 CollisionMipLevel = 0;
 
 	// (X,Y): UV Scale, (Z,W): UV Offset
-	UPROPERTY()
+	UPROPERTY() 
 	FVector4 HeightmapScaleBias = FVector4(1.0f, 1.0f, 0.0f, 0.0f);
 
 	FBox CachedLocalBox;
@@ -52,9 +52,6 @@ public:
 
 	ULandscapeHeightfieldCollisionComponent* GetCollisionComponent() const { return CollisionComponentRef; }
 	void SetCollisionComponent(ULandscapeHeightfieldCollisionComponent* InCollisionComponent) { CollisionComponentRef = InCollisionComponent; }
-
-	UTexture2D* GetHeightmap() const { return HeightmapTexture; }
-	void SetHeightmapTexture(UTexture2D* InHeightmapTexture) { HeightmapTexture = InHeightmapTexture; }
 
 	// 레이어 가중치(CPU) → 채널 할당 + 웨이트맵 텍스처 (UE WeightmapLayerAllocations / WeightmapTextures)
 	TArray<FLandscapeComponentLayerWeights> LayerWeights;
@@ -68,7 +65,6 @@ public:
 
 	void UpdateCollisionHeightData();
 	void UpdateCachedLocalBox();
-	void UpdateHeightmapTexture(const TArray<uint16>& Grid, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY);
 	void MarkBoundsDirty();
 
 	// LayerWeights로 할당과 텍스처를 다시 만든다. 전부 0인 레이어는 채널을 받지 않는다 (UE와 같은 규칙)
@@ -104,9 +100,6 @@ protected:
 private:
 	UPROPERTY()
 	ULandscapeHeightfieldCollisionComponent* CollisionComponentRef = nullptr;
-	UPROPERTY(VisibleAnywhere, Transient)
-	UTexture2D* HeightmapTexture = nullptr;
-
 	TArray<UTexture2D*> WeightmapTextures;
 	bool bWeightmapsBuilt = false;
 };

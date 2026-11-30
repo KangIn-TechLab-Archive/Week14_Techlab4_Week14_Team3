@@ -1,6 +1,8 @@
 #include "EnginePCH.h"
 #include "LandscapeProxy.h"
 
+#include "LandscapeCDLODComponent.h"
+#include "LandscapeCDLODQuadTree.h"
 #include "LandscapeComponent.h"
 #include "LandscapeDataAccess.h"
 #include "LandscapeHeightfieldCollisionComponent.h"
@@ -8,7 +10,10 @@
 #include "LandscapeLayerInfoObject.h"
 #include "LandscapeRender.h"
 #include "Render/Texture2D.h"
+#include "Render/RenderCommand.h"
 #include "Collision/Ray.h"
+#include "Engine/PrimitiveSceneProxy.h"
+#include "Engine/Scene.h"
 #include <algorithm>
 #include <cmath>
 
@@ -103,11 +108,53 @@ namespace
 			}
 		}
 	}
+
+	// 웨이트맵 채널을 받을 레이어인가 (ULandscapeComponent::RebuildWeightmapTextures와 같은 규칙: 전부 0이면 채널을 받지 않는다)
+	bool IsLayerPainted(const FLandscapeComponentLayerWeights& Layer, int32 NumVerts)
+	{
+		return Layer.LayerInfo && Layer.Weights.Num() == NumVerts &&
+			std::any_of(Layer.Weights.begin(), Layer.Weights.end(), [](uint8 W) { return W != 0; });
+	}
+
+	// 컴포넌트 가중치 → CDLOD 웨이트맵 채널. Dest[t]는 텍스처 t의 RGBA 버퍼(행 폭 DestWidth)이고, (OffsetX, OffsetY)부터 정점 Size²개를 쓴다.
+	// 할당에 없는 레이어는 건너뛰고, 이 컴포넌트에 없는 레이어 채널은 버퍼에 있던 값(0)이 남는다
+	void WriteComponentWeights(const ULandscapeComponent& Component, const TArray<FWeightmapLayerAllocationInfo>& Allocations,
+		std::vector<uint8> (&Dest)[LandscapeMaxWeightmaps], int32 DestWidth, int32 OffsetX, int32 OffsetY)
+	{
+		const int32 Size = Component.ComponentSizeQuads + 1;
+		for (const FLandscapeComponentLayerWeights& Layer : Component.LayerWeights)
+		{
+			if (!Layer.LayerInfo || Layer.Weights.Num() != Size * Size)
+			{
+				continue;
+			}
+			const auto It = std::find_if(Allocations.begin(), Allocations.end(),
+				[&Layer](const FWeightmapLayerAllocationInfo& Allocation) { return Allocation.LayerInfo == Layer.LayerInfo; });
+			if (It == Allocations.end())
+			{
+				continue;
+			}
+			std::vector<uint8>& Pixels = Dest[It->WeightmapTextureIndex];
+			for (int32 Y = 0; Y < Size; ++Y)
+			{
+				for (int32 X = 0; X < Size; ++X)
+				{
+					const size_t Texel = static_cast<size_t>(OffsetY + Y) * DestWidth + (OffsetX + X);
+					Pixels[Texel * 4 + It->WeightmapTextureChannel] = Layer.Weights[Y * Size + X];
+				}
+			}
+		}
+	}
 }
 
 ALandscapeProxy::ALandscapeProxy()
 {
 	BodyInstance.SetCollisionProfile(ECollisionProfile::BlockAll);
+}
+
+ALandscapeProxy::~ALandscapeProxy()
+{
+	ReleaseDerivedData();
 }
 
 ULandscapeInfo* ALandscapeProxy::CreateLandscapeInfo()
@@ -191,11 +238,34 @@ void ALandscapeProxy::Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, con
 			CollisionComponent->SetRelativeLocation(Offset);
 		}
 	}
+	EnsureCDLODComponent();
 
 	UnregisterAllComponents();
 	RebuildComponentReferences();
 	bBakeSplatPending = true; // 새 지형: 레이어가 있으면 Auto/PNG로 첫 가중치를 굽는다
 	RegisterAllComponents();
+}
+
+void ALandscapeProxy::ReleaseDerivedData()
+{
+	delete HeightmapTexture;
+	HeightmapTexture = nullptr;
+
+	delete NormalMapTexture;
+	NormalMapTexture = nullptr;
+
+	for (UTexture2D* Texture : CDLODWeightmapTextures)
+	{
+		delete Texture;
+	}
+	CDLODWeightmapTextures.Empty();
+	CDLODWeightmapAllocations.Empty();
+	++CDLODWeightmapRevision;
+
+	HeightmapOrigin = FIntPoint{ 0, 0 };
+	HeightmapSize = FIntPoint{ 0, 0 };
+	HeightmapData.Empty();
+	CDLODTree.reset();
 }
 
 void ALandscapeProxy::Serialize(FStructuredArchive::FRecord Record)
@@ -212,6 +282,7 @@ void ALandscapeProxy::Serialize(FStructuredArchive::FRecord Record)
 
 	if (bLoadingFromFile)
 	{
+		EnsureCDLODComponent();
 		UnregisterAllComponents();
 		RebuildComponentReferences();
 		// 가중치가 하나도 저장되지 않은 옛 씬이면 예전처럼 로드할 때 한 번 굽는다
@@ -231,6 +302,7 @@ void ALandscapeProxy::RegisterAllComponents()
 void ALandscapeProxy::UnregisterAllComponents()
 {
 	Super::UnregisterAllComponents();
+	ReleaseDerivedData();
 	DestroyLandscapeInfo();
 }
 
@@ -261,19 +333,25 @@ void ALandscapeProxy::PostEditChangeProperty(const FProperty& Property)
 					Component->MarkRenderStateDirty();
 				}
 			}
+			if (CDLODComponent)
+			{
+				CDLODComponent->MarkRenderStateDirty();
+			}
 			break;
 		}
 	}
-	// 머티리얼은 씬 프록시가 생성자에서 한 번 잡는다 → 프록시를 다시 만들어야 새 머티리얼로 그린다
-	if (Property.Name == "LandscapeMaterial")
+	// 머티리얼·LOD 설정은 씬 프록시가 생성자에서 한 번 잡는다 → 프록시를 다시 만들어야 새 값으로 그린다
+	const FString& Name = Property.Name;
+	if (Name == "LODMethod" ||
+		Name == "LOD0ScreenSize" ||
+		Name == "LOD0DistributionSetting" ||
+		Name == "LODDistributionSetting" ||
+		Name == "CDLODLOD0Range" ||
+		Name == "CDLODMorphStartRatio" ||
+		Name == "bCDLODDebugLevelColor" ||
+		Name == "LandscapeMaterial")
 	{
-		for (ULandscapeComponent* Component : LandscapeComponents)
-		{
-			if (Component)
-			{
-				Component->RecreateRenderState();
-			}
-		}
+		RecreateLandscapeRenderState();
 	}
 	// Splat* 속성은 굽기 설정일 뿐이다. 바꿔도 칠해 둔 가중치는 그대로고, Bake 버튼을 눌러야 반영된다 (UE와 같음)
 }
@@ -294,11 +372,16 @@ void ALandscapeProxy::RebuildComponentReferences()
 {
 	LandscapeComponents.Empty();
 	CollisionComponents.Empty();
+	CDLODComponent = nullptr;
 
 	TMap<FIntPoint, ULandscapeComponent*> RenderComponents;
 	for (auto* Component : GetComponents())
 	{
-		if (auto* LandscapeComponent = Cast<ULandscapeComponent>(Component))
+		if (auto* CDLOD = Cast<ULandscapeCDLODComponent>(Component))
+		{
+			CDLODComponent = CDLOD;
+		}
+		else if (auto* LandscapeComponent = Cast<ULandscapeComponent>(Component))
 		{
 			LandscapeComponents.Add(LandscapeComponent);
 			RenderComponents.Add(LandscapeComponent->GetSectionBase(), LandscapeComponent);
@@ -362,9 +445,10 @@ void ALandscapeProxy::BuildDerivedData()
 		GridMax.X = FMath::Max(GridMax.X, Render->SectionBaseX + Render->ComponentSizeQuads);
 		GridMax.Y = FMath::Max(GridMax.Y, Render->SectionBaseY + Render->ComponentSizeQuads);
 
-		bNeedsHeightmap |= !Render->GetHeightmap();
 		bNeedsWeightmap |= (!Render->HasWeightmaps() && Render->LayerWeights.IsEmpty());
 	}
+	// 하이트맵은 랜드스케이프 전체에 하나 (UnregisterAllComponents에서 ReleaseDerivedData로 비운다)
+	bNeedsHeightmap = GridMin.X <= GridMax.X && GridMin.Y <= GridMax.Y && !HeightmapTexture;
 	// 굽기를 요청했을 때만 Auto/PNG로 가중치를 만든다. 그 밖에는 저장된(칠한) 가중치가 원본이다
 	const bool bBakeNow = bBakeSplatPending;
 	bBakeSplatPending = false;
@@ -434,14 +518,6 @@ void ALandscapeProxy::BuildDerivedData()
 			continue;
 		}
 
-		if (!Render->GetHeightmap() && !GridHeights.IsEmpty())
-		{
-			Render->SetHeightmapTexture(LandscapeRender::CreateHeightmapTexture(
-				GridHeights, GridSizeX, GridSizeY,
-				Render->SectionBaseX - GridMin.X, Render->SectionBaseY - GridMin.Y,
-				Render->ComponentSizeQuads + 1));
-		}
-
 		if (!Render->HasWeightmaps())
 		{
 			if (!Render->LayerWeights.IsEmpty())
@@ -474,6 +550,23 @@ void ALandscapeProxy::BuildDerivedData()
 	{
 		KRS_LOG(Info, "[Landscape] Reused saved layer weights: {} components", NumReusedComponents);
 	}
+
+	if (bNeedsHeightmap)
+	{
+		HeightmapOrigin = GridMin;
+		HeightmapSize = FIntPoint{ GridSizeX, GridSizeY };
+		HeightmapData = GridHeights;
+		HeightmapTexture = LandscapeRender::CreateHeightmapTexture(GridHeights, GridSizeX, GridSizeY);
+		NormalMapTexture = LandscapeRender::CreateNormalMapTexture(GridHeights, GridSizeX, GridSizeY);
+
+		auto Tree = std::make_shared<FLandscapeCDLODQuadTree>();
+		Tree->Build(GridHeights, GridSizeX, GridSizeY, ComponentSizeQuads);
+		CDLODTree = Tree;
+	}
+
+	// 컴포넌트 웨이트맵을 다 만든 뒤 (LayerWeights가 확정된 뒤) 전체 웨이트맵을 모은다
+	RebuildCDLODWeightmaps();
+	UpdateCDLODBounds();
 }
 
 void ALandscapeProxy::RebuildWeightmaps()
@@ -1342,47 +1435,36 @@ void ALandscapeProxy::RefreshHeightDerivedData(const FIntPoint& DirtyMin, const 
 		Component->MarkBoundsDirty();
 	}
 
-	FIntPoint ExtMin, ExtMax;
-	if (!LandscapeInfo || !GetVertexExtent(ExtMin, ExtMax))
+	if (!LandscapeInfo || !HeightmapTexture || !NormalMapTexture || HeightmapData.Num() != HeightmapSize.X * HeightmapSize.Y)
 	{
 		return;
 	}
 
-	// 노멀은 ±1칸 이웃을 읽는다 → 바뀐 정점에서 1칸 안에 걸친 컴포넌트는 원본이 그대로여도 텍스처를 다시 만든다
-	const FIntPoint TexMin{ DirtyMin.X - 1, DirtyMin.Y - 1 };
-	const FIntPoint TexMax{ DirtyMax.X + 1, DirtyMax.Y + 1 };
-	TArray<uint16> Grid;
-	for (ULandscapeComponent* Component : LandscapeComponents)
+	// 원본 → 하이트맵 CPU 사본 (전체 그리드 좌표). 바뀐 사각형만 다시 읽는다
+	const FIntPoint GridMin{ std::max(DirtyMin.X - HeightmapOrigin.X, 0), std::max(DirtyMin.Y - HeightmapOrigin.Y, 0) };
+	const FIntPoint GridMax{ std::min(DirtyMax.X - HeightmapOrigin.X, HeightmapSize.X - 1), std::min(DirtyMax.Y - HeightmapOrigin.Y, HeightmapSize.Y - 1) };
+	if (GridMin.X > GridMax.X || GridMin.Y > GridMax.Y)
 	{
-		if (!Component || !Component->GetHeightmap() || !Component->HasValidHeightData())
-		{
-			continue;
-		}
-		const int32 CSQ = Component->ComponentSizeQuads;
-		const int32 BaseX = Component->SectionBaseX;
-		const int32 BaseY = Component->SectionBaseY;
-		if (BaseX > TexMax.X || BaseX + CSQ < TexMin.X || BaseY > TexMax.Y || BaseY + CSQ < TexMin.Y)
-		{
-			continue;
-		}
-
-		// 컴포넌트 + 1칸 테두리를 랜드스케이프 범위 안에서만 모은다.
-		// 범위 밖을 채우지 않아야 가장자리 노멀이 임포트 때(전체 그리드) 만든 것과 똑같이 한쪽 차분이 된다
-		const FIntPoint GridMin{ std::max(ExtMin.X, BaseX - 1), std::max(ExtMin.Y, BaseY - 1) };
-		const FIntPoint GridMax{ std::min(ExtMax.X, BaseX + CSQ + 1), std::min(ExtMax.Y, BaseY + CSQ + 1) };
-		const int32 W = GridMax.X - GridMin.X + 1;
-		const int32 H = GridMax.Y - GridMin.Y + 1;
-		Grid.SetNum(W * H);
-		std::ranges::fill(Grid, static_cast<uint16>(LandscapeDataAccess::MidValue)); // 컴포넌트가 빠진 칸: 임포트 그리드와 같은 기본값
-		for (int32 Y = GridMin.Y; Y <= GridMax.Y; ++Y)
-		{
-			for (int32 X = GridMin.X; X <= GridMax.X; ++X)
-			{
-				GetVertexHeight(X, Y, Grid[(Y - GridMin.Y) * W + (X - GridMin.X)]);
-			}
-		}
-		Component->UpdateHeightmapTexture(Grid, W, H, BaseX - GridMin.X, BaseY - GridMin.Y);
+		return;
 	}
+	for (int32 Y = GridMin.Y; Y <= GridMax.Y; ++Y)
+	{
+		for (int32 X = GridMin.X; X <= GridMax.X; ++X)
+		{
+			GetVertexHeight(X + HeightmapOrigin.X, Y + HeightmapOrigin.Y, HeightmapData[Y * HeightmapSize.X + X]);
+		}
+	}
+
+	// 노멀은 ±1칸 이웃을 읽는다 → 바뀐 사각형보다 1칸 넓게 다시 올린다
+	LandscapeRender::UpdateHeightmapRegion(HeightmapTexture, NormalMapTexture, HeightmapData, HeightmapSize.X, HeightmapSize.Y,
+		FIntPoint{ GridMin.X - 1, GridMin.Y - 1 }, FIntPoint{ GridMax.X + 1, GridMax.Y + 1 });
+
+	// CDLOD: 노드 선택이 쿼드트리의 min/max Z와 전체 경계를 쓰므로 같이 갱신한다
+	if (CDLODTree)
+	{
+		CDLODTree->Build(HeightmapData, HeightmapSize.X, HeightmapSize.Y, ComponentSizeQuads);
+	}
+	UpdateCDLODBounds();
 }
 
 bool ALandscapeProxy::GetVertexHeight(int32 X, int32 Y, uint16& OutHeight) const
@@ -1442,7 +1524,7 @@ void ALandscapeProxy::ClearLandscapeComponents()
 	const TArray<UActorComponent*> Snapshot = GetComponents();
 	for (auto* Component : Snapshot)
 	{
-		if (Cast<ULandscapeComponent>(Component) || Cast<ULandscapeHeightfieldCollisionComponent>(Component))
+		if (Cast<ULandscapeComponent>(Component) || Cast<ULandscapeHeightfieldCollisionComponent>(Component) || Cast<ULandscapeCDLODComponent>(Component))
 		{
 			DestroyComponent(Component);
 		}
@@ -1450,6 +1532,208 @@ void ALandscapeProxy::ClearLandscapeComponents()
 
 	LandscapeComponents.Empty();
 	CollisionComponents.Empty();
+	CDLODComponent = nullptr;
+}
+
+void ALandscapeProxy::UpdateCDLODBounds()
+{
+	if (!CDLODComponent || HeightmapSize.X <= 0 || HeightmapSize.Y <= 0)
+	{
+		return;
+	}
+
+	float MinZ = FLT_MAX;
+	float MaxZ = -FLT_MAX;
+	for (const ULandscapeComponent* Render : LandscapeComponents)
+	{
+		if (Render && Render->HasValidHeightData())
+		{
+			MinZ = FMath::Min(MinZ, Render->CachedLocalBox.Min.Z);
+			MaxZ = FMath::Max(MaxZ, Render->CachedLocalBox.Max.Z);
+		}
+	}
+	if (MinZ > MaxZ)
+	{
+		return;
+	}
+
+	CDLODComponent->SetRelativeLocation(FVector{ static_cast<float>(HeightmapOrigin.X), static_cast<float>(HeightmapOrigin.Y), 0.0f });
+	CDLODComponent->CachedLocalBox = FBox{
+		.Min = FVector{ 0.0f, 0.0f, MinZ },
+		.Max = FVector{ static_cast<float>(HeightmapSize.X - 1), static_cast<float>(HeightmapSize.Y - 1), MaxZ }
+	};
+	if (FPrimitiveSceneProxy* Proxy = CDLODComponent->GetSceneProxy(); Proxy && Proxy->GetScene())
+	{
+		Proxy->GetScene()->MarkDirty(Proxy);
+	}
+}
+
+void ALandscapeProxy::RebuildCDLODWeightmaps()
+{
+	if (HeightmapSize.X <= 0 || HeightmapSize.Y <= 0)
+	{
+		return;
+	}
+
+	// 1) 할당: 어느 컴포넌트에서든 칠해진 레이어. TargetLayers 순서를 먼저 따르고, 그 밖의 레이어는 처음 나온 순서
+	TArray<ULandscapeLayerInfoObject*> Painted;
+	for (const ULandscapeComponent* Component : LandscapeComponents)
+	{
+		if (!Component)
+		{
+			continue;
+		}
+		const int32 Size = Component->ComponentSizeQuads + 1;
+		for (const FLandscapeComponentLayerWeights& Layer : Component->LayerWeights)
+		{
+			if (IsLayerPainted(Layer, Size * Size) && !Painted.Contains(Layer.LayerInfo))
+			{
+				Painted.Add(Layer.LayerInfo);
+			}
+		}
+	}
+	TArray<ULandscapeLayerInfoObject*> Ordered;
+	for (ULandscapeLayerInfoObject* Target : TargetLayers)
+	{
+		if (Target && Painted.Contains(Target) && !Ordered.Contains(Target))
+		{
+			Ordered.Add(Target);
+		}
+	}
+	for (ULandscapeLayerInfoObject* Layer : Painted)
+	{
+		if (!Ordered.Contains(Layer))
+		{
+			Ordered.Add(Layer);
+		}
+	}
+	if (Ordered.Num() > LandscapeMaxComponentLayers)
+	{
+		KRS_LOG(Warning, "[Landscape] CDLOD weightmap supports {} layers, {} are painted. Extra layers are dropped",
+			LandscapeMaxComponentLayers, Ordered.Num());
+	}
+
+	CDLODWeightmapAllocations.Empty();
+	for (int32 i = 0; i < Ordered.Num() && i < LandscapeMaxComponentLayers; ++i)
+	{
+		FWeightmapLayerAllocationInfo& Allocation = CDLODWeightmapAllocations.AddDefaulted_GetRef();
+		Allocation.LayerInfo = Ordered[i];
+		Allocation.WeightmapTextureIndex = static_cast<uint8>(i / 4);
+		Allocation.WeightmapTextureChannel = static_cast<uint8>(i % 4);
+	}
+
+	// 2) 픽셀: 컴포넌트마다 자기 영역에 쓴다 (경계 정점은 이웃 컴포넌트와 같은 값)
+	const size_t NumTexels = static_cast<size_t>(HeightmapSize.X) * HeightmapSize.Y;
+	std::vector<uint8> Pixels[LandscapeMaxWeightmaps];
+	for (std::vector<uint8>& Buffer : Pixels)
+	{
+		Buffer.assign(NumTexels * 4, 0);
+	}
+	for (const ULandscapeComponent* Component : LandscapeComponents)
+	{
+		if (!Component)
+		{
+			continue;
+		}
+		const int32 Size = Component->ComponentSizeQuads + 1;
+		const int32 OffsetX = Component->SectionBaseX - HeightmapOrigin.X;
+		const int32 OffsetY = Component->SectionBaseY - HeightmapOrigin.Y;
+		if (OffsetX < 0 || OffsetY < 0 || OffsetX + Size > HeightmapSize.X || OffsetY + Size > HeightmapSize.Y)
+		{
+			continue;
+		}
+		WriteComponentWeights(*Component, CDLODWeightmapAllocations, Pixels, HeightmapSize.X, OffsetX, OffsetY);
+	}
+
+	// 3) 텍스처는 항상 LandscapeMaxWeightmaps장 → 할당이 바뀌어도 프록시·버텍스 팩토리가 가리키는 텍스처는 그대로다
+	if (CDLODWeightmapTextures.Num() != LandscapeMaxWeightmaps)
+	{
+		for (UTexture2D* Texture : CDLODWeightmapTextures)
+		{
+			delete Texture;
+		}
+		CDLODWeightmapTextures.Empty();
+		for (const std::vector<uint8>& Buffer : Pixels)
+		{
+			CDLODWeightmapTextures.Add(LandscapeRender::CreateWeightmapTexture(Buffer, HeightmapSize.X, HeightmapSize.Y));
+		}
+	}
+	else
+	{
+		for (int32 i = 0; i < LandscapeMaxWeightmaps; ++i)
+		{
+			if (CDLODWeightmapTextures[i])
+			{
+				CDLODWeightmapTextures[i]->UpdateDynamicPixels(Pixels[i].data(), static_cast<uint32>(HeightmapSize.X) * 4u);
+			}
+		}
+	}
+	++CDLODWeightmapRevision;
+}
+
+void ALandscapeProxy::WriteCDLODWeightmapRegion(const ULandscapeComponent* Component)
+{
+	const int32 Size = Component->ComponentSizeQuads + 1;
+	const int32 OffsetX = Component->SectionBaseX - HeightmapOrigin.X;
+	const int32 OffsetY = Component->SectionBaseY - HeightmapOrigin.Y;
+	if (OffsetX < 0 || OffsetY < 0 || OffsetX + Size > HeightmapSize.X || OffsetY + Size > HeightmapSize.Y)
+	{
+		return;
+	}
+
+	std::vector<uint8> Pixels[LandscapeMaxWeightmaps];
+	for (std::vector<uint8>& Buffer : Pixels)
+	{
+		Buffer.assign(static_cast<size_t>(Size) * Size * 4, 0);
+	}
+	WriteComponentWeights(*Component, CDLODWeightmapAllocations, Pixels, Size, 0, 0);
+
+	for (int32 i = 0; i < CDLODWeightmapTextures.Num() && i < LandscapeMaxWeightmaps; ++i)
+	{
+		if (CDLODWeightmapTextures[i] && CDLODWeightmapTextures[i]->GetResource())
+		{
+			RenderCommand::UpdateTextureSubregion(CDLODWeightmapTextures[i]->GetResource(), static_cast<uint32>(OffsetX), static_cast<uint32>(OffsetY),
+				static_cast<uint32>(Size), static_cast<uint32>(Size), Pixels[i].data(), static_cast<uint32>(Size) * 4u);
+		}
+	}
+}
+
+void ALandscapeProxy::UpdateCDLODWeightmapRegion(const ULandscapeComponent* Component)
+{
+	if (!Component || CDLODWeightmapTextures.IsEmpty())
+	{
+		return;
+	}
+
+	// 새로 칠해진 레이어가 할당에 없으면 채널부터 다시 나눈다. 다 지워진 레이어는 채널을 그대로 둔다 (값이 0이라 보이지 않는다)
+	const int32 Size = Component->ComponentSizeQuads + 1;
+	for (const FLandscapeComponentLayerWeights& Layer : Component->LayerWeights)
+	{
+		if (!IsLayerPainted(Layer, Size * Size))
+		{
+			continue;
+		}
+		const bool bAllocated = std::any_of(CDLODWeightmapAllocations.begin(), CDLODWeightmapAllocations.end(),
+			[&Layer](const FWeightmapLayerAllocationInfo& Allocation) { return Allocation.LayerInfo == Layer.LayerInfo; });
+		if (!bAllocated && CDLODWeightmapAllocations.Num() < LandscapeMaxComponentLayers)
+		{
+			RebuildCDLODWeightmaps();
+			return;
+		}
+	}
+	WriteCDLODWeightmapRegion(Component);
+}
+
+void ALandscapeProxy::EnsureCDLODComponent()
+{
+	for (auto* Component : GetComponents())
+	{
+		if (Cast<ULandscapeCDLODComponent>(Component))
+		{
+			return;
+		}
+	}
+	AddComponent(ULandscapeCDLODComponent::StaticClass(), "LandscapeCDLODComponent");
 }
 
 void ALandscapeProxy::RefreshLayerRenderState()
@@ -1460,5 +1744,24 @@ void ALandscapeProxy::RefreshLayerRenderState()
 		{
 			Component->MarkRenderStateDirty();
 		}
+	}
+	if (CDLODComponent)
+	{
+		CDLODComponent->MarkRenderStateDirty();
+	}
+}
+
+void ALandscapeProxy::RecreateLandscapeRenderState()
+{
+	for (ULandscapeComponent* Component : LandscapeComponents)
+	{
+		if (Component)
+		{
+			Component->RecreateRenderState();
+		}
+	}
+	if (CDLODComponent)
+	{
+		CDLODComponent->RecreateRenderState();
 	}
 }

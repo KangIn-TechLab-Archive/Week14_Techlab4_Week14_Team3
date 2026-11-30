@@ -354,6 +354,9 @@ void FSceneRenderer::RenderShadowDepthMaps(FRenderer* Renderer, FTexture2DArray*
 	const TArray<FCachedMeshDrawEntry>& CachedShadowCommands = Scene.GetCachedDrawList(EMeshPass::ShadowDepth);
 	const uint32 NumPrimitives = Scene.GetNumPrimitives();
 
+	FViewContext ShadowViewContext = CachedViewContext;
+	ShadowViewContext.bShadowPass = true;
+
 	FMeshElementCollector DynamicCollector;
 	TArray<FMeshDrawCommand> DynamicShadowCommands;
 	const FShadowDepthMeshProcessor ShadowProcessor;
@@ -368,6 +371,8 @@ void FSceneRenderer::RenderShadowDepthMaps(FRenderer* Renderer, FTexture2DArray*
 		DynamicCollector.Reset();
 		DynamicShadowCommands.Reset();
 		RenderData.VisibleShadowCommands.Reset();
+
+		ShadowViewContext.ShadowCasterFrustum = &Shadow.CasterFrustum;
 
 		bool bHasDynamic = false;
 		for (FPrimitiveSceneProxy* Proxy : Shadow.DynamicSubjectPrimitives)
@@ -389,7 +394,7 @@ void FSceneRenderer::RenderShadowDepthMaps(FRenderer* Renderer, FTexture2DArray*
 			}
 			else if (Proxy->HasDynamicRelevance())
 			{
-				Proxy->GetDynamicMeshElements(CachedViewContext, DynamicCollector, 0);
+				Proxy->GetDynamicMeshElements(ShadowViewContext, DynamicCollector, 0);
 				bHasDynamic = true;
 			}
 		}
