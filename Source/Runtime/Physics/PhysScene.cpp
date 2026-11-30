@@ -14,6 +14,7 @@
 #include "PhysicsSettings.h"
 #include "PhysXConversion.h"
 #include "Components/ClothComponent.h"
+#include "Components/VehicleMovementComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Core/Windows/WindowsPlatformTime.h"
@@ -26,6 +27,14 @@
 #include <geometry/PxTriangle.h>
 #include <geometry/PxTriangleMeshGeometry.h>
 #include <PxRigidDynamic.h>
+#include <PxQueryFiltering.h>
+#include <geometry/PxSphereGeometry.h>
+#include <geometry/PxHeightFieldGeometry.h>
+#include <geometry/PxMeshQuery.h>
+#include <geometry/PxTriangle.h>
+#include "Collision/Ray.h"
+#include "Collision/HitResult.h"
+#include "GameFramework/Actor.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,19 +43,148 @@ using namespace physx;
 
 namespace
 {
+	// UE FCollisionQueryFilterCallback::PreFilterImp. single query는 touch를 버리므로 Block 반응만 결과가 된다.
+	class FSceneQueryFilter final : public PxQueryFilterCallback
+	{
+	public:
+		FSceneQueryFilter(const FCollisionFilterData& InQueryFilter, const FCollisionQueryParams& InParams, bool bInOverlap = false)
+			: QueryFilter(InQueryFilter), Params(InParams), bOverlap(bInOverlap) {}
+
+		PxQueryHitType::Enum preFilter(const PxFilterData&, const PxShape* Shape, const PxRigidActor* Actor, PxHitFlags&) override
+		{
+			const PxFilterData Data = Shape->getQueryFilterData();
+			const FCollisionFilterData ShapeFilter{ Data.word0, Data.word1, Data.word2, Data.word3 };
+			if (CalcQueryHitType(QueryFilter, ShapeFilter) != ECollisionQueryHitType::Block)
+				return PxQueryHitType::eNONE;
+			const auto* Body = static_cast<const FBodyInstance*>(Actor->userData);
+			if (!Body || !Body->OwnerComponent || !Params.AllowsComponent(*Body->OwnerComponent))
+				return PxQueryHitType::eNONE;
+			// overlap은 거리 순서가 없으므로 Block 반응을 touch로 모아 eANY_HIT로 끝낸다.
+			return bOverlap ? PxQueryHitType::eTOUCH : PxQueryHitType::eBLOCK;
+		}
+
+		PxQueryHitType::Enum postFilter(const PxFilterData&, const PxQueryHit&, const PxShape*, const PxRigidActor*) override
+		{
+			return PxQueryHitType::eNONE; // ePOSTFILTER는 사용하지 않는다.
+		}
+
+	private:
+		const FCollisionFilterData& QueryFilter;
+		const FCollisionQueryParams& Params;
+		bool bOverlap;
+	};
+
+	template <typename HitType>
+	void ConvertSceneQueryHit(const HitType& Hit, const FVector& Start, const FVector& Direction, float MaxDistance, bool bSweep, FHitResult& Result)
+	{
+		const auto* Body = static_cast<const FBodyInstance*>(Hit.actor->userData);
+		Result.HitComponent = Body->OwnerComponent;
+		if (const auto* Skeletal = Cast<USkeletalMeshComponent>(Result.HitComponent))
+			if (Body->BoneIndex >= 0 && Body->BoneIndex < Skeletal->GetBones().Num())
+				Result.BoneName = Skeletal->GetBones()[Body->BoneIndex].Name;
+
+		Result.bBlockingHit = true;
+		Result.bStartPenetrating = Hit.hadInitialOverlap();
+		Result.Distance = std::max(Hit.distance, 0.0f);
+		Result.Time = Result.Distance / MaxDistance;
+		Result.Location = Start + Direction * Result.Distance;
+		Result.ImpactPoint = !Result.bStartPenetrating && Hit.flags.isSet(PxHitFlag::ePOSITION) ? P2KVector(Hit.position) : Result.Location;
+		Result.Normal = (bSweep || !Result.bStartPenetrating) && Hit.flags.isSet(PxHitFlag::eNORMAL) ? P2KVector(Hit.normal) : -Direction;
+		Result.ImpactNormal = Result.Normal;
+		Result.PenetrationDepth = bSweep && Result.bStartPenetrating ? std::max(-Hit.distance, 0.0f) : 0.0f;
+		Result.FaceIndex = Hit.flags.isSet(PxHitFlag::eFACE_INDEX) && Hit.faceIndex != 0xffffffff ? static_cast<int32>(Hit.faceIndex) : INDEX_NONE;
+
+		// Sweep 법선과 표면 법선은 가장자리에서 다르다. 경사 판정에는 실제 지형 면을 전달한다.
+		const PxGeometry& Geometry = Hit.shape->getGeometry();
+		if (!Result.bStartPenetrating && Result.FaceIndex != INDEX_NONE && Geometry.getType() == PxGeometryType::eHEIGHTFIELD)
+		{
+			PxTriangle Triangle;
+			PxMeshQuery::getTriangle(static_cast<const PxHeightFieldGeometry&>(Geometry), Hit.actor->getGlobalPose() * Hit.shape->getLocalPose(), Hit.faceIndex, Triangle);
+			PxVec3 FaceNormal;
+			Triangle.normal(FaceNormal);
+			Result.ImpactNormal = P2KVector(FaceNormal);
+		}
+	}
+}
+
+bool FCollisionQueryParams::AllowsComponent(const UPrimitiveComponent& Component) const
+{
+	const AActor* Owner = Component.GetOwner();
+	return Component.IsRegistered() && Owner && Owner != IgnoreActor && Owner->GetActorEnableCollision() &&
+		!IgnoredComponents.Contains(&Component);
+}
+
+bool FPhysScene::OverlapBlockingTest(const FVector& Position, float Radius, const FCollisionFilterData& QueryFilterData, const FCollisionQueryParams& Params) const
+{
+	if (!Scene || Radius <= 0.0f || !std::isfinite(Radius) || !K2PVector(Position).isFinite())
+		return false;
+	FSceneQueryFilter Filter(QueryFilterData, Params, true);
+	PxQueryFilterData QueryFilter;
+	QueryFilter.flags = PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER | PxQueryFlag::eANY_HIT;
+	PxOverlapHit Touch;
+	PxOverlapBuffer Hits(&Touch, 1);
+	FPhysSceneReadLock Lock(const_cast<FPhysScene*>(this));
+	return Scene->overlap(PxSphereGeometry(Radius), PxTransform(K2PVector(Position)), Hits, QueryFilter, &Filter) && Hits.getNbAnyHits() > 0;
+}
+
+bool FPhysScene::SweepSingle(const FRay& Ray, float MaxDistance, float Radius, FHitResult& OutHit, const FCollisionFilterData& QueryFilterData, const FCollisionQueryParams& Params) const
+{
+	OutHit = FHitResult(1.0f);
+	if (!Scene || MaxDistance <= 0.0f || !std::isfinite(MaxDistance) || Radius < 0.0f || !std::isfinite(Radius))
+		return false;
+	const PxVec3 Origin = K2PVector(Ray.Origin);
+	PxVec3 Direction = K2PVector(Ray.Direction);
+	if (!Origin.isFinite() || !Direction.isFinite() || Direction.magnitudeSquared() <= SMALL_NUMBER)
+		return false;
+	Direction.normalize();
+	OutHit.TraceStart = Ray.Origin;
+	OutHit.TraceEnd = Ray.Origin + P2KVector(Direction) * MaxDistance;
+	FSceneQueryFilter Filter(QueryFilterData, Params);
+	PxQueryFilterData QueryFilter;
+	QueryFilter.flags = PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER;
+	FPhysSceneReadLock Lock(const_cast<FPhysScene*>(this));
+	if (Radius == 0.0f)
+	{
+		PxRaycastBuffer Hit;
+		if (!Scene->raycast(Origin, Direction, MaxDistance, Hit, PxHitFlag::eDEFAULT, QueryFilter, &Filter) || !Hit.hasBlock)
+			return false;
+		ConvertSceneQueryHit(Hit.block, Ray.Origin, P2KVector(Direction), MaxDistance, false, OutHit);
+	}
+	else
+	{
+		PxSweepBuffer Hit;
+		if (!Scene->sweep(PxSphereGeometry(Radius), PxTransform(Origin), Direction, MaxDistance, Hit, PxHitFlag::eDEFAULT | PxHitFlag::eMTD, QueryFilter, &Filter) || !Hit.hasBlock)
+			return false;
+		ConvertSceneQueryHit(Hit.block, Ray.Origin, P2KVector(Direction), MaxDistance, true, OutHit);
+	}
+	return true;
+}
+
+namespace
+{
 	PxFilterFlags PhysXSimulationFilterShader(
 		PxFilterObjectAttributes attributes0, PxFilterData filterData0,
 		PxFilterObjectAttributes attributes1, PxFilterData filterData1,
 		PxPairFlags& pairFlags, const void* constantBlock, PxU32 constantBlockSize)
 	{
-		// 트리거 셰이프가 포함된 경우
+		// UE PhysXSimFilterShader: 각 shape의 object type이 상대의 response mask에 있는지 본다.
+		const PxU32 Bit0 = 1u << filterData0.word3;
+		const PxU32 Bit1 = 1u << filterData1.word3;
+
+		// trigger는 양쪽이 서로에게 Overlap 이상일 때만 overlap event를 낸다(UE의 overlap 조건).
 		if (PxFilterObjectIsTrigger(attributes0) || PxFilterObjectIsTrigger(attributes1))
 		{
+			const bool bOverlap = (Bit1 & (filterData0.word1 | filterData0.word2)) && (Bit0 & (filterData1.word1 | filterData1.word2));
+			if (!bOverlap)
+				return PxFilterFlag::eSUPPRESS;
 			pairFlags = PxPairFlag::eTRIGGER_DEFAULT;
 			return PxFilterFlag::eDEFAULT;
 		}
 
-		// 일반 충돌 바디
+		// 양쪽이 서로를 Block할 때만 접촉을 만든다. eSUPPRESS는 filter data가 바뀌면 다시 검사된다.
+		if (!(Bit1 & filterData0.word1) || !(Bit0 & filterData1.word1))
+			return PxFilterFlag::eSUPPRESS;
+
 		pairFlags = PxPairFlag::eCONTACT_DEFAULT;
 		pairFlags |= PxPairFlag::eNOTIFY_TOUCH_FOUND;
 		pairFlags |= PxPairFlag::eNOTIFY_TOUCH_PERSISTS;
@@ -371,24 +509,18 @@ void FPhysScene::SetUpForFrame(float DeltaSeconds, const FPhysicsSettings& Setti
 		Scene->setGravity(NewGravity);
 	}
 
-	const bool bUseSubstep = Settings.bSubstepping
-		&& Settings.MaxSubstepDeltaTime > 0.0f
-		&& Settings.MaxSubsteps > 0;
-
-	if (bUseSubstep)
+	const double Step = Settings.FixedStepSeconds;
+	if (!std::isfinite(DeltaSeconds) || !std::isfinite(Step) || Step <= 0.0 || Settings.MaxSubsteps <= 0)
 	{
-		FrameDeltaTime = std::min(DeltaSeconds, Settings.MaxSubstepDeltaTime * static_cast<float>(Settings.MaxSubsteps));
+		return;
+	}
 
-		const int32 Needed = static_cast<int32>(std::ceil(FrameDeltaTime / Settings.MaxSubstepDeltaTime));
-		NumSubsteps = std::clamp(Needed, 1, Settings.MaxSubsteps);
-		SubstepDeltaTime = FrameDeltaTime / static_cast<float>(NumSubsteps);
-	}
-	else
-	{
-		FrameDeltaTime = std::min(DeltaSeconds, Settings.MaxPhysicsDeltaTime);
-		NumSubsteps = 1;
-		SubstepDeltaTime = FrameDeltaTime;
-	}
+	// Limit hitch recovery and carry the fractional step into the next frame.
+	FixedStepRemainder += std::min(static_cast<double>(DeltaSeconds), Step * Settings.MaxSubsteps);
+	NumSubsteps = std::min(static_cast<int32>(FixedStepRemainder / Step), Settings.MaxSubsteps);
+	FixedStepRemainder -= NumSubsteps * Step;
+	SubstepDeltaTime = static_cast<float>(Step);
+	FrameDeltaTime = NumSubsteps * SubstepDeltaTime;
 }
 
 void FPhysScene::StartFrame()
@@ -406,13 +538,27 @@ void FPhysScene::StartFrame()
 
 	if (!Scene || NumSubsteps == 0)
 	{
+		VehiclesForFrame.Reset();
+		Stats.Substeps = 0;
+		Stats.StepDeltaTimeMs = 0.0f;
+		Stats.SimulateCallsMs = Stats.FetchResultsMs = Stats.SyncComponentsMs = Stats.DispatchEventsMs = 0.0;
 		return;
 	}
 
+	SimulateCallCycles = 0;
+	SimulateSubstep();
+	bPhysXSceneExecuting = true;
+}
+
+void FPhysScene::SimulateSubstep()
+{
+	for (auto* Vehicle : VehiclesForFrame)
+	{
+		Vehicle->StepVehiclePhysics(SubstepDeltaTime, Scene);
+	}
 	const uint64 StartCycles = FPlatformTime::GetCycles64();
 	Scene->simulate(SubstepDeltaTime);
-	SimulateCallCycles = FPlatformTime::GetCycles64() - StartCycles;
-	bPhysXSceneExecuting = true;
+	SimulateCallCycles += FPlatformTime::GetCycles64() - StartCycles;
 }
 
 void FPhysScene::EndFrame()
@@ -427,14 +573,17 @@ void FPhysScene::EndFrame()
 	uint64 FetchResultCycles = FPlatformTime::GetCycles64() - StartCycles;
 	for (int32 i = 1; i < NumSubsteps; ++i)
 	{
-		StartCycles = FPlatformTime::GetCycles64();
-		Scene->simulate(SubstepDeltaTime);
-		SimulateCallCycles += FPlatformTime::GetCycles64() - StartCycles;
+		SimulateSubstep();
 		StartCycles = FPlatformTime::GetCycles64();
 		Scene->fetchResults(true);
 		FetchResultCycles += FPlatformTime::GetCycles64() - StartCycles;
 	}
 	bPhysXSceneExecuting = false;
+	for (auto* Vehicle : VehiclesForFrame)
+	{
+		Vehicle->UpdateWheelVisuals();
+	}
+	VehiclesForFrame.Reset();
 
 	// PhysX 통계는 시뮬레이션 완료 후에만 조회한다. 서브스텝 카운터를 합산하지 않는다.
 	PxSimulationStatistics SimulationStats;

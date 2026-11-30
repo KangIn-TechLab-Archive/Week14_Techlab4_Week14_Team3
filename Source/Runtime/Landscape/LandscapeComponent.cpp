@@ -3,6 +3,8 @@
 #include "LandscapeRender.h"
 
 #include "LandscapeInfo.h"
+#include "LandscapeHeightfieldCollisionComponent.h"
+#include "Collision/Ray.h"
 #include "LandscapeProxy.h"
 #include "Render/Texture2D.h"
 #include "LandscapeLayerInfoObject.h"
@@ -286,8 +288,18 @@ void ULandscapeComponent::RecreateRenderState()
 	}
 }
 
+bool ULandscapeComponent::LineTraceComponentLocal(const FRay& LocalRay, float& OutT)
+{
+	if (!CollisionComponentRef) return false;
+
+	const FMatrix LocalToWorld = GetWorldMatrix();
+	const FRay WorldRay{ LocalToWorld.TransformPosition(LocalRay.Origin), LocalToWorld.TransformVector(LocalRay.Direction) };
+	return CollisionComponentRef->RaycastHeightfield(WorldRay, OutT);
+}
+
 void ULandscapeComponent::OnRegister()
 {
+	BodyInstance.SetCollisionProfile(ECollisionProfile::NoCollision);
 	Super::OnRegister();
 	if (ULandscapeInfo* Info = GetLandscapeInfo())
 	{

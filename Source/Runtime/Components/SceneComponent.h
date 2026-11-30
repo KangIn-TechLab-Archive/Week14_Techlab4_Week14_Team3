@@ -4,6 +4,7 @@
 #include "ActorComponent.h"
 #include "Math/Box.h"
 #include "Collision/HitResult.h"
+#include "Collision/CollisionQueryParams.h"
 #include "SceneComponent.generated.h"
 
 enum class EAttachmentRule
@@ -86,6 +87,11 @@ public:
 	virtual bool MoveComponent(const FVector& Delta, const FRotator& NewRotation, bool bSweep, FHitResult* Hit = nullptr, ETeleportType TeleportType = ETeleportType::None);
 	virtual float GetCollisionRadius() const;
 	void SetCollisionRadiusOverride(float Radius) { CollisionRadiusOverride = Radius; }
+	// UE GetCollisionObjectType/InitSweepCollisionParams. 이동 sweep은 자기 object type을 trace channel로 쓴다.
+	// body가 없는 scene component는 아래 override 값과 모두 Block인 response를 쓴다.
+	virtual ECollisionChannel GetCollisionObjectType() const { return CollisionObjectTypeOverride; }
+	virtual void InitSweepCollisionParams(FCollisionQueryParams& OutParams, FCollisionResponseParams& OutResponseParams) const;
+	void SetCollisionObjectTypeOverride(ECollisionChannel Channel) { CollisionObjectTypeOverride = Channel; }
 
 	void MarkTransformDirty(ETeleportType TeleportType = ETeleportType::None);
 	virtual void OnTransformDirty(ETeleportType TeleportType) {};
@@ -124,4 +130,5 @@ protected:
 	bool bAbsoluteRotation = false;
 	bool bAbsoluteScale = false;
 	float CollisionRadiusOverride = -1.0f;
+	ECollisionChannel CollisionObjectTypeOverride = ECollisionChannel::WorldDynamic;
 };

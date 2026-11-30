@@ -36,6 +36,8 @@ namespace
 
 UPrimitiveComponent::UPrimitiveComponent()
 {
+	// UE UPrimitiveComponent 생성자와 같은 기본 profile
+	BodyInstance.SetCollisionProfile(ECollisionProfile::BlockAll);
 	//SetMaterial(UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial"));
 }
 
@@ -125,6 +127,49 @@ void UPrimitiveComponent::SetReceiveShadow(bool NewValue)
 	{
 		bReceiveShadow = NewValue;
 	}
+}
+
+// UE UPrimitiveComponent::InitSweepCollisionParams: 자기 response로 상대를 거른다.
+void UPrimitiveComponent::InitSweepCollisionParams(FCollisionQueryParams& OutParams, FCollisionResponseParams& OutResponseParams) const
+{
+	Super::InitSweepCollisionParams(OutParams, OutResponseParams);
+	OutResponseParams.CollisionResponse = BodyInstance.CollisionResponses;
+}
+
+void UPrimitiveComponent::SetCollisionProfile(ECollisionProfile Profile)
+{
+	BodyInstance.SetCollisionProfile(Profile);
+	OnCollisionSettingsChanged();
+}
+
+void UPrimitiveComponent::SetCollisionEnabled(ECollisionEnabled NewType)
+{
+	BodyInstance.SetCollisionEnabled(NewType);
+	OnCollisionSettingsChanged();
+}
+
+void UPrimitiveComponent::SetCollisionObjectType(ECollisionChannel Channel)
+{
+	BodyInstance.SetObjectType(Channel);
+	OnCollisionSettingsChanged();
+}
+
+void UPrimitiveComponent::SetCollisionResponseToChannel(ECollisionChannel Channel, ECollisionResponse NewResponse)
+{
+	BodyInstance.SetResponseToChannel(Channel, NewResponse);
+	OnCollisionSettingsChanged();
+}
+
+void UPrimitiveComponent::SetCollisionResponseToAllChannels(ECollisionResponse NewResponse)
+{
+	BodyInstance.SetResponseToAllChannels(NewResponse);
+	OnCollisionSettingsChanged();
+}
+
+void UPrimitiveComponent::SetCollisionResponseToChannels(const FCollisionResponseContainer& NewResponses)
+{
+	BodyInstance.SetResponseToChannels(NewResponses);
+	OnCollisionSettingsChanged();
 }
 
 bool UPrimitiveComponent::ShouldCreatePhysicsState() const
@@ -236,7 +281,8 @@ bool UPrimitiveComponent::IsOverlappingComponent(const UPrimitiveComponent* Othe
 
 void UPrimitiveComponent::BeginComponentOverlap(UPrimitiveComponent* OtherComp)
 {
-	if (!OtherComp || OtherComp == this || IsOverlappingComponent(OtherComp))
+	if (!OtherComp || !bGenerateOverlapEvents || !OtherComp->bGenerateOverlapEvents ||
+		OtherComp == this || IsOverlappingComponent(OtherComp))
 	{
 		return;
 	}

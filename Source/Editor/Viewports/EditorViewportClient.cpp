@@ -1,6 +1,7 @@
 #include "EnginePCH.h"
 #include "Editor/Viewports/EditorViewportClient.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/BillboardComponent.h"
 #include "Editor/Gizmo/Gizmo.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -94,7 +95,7 @@ void FEditorViewportClient::TickInput(float DeltaTime, bool bCaptured,
 // 기즈모 조작 및 액터 피킹 갱신
 void FEditorViewportClient::UpdateGizmoAndPicking(
     FGizmo *InGizmo, const FVector2 &LocalMousePosition,
-    const std::function<void(AActor *, bool)> &OnSelectActor) {
+    const std::function<void(UPrimitiveComponent*, bool)> &OnPickComponent) {
   if (!bActive || !InGizmo) {
     return;
   }
@@ -120,15 +121,24 @@ void FEditorViewportClient::UpdateGizmoAndPicking(
     const bool bCtrlToggle = ImGui::GetIO().KeyCtrl;
     FHitResult Hit;
     UWorld* PickingWorld = GetWorld();
-    if (PickingWorld && PickingWorld->LineTraceSingle(Ray, Hit)) {
+    FViewContext PickingView;
+    PickingView.CameraPosition = GetViewLocation();
+    PickingView.CameraForward = GetViewForward();
+    PickingView.bOrthographic = !IsPerspective();
+    const auto ResolveBillboard = [](const UBillboardComponent& Billboard, const void* Context) {
+      const auto& View = *static_cast<const FViewContext*>(Context);
+      const FVector Scale = Billboard.GetWorldScale3D();
+      return View.BuildBillboardMatrix(Billboard.GetWorldLocation(), Billboard.IsEditorIcon() ? Billboard.GetIconSize() : Scale.Y, Billboard.IsEditorIcon() ? Billboard.GetIconSize() : Scale.Z);
+    };
+    if (PickingWorld && PickingWorld->LineTraceSingle(Ray, Hit, ResolveBillboard, &PickingView)) {
       if (Hit.HitComponent && Hit.HitComponent->GetOwner()) {
-        if (OnSelectActor) {
-          OnSelectActor(Hit.HitComponent->GetOwner(), bCtrlToggle);
+        if (OnPickComponent) {
+          OnPickComponent(Hit.HitComponent, bCtrlToggle);
         }
       }
     } else if (!bCtrlToggle) {
-      if (OnSelectActor) {
-        OnSelectActor(nullptr, false);
+      if (OnPickComponent) {
+        OnPickComponent(nullptr, false);
       }
     }
   }

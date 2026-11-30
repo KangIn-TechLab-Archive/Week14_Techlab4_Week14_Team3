@@ -179,7 +179,7 @@ void USkeletalMeshComponent::TickComponent(float DeltaTime)
 		FPoseContext Pose(AnimInstance, GetBones());
 		AnimInstance->EvaluateAnimation(Pose);
 		SetBoneSpaceTransforms(Pose.Pose);
-		AnimInstance->TriggerAnimNotifies(DeltaTime);
+
 
 		// 루트 모션: AnimInstance에 모인 delta를 월드 공간으로 바꿔 CharacterMovement가 가져갈 때까지 쌓아 둔다
 		const FRootMotionMovementParams RootMotion = AnimInstance->ConsumeExtractedRootMotion();
@@ -197,6 +197,9 @@ void USkeletalMeshComponent::TickComponent(float DeltaTime)
 
 	UpdateKinematicBonesToAnim(bPendingKinematicTeleport ? ETeleportType::TeleportPhysics : ETeleportType::None);
 	bPendingKinematicTeleport = false;
+	// UE처럼 target 제출 뒤 notify를 전달한다. callback 이후 component 상태를 사용하지 않는다.
+	if (AnimInstance && GetSkeletalMesh())
+		AnimInstance->TriggerAnimNotifies(DeltaTime);
 }
 
 void USkeletalMeshComponent::RegisterComponentTickFunctions(bool bRegister)
@@ -374,6 +377,9 @@ void USkeletalMeshComponent::InitArticulated(FPhysScene* PhysScene, const UPhysi
 		TUniquePtr<FBodyInstance> BodyInstance = MakeUnique<FBodyInstance>();
 		BodyInstance->bSimulatePhysics = false;
 		BodyInstance->BoneIndex = BoneIndex;
+		// UE처럼 bone body는 component의 object type과 response를 따른다.
+		BodyInstance->ObjectType = this->BodyInstance.ObjectType;
+		BodyInstance->CollisionResponses = this->BodyInstance.CollisionResponses;
 		BodyInstance->InitBody(Body, GetBoneTransform(BoneIndex, LocalToWorld), this, PhysScene, Aggregate);
 
 		if (BodyInstance->IsValidBodyInstance())
@@ -1049,6 +1055,9 @@ void USkeletalMeshComponent::DrawPhysicsAssetDebug(FLineBatcher* LineBatcher) co
 
 USkeletalMeshComponent::USkeletalMeshComponent()
 {
+	// UE SkinnedMeshComponent의 기본값은 NoCollision이지만, 이 엔진은 NoCollision이면 physics state를 만들지 않는다.
+	// 그래서 physics asset body를 쓰는 UE SkeletalMeshActor의 profile을 기본값으로 둔다.
+	SetCollisionProfile(ECollisionProfile::PhysicsActor);
 	EndPhysicsTickFunction.Target = this;
 	EndPhysicsTickFunction.bCanEverTick = true;
 	EndPhysicsTickFunction.bStartWithTickEnabled = false;

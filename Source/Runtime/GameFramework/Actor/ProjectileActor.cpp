@@ -27,6 +27,8 @@ AProjectileActor::AProjectileActor()
 	if (GetRootComponent())
 	{
 		GetRootComponent()->SetCollisionRadiusOverride(0.5f);
+		// 이동 sweep의 trace channel. Weapon에 Ignore인 shape(articulated character의 capsule)는 지나간다.
+		GetRootComponent()->SetCollisionObjectTypeOverride(ECollisionChannel::Weapon);
 	}
 	StaticMeshComponent = CreateDefaultSubobject<UStaticMeshComponent>("ProjectileMeshComponent");
 	// 이동용 루트는 표시 상태와 분리한다

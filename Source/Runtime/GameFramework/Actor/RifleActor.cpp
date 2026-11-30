@@ -68,8 +68,7 @@ AProjectileActor* ARifleActor::Fire(const FVector& CameraOrigin, const FVector& 
 	FHitResult Hit;
 	AActor* AttachParentActor = (GetRootComponent() && GetRootComponent()->GetAttachParent())
 		? GetRootComponent()->GetAttachParent()->GetOwner() : nullptr;
-	if (World->SweepSingle(FRay(CameraOrigin, CameraForward), AimTraceDistance, 0.0f,
-		Hit, AttachParentActor))
+	if (World->RaycastSingle(FRay(CameraOrigin, CameraForward), Hit, AimTraceDistance, ECollisionChannel::Weapon, FCollisionQueryParams(AttachParentActor)))
 	{
 		Target = Hit.ImpactPoint;
 	}

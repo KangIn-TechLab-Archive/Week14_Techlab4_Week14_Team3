@@ -95,6 +95,7 @@ public:
 	static UBlendSpace1D* LoadBlendSpace(const FString& Path);
 	static UBlendSpace2D* LoadBlendSpace2D(const FString& Path);
 	static UParticleSystem* LoadParticleSystem(const FString& Path);
+	static UParticleSystem* GetOrCreateBuiltinParticleSystem(const FString& Name, void (*Build)(UParticleSystem&));
 	static UPhysicsAsset* LoadPhysicsAsset(const FString& Path, FString& OutError);
 	static void RegisterPhysicsAsset(const FString& Path, UPhysicsAsset* Asset);
 	static ULandscapeLayerInfoObject* LoadLandscapeLayerInfo(const FString& Path);

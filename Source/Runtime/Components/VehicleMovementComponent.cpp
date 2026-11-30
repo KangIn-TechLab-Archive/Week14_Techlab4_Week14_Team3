@@ -2,6 +2,7 @@
 #include "VehicleMovementComponent.h"
 
 #include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Actor/WheeledVehiclePawn.h"
 #include "Engine/World.h"
@@ -10,6 +11,58 @@
 #include "UObject/Casts.h"
 
 #include <cmath>
+
+namespace
+{
+	constexpr const char* WheelBoneNames[] = { "Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR" };
+}
+
+USkeletalMeshComponent* UVehicleMovementComponent::FindWheelRig() const
+{
+	if (WheelRigComponentName.empty() || !GetOwner()) return nullptr;
+	auto* Rig = Cast<USkeletalMeshComponent>(GetOwner()->FindComponentByName(FName(WheelRigComponentName)));
+	return Rig && Rig->GetAttachParent() == UpdatedComponent ? Rig : nullptr;
+}
+
+bool UVehicleMovementComponent::ConfigureWheelMounts(USkeletalMeshComponent& Rig)
+{
+	const FMatrix RigToChassis = Rig.GetTransform().GetLocalMatrix();
+	FVector Mounts[4];
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		const int32 Bone = Rig.FindBoneIndex(WheelBoneNames[Index]);
+		if (Bone == INDEX_NONE) return false;
+		const FMatrix BindToChassis = Rig.GetBones()[Bone].InverseBindPose.Inverse() * RigToChassis;
+		Mounts[Index] = BindToChassis.TransformPosition(FVector::ZeroVector);
+	}
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		FWheelConfig& Wheel = VehicleParams.GetWheel(Index);
+		Wheel.Offset = Mounts[Index];
+		Wheel.SprungMass = ChassisMass * 0.25f;
+	}
+	return true;
+}
+
+void UVehicleMovementComponent::UpdateWheelVisuals()
+{
+	auto* Rig = FindWheelRig();
+	if (!Rig) return;
+	const FMatrix RigToChassis = Rig->GetTransform().GetLocalMatrix();
+	const FMatrix ChassisToRig = RigToChassis.Inverse();
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		const int32 Bone = Rig->FindBoneIndex(WheelBoneNames[Index]);
+		if (Bone == INDEX_NONE) continue;
+		const FBoneInfo& Info = Rig->GetBones()[Bone];
+		FMatrix BindAxes = Info.InverseBindPose.Inverse() * RigToChassis;
+		BindAxes.SetOrigin(FVector::ZeroVector);
+		const FMatrix WheelInRig = BindAxes * GetWheelLocalTransform(Index).GetLocalMatrix() * ChassisToRig;
+		const FMatrix ParentInRig = Rig->GetBoneComponentMatrix(Info.ParentIndex);
+		Rig->SetBoneLocalTransform(Bone, FTransform(WheelInRig * ParentInRig.Inverse()));
+	}
+	Rig->RefreshBoneTransformsNow();
+}
 
 UVehicleMovementComponent::UVehicleMovementComponent()
 {
@@ -63,8 +116,14 @@ bool UVehicleMovementComponent::TryInitVehicle()
 		physx::PxRigidDynamic* RigidDynamic = Prim->BodyInstance.GetPxRigidDynamic();
 		if (RigidDynamic)
 		{
+			if (!WheelRigComponentName.empty())
+			{
+				auto* Rig = FindWheelRig();
+				if (!Rig || !ConfigureWheelMounts(*Rig)) return false;
+				Rig->SetPreferGPUSkinning(true);
+			}
 			// 소유 폰의 차체 메시에 따른 파라미터 자동 프리셋
-			if (AWheeledVehiclePawn* Pawn = Cast<AWheeledVehiclePawn>(GetOwner()))
+			else if (AWheeledVehiclePawn* Pawn = Cast<AWheeledVehiclePawn>(GetOwner()))
 			{
 				if (Pawn->GetMeshComponent() && Pawn->GetMeshComponent()->GetStaticMesh())
 				{
@@ -165,6 +224,23 @@ void UVehicleMovementComponent::TickComponent(float DeltaTime)
 		RawBrakeInput = 0.0f;
 	}
 
+	if (UWorld* World = GetWorld(); World && World->GetPhysicsScene())
+	{
+		World->GetPhysicsScene()->QueueVehicleStep(this);
+	}
+}
+
+void UVehicleMovementComponent::OnUnregister()
+{
+	if (UWorld* World = GetWorld(); World && World->GetPhysicsScene())
+	{
+		World->GetPhysicsScene()->CancelVehicleStep(this);
+	}
+	Super::OnUnregister();
+}
+
+void UVehicleMovementComponent::StepVehiclePhysics(float DeltaTime, physx::PxScene* Scene)
+{
 	// 2. 조작 입력 스무딩 보간 (고속일수록 키보드 조향 응답을 부드럽게 완화)
 	const float HighSpeedSteerDamp = FMath::Lerp(1.0f, 0.55f, FMath::Clamp(std::abs(GetForwardSpeed()) / 60.0f, 0.0f, 1.0f));
 	CurrentThrottle = FMath::FInterpTo(CurrentThrottle, RawThrottleInput, DeltaTime, ThrottleInputRate);
@@ -178,15 +254,7 @@ void UVehicleMovementComponent::TickComponent(float DeltaTime)
 	}
 	SimulationPipeline.SetTractionControlEnabled(bEnableTractionControl);
 	SimulationPipeline.SetDRSRequested(bDRSRequested);
-	UWorld* World = GetWorld();
-	if (World && World->GetPhysicsScene())
-	{
-		physx::PxScene* PxScene = World->GetPhysicsScene()->GetPxScene();
-		if (PxScene)
-		{
-			SimulationPipeline.Update(DeltaTime, PxScene, CurrentThrottle, CurrentSteer, CurrentBrake, bRawHandbrakeInput);
-		}
-	}
+	SimulationPipeline.Update(DeltaTime, Scene, CurrentThrottle, CurrentSteer, CurrentBrake, bRawHandbrakeInput);
 
 	// 4. 컴포넌트 Velocity 동기화
 	if (UpdatedComponent)

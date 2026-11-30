@@ -10,6 +10,7 @@
 // StaticMesh 컴포넌트를 초기화한다.
 UStaticMeshComponent::UStaticMeshComponent()
 {
+	SetCollisionProfile(ECollisionProfile::BlockAllDynamic); // UE StaticMeshComponent.cpp와 같은 기본값
 	StaticMesh = UAssetManager::GetAssetByPath<UStaticMesh>("Cube");
 }
 

@@ -138,6 +138,7 @@ public:
 	uint32 GetLODTriangleCount(uint32 LODIndex) const override;
 
 	float ComputeFractionalLOD(const FViewContext& View) const;
+	void DrawSectionPerimeter() const;
 private:
 	TSharedPtr<FLandscapeSharedBuffers> SharedBuffers;
 	TUniquePtr<FConstantBuffer> ParamsBuffer;

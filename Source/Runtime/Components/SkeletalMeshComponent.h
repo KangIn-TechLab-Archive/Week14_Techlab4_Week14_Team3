@@ -105,7 +105,6 @@ public:
 	int32 FindBoneIndexForBody(const FBodyInstance* Body) const;
 	bool HasArticulatedBodies() const;
 	bool RaycastPhysicsBodies(const FRay& WorldRay, FHitResult& OutHit) const;
-	bool SweepPhysicsBodies(const FRay& WorldRay, float MaxDistance, float Radius, FHitResult& OutHit) const;
 
 	const TArray<FBoneInfo>& GetBones() const;
 	int32 FindBoneIndex(const FString& Name) const;
@@ -168,6 +167,8 @@ public:
 protected:
 	virtual void OnCreatePhysicsState() override;
 	virtual void OnDestroyPhysicsState() override;
+	// bone body는 component의 object type과 response를 따른다(CollisionEnabled는 ragdoll 상태가 정한다).
+	void OnCollisionSettingsChanged() override;
 
 	// 단일 애니메이션 에셋 경로/루프/재생 속도를 씬에 저장·복원한다 (Serialize에서 부른다)
 	void SerializeSingleAnimation(FStructuredArchive::FRecord& Record);

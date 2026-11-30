@@ -6,6 +6,7 @@
 #include "PhysicsCore.h"
 #include "PhysXConversion.h"
 #include "PhysScene.h"
+#include "CollisionProfile.h"
 #include <PxPhysics.h>
 #include <PxRigidDynamic.h>
 #include <PxRigidStatic.h>
@@ -35,18 +36,35 @@ namespace
 		return { K2PVector(Mul(Elem.Center, Scale)), K2PQuat(Elem.Rotation.Quaternion().Normalized()) };
 	}
 
-	void ApplyCollisionFlags(PxShape* Shape, ECollisionEnabled Enabled)
+	PxFilterData ToPxFilterData(const FCollisionFilterData& Data)
 	{
-		const bool bSim = Enabled == ECollisionEnabled::PhysicsOnly || Enabled == ECollisionEnabled::QueryAndPhysics;
+		return PxFilterData(Data.Word0, Data.Word1, Data.Word2, Data.Word3);
+	}
+
+	// UE는 query와 simulation filter data를 따로 만들지만, 여기서는 같은 response 정보를 두 곳에 넣는다.
+	void ApplyCollisionSettings(PxShape* Shape, const FBodyInstance& Body)
+	{
+		const ECollisionEnabled Enabled = Body.CollisionEnabled;
 		const bool bQuery = Enabled == ECollisionEnabled::QueryOnly || Enabled == ECollisionEnabled::QueryAndPhysics;
-		const bool bTrigger = Enabled == ECollisionEnabled::QueryOnly;
+		const PxGeometryType::Enum GeometryType = Shape->getGeometry().getType();
+		// PhysX는 triangle mesh와 heightfield를 trigger shape로 만들 수 없다.
+		const bool bTriggerGeometry = GeometryType != PxGeometryType::eTRIANGLEMESH && GeometryType != PxGeometryType::eHEIGHTFIELD;
+		const bool bTrigger = bQuery && bTriggerGeometry && Body.IsOverlapOnly();
+		const bool bSim = !bTrigger && (Enabled == ECollisionEnabled::PhysicsOnly || Enabled == ECollisionEnabled::QueryAndPhysics);
+
+		const PxFilterData FilterData = ToPxFilterData(Body.GetShapeFilterData());
+		Shape->setQueryFilterData(FilterData);
+		Shape->setSimulationFilterData(FilterData);
+
+		// PhysX는 simulation과 trigger의 동시 활성화를 거부한다.
+		Shape->setFlag(PxShapeFlag::eTRIGGER_SHAPE, false);
 
 		Shape->setFlag(PxShapeFlag::eSIMULATION_SHAPE, bSim);
 		Shape->setFlag(PxShapeFlag::eSCENE_QUERY_SHAPE, bQuery);
 		Shape->setFlag(PxShapeFlag::eTRIGGER_SHAPE, bTrigger);
 	}
 
-	int32 CreateShapes(PxRigidActor& Actor, const FAggregateGeom& Geom, const FVector& InScale, ECollisionEnabled Enabled)
+	int32 CreateShapes(PxRigidActor& Actor, const FAggregateGeom& Geom, const FVector& InScale, const FBodyInstance& Body)
 	{
 		PxMaterial& Material = *FPhysicsCore::GetDefaultMaterial();
 		const FVector S = Abs(InScale);
@@ -57,7 +75,7 @@ namespace
 			if (PxShape* Shape = PxRigidActorExt::createExclusiveShape(Actor, Geometry, Material))
 			{
 				Shape->setLocalPose(LocalPose);
-				ApplyCollisionFlags(Shape, Enabled);
+				ApplyCollisionSettings(Shape, Body);
 				++Count;
 			}
 		};
@@ -137,7 +155,7 @@ void FBodyInstance::InitBody(UBodySetup* InBodySetup, const FTransform& WorldTra
 			KRS_LOG(Error, "[PhysX] createExclusiveShape failed for TriangleMesh");
 			return;
 		}
-		ApplyCollisionFlags(Shape, CollisionEnabled);
+		ApplyCollisionSettings(Shape, *this);
 		CreatedActor = Static;
 	}
 	else
@@ -148,7 +166,9 @@ void FBodyInstance::InitBody(UBodySetup* InBodySetup, const FTransform& WorldTra
 			KRS_LOG(Error, "[PhysX] createRigidDynamic failed");
 			return;
 		}
-		Dynamic->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC, !bSimulatePhysics); // 두번째 인자가 true면 물리에 의해 움직임, false면 게임 로직에 의해 움직임
+		Dynamic->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC, !bSimulatePhysics);
+		// 이동/애니메이션 target을 simulation 전의 scene query에서도 사용한다.
+		Dynamic->setRigidBodyFlag(PxRigidBodyFlag::eUSE_KINEMATIC_TARGET_FOR_SCENE_QUERIES, true);
 		if (BoneIndex != INDEX_NONE)
 		{
 			Dynamic->setSolverIterationCounts(12, 4);
@@ -156,7 +176,7 @@ void FBodyInstance::InitBody(UBodySetup* InBodySetup, const FTransform& WorldTra
 			Dynamic->setMaxAngularVelocity(12.0f);
 		}
 
-		if (CreateShapes(*Dynamic, InBodySetup->AggGeom, WorldTransform.Scale, CollisionEnabled) == 0)
+		if (CreateShapes(*Dynamic, InBodySetup->AggGeom, WorldTransform.Scale, *this) == 0)
 		{
 			Dynamic->release();
 			return;
@@ -254,7 +274,7 @@ void FBodyInstance::InitStaticTriangleMeshBody(const FStaticMeshData& Mesh, cons
 		Static->release();
 		return;
 	}
-	ApplyCollisionFlags(Shape, CollisionEnabled);
+	ApplyCollisionSettings(Shape, *this);
 
 	Static->userData = this;
 	Scene->addActor(*Static);
@@ -357,6 +377,45 @@ void FBodyInstance::SetInstanceSimulatePhysics(bool bSimulate)
 void FBodyInstance::SetCollisionEnabled(ECollisionEnabled InCollisionEnabled)
 {
 	CollisionEnabled = InCollisionEnabled;
+	UpdatePhysicsFilterData();
+}
+
+void FBodyInstance::SetCollisionProfile(ECollisionProfile Profile)
+{
+	const FCollisionProfileData Data = CollisionProfile::Get(Profile);
+	CollisionEnabled = Data.CollisionEnabled;
+	ObjectType = Data.ObjectType;
+	CollisionResponses = Data.Responses;
+	UpdatePhysicsFilterData();
+}
+
+void FBodyInstance::SetObjectType(ECollisionChannel InObjectType)
+{
+	ObjectType = InObjectType;
+	UpdatePhysicsFilterData();
+}
+
+void FBodyInstance::SetResponseToChannel(ECollisionChannel Channel, ECollisionResponse NewResponse)
+{
+	CollisionResponses.SetResponse(Channel, NewResponse);
+	UpdatePhysicsFilterData();
+}
+
+void FBodyInstance::SetResponseToAllChannels(ECollisionResponse NewResponse)
+{
+	CollisionResponses.SetAllChannels(NewResponse);
+	UpdatePhysicsFilterData();
+}
+
+void FBodyInstance::SetResponseToChannels(const FCollisionResponseContainer& NewResponses)
+{
+	CollisionResponses = NewResponses;
+	UpdatePhysicsFilterData();
+}
+
+// UE UpdatePhysicsFilterData: 이미 만든 shape에 flag와 filter data를 다시 넣는다.
+void FBodyInstance::UpdatePhysicsFilterData()
+{
 	if (!RigidActor)
 		return;
 
@@ -365,7 +424,7 @@ void FBodyInstance::SetCollisionEnabled(ECollisionEnabled InCollisionEnabled)
 	Shapes.SetNum(static_cast<int32>(ShapeCount));
 	RigidActor->getShapes(Shapes.GetData(), ShapeCount);
 	for (PxShape* Shape : Shapes)
-		ApplyCollisionFlags(Shape, CollisionEnabled);
+		ApplyCollisionSettings(Shape, *this);
 }
 
 void FBodyInstance::AddImpulse(const FVector& Impulse, bool bVelocityChange)

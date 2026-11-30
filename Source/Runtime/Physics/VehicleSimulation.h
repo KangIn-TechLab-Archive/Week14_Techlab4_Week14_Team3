@@ -78,7 +78,7 @@ private:
 	float ShiftCooldownTimer = 0.0f;
 	float LateralG = 0.0f;
 	float LongitudinalG = 0.0f;
-	bool bPrevVelocityValid = false;
+	float PreviousPhysicsDeltaTime = 0.0f;
 	FVector PrevWorldVelocity = FVector::ZeroVector;
 	bool bTractionControlEnabled = true;
 	bool bTCActive = false;

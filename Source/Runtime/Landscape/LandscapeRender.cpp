@@ -165,6 +165,14 @@ FLandscapeSharedBuffers::FLandscapeSharedBuffers(int32 InSubsectionSizeVerts)
             }
         }
         LODIndexCounts.push_back(static_cast<uint32>(Indices.size()) - LODFirstIndices.back());
+
+        // A closed line strip follows the outside grid vertices of this LOD.
+        const int32 Last = Verts - 1;
+        for (int32 X = 0; X < Last; ++X) Indices.push_back(X);
+        for (int32 Y = 0; Y < Last; ++Y) Indices.push_back(Y * Verts + Last);
+        for (int32 X = Last; X > 0; --X) Indices.push_back(Last * Verts + X);
+        for (int32 Y = Last; Y > 0; --Y) Indices.push_back(Y * Verts);
+        Indices.push_back(0);
     }
 
     VertexBuffer = RenderCommand::CreateStaticVertexBuffer(Vertices.data(), static_cast<uint32>(Vertices.size() * sizeof(FLandscapeVertex)), sizeof(FLandscapeVertex));
@@ -592,6 +600,16 @@ void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOut
     }
 
     InOutLOD = static_cast<uint8>(std::clamp(static_cast<int32>(SectionLOD), 0, LastLODIndex));
+}
+
+void FLandscapeSceneProxy::DrawSectionPerimeter() const
+{
+    if (!SharedBuffers || !VertexFactory.IsValid()) return;
+    const int32 LOD = std::clamp(static_cast<int32>(CachedParams.SectionLOD), 0, LastLODIndex);
+    const uint32 First = SharedBuffers->GetLODFirstIndex(LOD) + SharedBuffers->GetLODIndexCount(LOD);
+    const int32 Quads = (SharedBuffers->GetSubsectionSizeVerts() >> LOD) - 1;
+    VertexFactory.Bind();
+    RenderCommand::DrawIndexed(4 * Quads + 1, First, SharedBuffers->GetLODVertexOffset(LOD));
 }
 
 float FLandscapeSceneProxy::ComputeFractionalLOD(const FViewContext& View) const

@@ -100,6 +100,11 @@ namespace
 	}
 }
 
+ALandscapeProxy::ALandscapeProxy()
+{
+	BodyInstance.SetCollisionProfile(ECollisionProfile::BlockAll);
+}
+
 ULandscapeInfo* ALandscapeProxy::CreateLandscapeInfo()
 {
 	if (LandscapeInfo)
@@ -111,6 +116,33 @@ ULandscapeInfo* ALandscapeProxy::CreateLandscapeInfo()
 	LandscapeInfo->LandscapeActor = GetLandscapeActor();
 	LandscapeInfo->ComponentSizeQuads = ComponentSizeQuads;
 	return LandscapeInfo;
+}
+
+TOptional<float> ALandscapeProxy::GetHeightAtLocation(const FVector& WorldLocation) const
+{
+	if (!LandscapeInfo || !GetRootComponent() || ComponentSizeQuads <= 0) return {};
+
+	// 먼저 원점을 빼면 회전한 조각 경계에서 역행렬의 평행이동 항을 더할 때 생기는 상쇄 오차를 줄인다.
+	const auto ToLocalPosition = [&WorldLocation](const USceneComponent& Component)
+	{
+		const FVector Delta = WorldLocation - Component.GetWorldLocation();
+		return Component.GetWorldMatrix().Inverse().TransformVector(Delta);
+	};
+	const FVector Local = ToLocalPosition(*GetRootComponent());
+	const double KeyX = std::floor(static_cast<double>(Local.X) / ComponentSizeQuads);
+	const double KeyY = std::floor(static_cast<double>(Local.Y) / ComponentSizeQuads);
+	if (!(KeyX >= INT32_MIN && KeyX <= INT32_MAX && KeyY >= INT32_MIN && KeyY <= INT32_MAX)) return {};
+
+	const FIntPoint Key(static_cast<int32>(KeyX), static_cast<int32>(KeyY));
+	const auto* Component = LandscapeInfo->XYtoCollisionComponentMap.FindRef(Key);
+	if (!Component) return {};
+
+	const FVector ComponentLocal = ToLocalPosition(*Component);
+	const TOptional<float> Height = Component->GetHeight(ComponentLocal.X, ComponentLocal.Y);
+	if (!Height) return {};
+
+	const FVector Offset = Component->GetWorldRotation().Quaternion().RotateVector(FVector(0, 0, *Height));
+	return Component->GetWorldLocation().Z + Offset.Z;
 }
 
 void ALandscapeProxy::Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, const TArray<uint16>& HeightData)
@@ -139,8 +171,8 @@ void ALandscapeProxy::Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, con
 			CollisionComponent->SectionBaseX = x;
 			CollisionComponent->SectionBaseY = y;
 			CollisionComponent->CollisionSizeQuads = ComponentSizeQuads;
-			CollisionComponent->CollisionHeightData.SetNum((ComponentSizeQuads + 1) * (ComponentSizeQuads + 1));
 			CollisionComponent->SetRelativeLocation(Offset);
+			CollisionComponent->CollisionHeightData.SetNum((ComponentSizeQuads + 1) * (ComponentSizeQuads + 1));
 			for (int32 i = 0; i <= ComponentSizeQuads; ++i)
 			{
 				for (int32 j = 0; j <= ComponentSizeQuads; ++j)
@@ -196,6 +228,13 @@ void ALandscapeProxy::UnregisterAllComponents()
 void ALandscapeProxy::PostEditChangeProperty(const FProperty& Property)
 {
 	Super::PostEditChangeProperty(Property);
+	if (Property.Name == "BodyInstance")
+	{
+		for (auto* Collision : CollisionComponents)
+		{
+			if (Collision) Collision->RecreatePhysicsState();
+		}
+	}
 
 	// 셰이더 입력만 바뀌는 속성: 프록시를 다시 만들지 않고 UpdateRenderState만 다시 탄다
 	static const char* RenderOnlyProperties[] = {

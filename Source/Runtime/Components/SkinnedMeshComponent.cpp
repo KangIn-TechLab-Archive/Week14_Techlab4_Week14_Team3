@@ -12,9 +12,9 @@
 
 namespace
 {
-	TUniquePtr<FSkeletalMeshObject> MakeMeshObject(USkeletalMesh* Mesh)
+	TUniquePtr<FSkeletalMeshObject> MakeMeshObject(USkeletalMesh* Mesh, bool bUseGPU)
 	{
-		if (USkinnedMeshComponent::bUseGPUSkinning)
+		if (bUseGPU)
 		{
 			TUniquePtr<FSkeletalMeshObjectGPUSkin> GPUObject = MakeUnique<FSkeletalMeshObjectGPUSkin>(Mesh);
 			if (GPUObject->IsValid())
@@ -173,7 +173,7 @@ void USkinnedMeshComponent::SendRenderDynamicData()
 void USkinnedMeshComponent::RecreateMeshObject()
 {
 	const bool bValid = SkeletalMesh && !SkeletalMesh->GetRenderData().LODRenderData.IsEmpty();
-	MeshObject = bValid ? MakeMeshObject(SkeletalMesh) : nullptr;
+	MeshObject = bValid ? MakeMeshObject(SkeletalMesh, bUseGPUSkinning || bPreferGPUSkinning) : nullptr;
 	if (MeshObject) MeshObject->SetDebugWeightBone(DebugWeightBone);
 	OnMeshObjectCreated();
 	ComponentSpaceTransforms.Reset();
@@ -184,10 +184,17 @@ void USkinnedMeshComponent::RecreateMeshObject()
 	bBoneTransformsDirty = true;
 }
 
+void USkinnedMeshComponent::SetPreferGPUSkinning(bool bPrefer)
+{
+	if (bPreferGPUSkinning == bPrefer) return;
+	bPreferGPUSkinning = bPrefer;
+	if (!bUseGPUSkinning) RefreshSkinningMode();
+}
+
 void USkinnedMeshComponent::RefreshSkinningMode()
 {
 	if (!MeshObject) return;
-	MeshObject = MakeMeshObject(SkeletalMesh);
+	MeshObject = MakeMeshObject(SkeletalMesh, bUseGPUSkinning || bPreferGPUSkinning);
 	if (MeshObject) MeshObject->SetDebugWeightBone(DebugWeightBone);
 	OnMeshObjectCreated();
 	UpdateBoneTransformsNow();   // 포즈는 그대로 두고 새 MeshObject에 다시 올린다

@@ -200,13 +200,11 @@ void FPhysicsAssetSimulation::Tick(float DeltaTime)
 	if (std::isfinite(DeltaTime) && DeltaTime >= 0.0f)
 	{
 		FPhysicsSettings Settings;
-		Settings.bSubstepping = true;
-		Settings.MaxSubstepDeltaTime = 1.0f / 120.0f;
+		Settings.FixedStepSeconds = 1.0 / 120.0;
 		Settings.MaxSubsteps = 8;
-		const float StepTime = FMath::Min(DeltaTime, Settings.MaxSubstepDeltaTime * Settings.MaxSubsteps);
-		if (StepTime > 0.0f)
+		if (DeltaTime > 0.0f)
 		{
-			PhysicsScene->SetUpForFrame(StepTime, Settings);
+			PhysicsScene->SetUpForFrame(DeltaTime, Settings);
 			PhysicsScene->StartFrame();
 			PhysicsScene->EndFrame();
 		}

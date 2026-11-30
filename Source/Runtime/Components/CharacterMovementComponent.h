@@ -24,6 +24,7 @@ public:
 	UCharacterMovementComponent();
 	virtual void InitializeComponent() override;
 	virtual void TickComponent(float DeltaTime) override;
+	FVector ComputeSlideVector(const FVector& Delta, float Time, const FVector& Normal, const FHitResult& Hit) const override;
 
 	// 아래 속도·가속도는 UE와 같은 cm 단위(cm/s, cm/s²)다. 계산할 때 CmToWorld로 월드 단위(m)로 바꾼다.
 	// Velocity는 월드 단위(m/s) 그대로다.
@@ -64,6 +65,9 @@ public:
 	UPROPERTY(EditAnywhere)
 	bool bUsePhysXGroundMovement = false;
 
+	// 보행 가능한 표면 법선의 최소 월드 Z. UE 기본값 0.71은 약 44.8도다.
+	UPROPERTY(EditAnywhere)
+	float WalkableFloorZ = 0.71f;
 	// 낙하 속도 상한 (cm/s)
 	UPROPERTY(EditAnywhere)
 	float TerminalVelocity = 4000.0f;
@@ -106,9 +110,10 @@ protected:
 	// Falling: 공중 제어 + 중력. 바닥에 닿으면 착지
 	void PhysFalling(float DeltaTime);
 	// 걷는 중 이동이 끝난 뒤 바닥에 발을 붙인다. 바닥이 없으면 Falling
-	void MaintainFloor();
+	void MaintainFloor(const FVector& WalkStart);
 	// 캡슐 중심에서 아래로 (반높이 + ExtraDistance)만큼 바닥을 찾는다. Hit.Distance는 중심~바닥 거리
 	bool FindFloor(float ExtraDistance, FHitResult& OutHit) const;
+	bool IsWalkableRayFloor(const FHitResult& Hit) const;
 	float GetCapsuleHalfHeight() const;
 	// 바닥 판정을 쓸 수 있는지 (Actor 충돌이 켜져 있고 World가 있을 때)
 	bool CanUseFloor() const;

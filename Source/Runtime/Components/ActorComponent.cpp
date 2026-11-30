@@ -198,6 +198,13 @@ void UActorComponent::ExecuteUnregisterEvents()
 	}
 }
 
+void UActorComponent::RecreatePhysicsState()
+{
+	if (!IsRegistered()) return;
+	DestroyPhysicsState();
+	if (ShouldCreatePhysicsState()) CreatePhysicsState();
+}
+
 void UActorComponent::CreatePhysicsState()
 {
 	OnCreatePhysicsState();

@@ -199,13 +199,9 @@ namespace
 		return CachedWave;
 	}
 
-	UParticleSystem* GetOrCreateTireSmokeTemplate()
+	void BuildTireSmokeTemplate(UParticleSystem& System)
 	{
-		static UParticleSystem* CachedSys = nullptr;
-		if (CachedSys) return CachedSys;
-
-		CachedSys = NewObject<UParticleSystem>(nullptr);
-		UParticleEmitter* Emitter = NewObject<UParticleEmitter>(CachedSys);
+		UParticleEmitter* Emitter = NewObject<UParticleEmitter>(&System);
 		UParticleLODLevel* LODLevel = NewObject<UParticleLODLevel>(Emitter);
 		LODLevel->SetLevel(0);
 
@@ -262,8 +258,7 @@ namespace
 		LODLevel->UpdateModuleLists();
 		Emitter->AddLODLevel(LODLevel);
 		Emitter->Build();
-		CachedSys->AddEmitter(Emitter);
-		return CachedSys;
+		System.AddEmitter(Emitter);
 	}
 }
 
@@ -273,6 +268,7 @@ AWheeledVehiclePawn::AWheeledVehiclePawn()
 
 	// 1. 차체 루트 충돌체 (스케일 1.0 유지 -> 자식 컴포넌트의 Shear 왜곡 방지)
 	ChassisCollision = CreateDefaultSubobject<UBoxComponent>("ChassisCollision");
+	ChassisCollision->SetCollisionProfile(ECollisionProfile::Vehicle); // UE WheeledVehicle.cpp:24
 	SetRootComponent(ChassisCollision);
 	ChassisCollision->BoxExtent = FVector(2.76f, 0.96f, 0.44f); // 롤 관성(폭)은 유지하고 하부 높이만 올려 연석 걸림 방지
 	ChassisCollision->BodyInstance.bSimulatePhysics = true;
@@ -1084,7 +1080,7 @@ void AWheeledVehiclePawn::StopVehicleAudio()
 
 void AWheeledVehiclePawn::InitVehicleParticles()
 {
-	UParticleSystem* SmokeSys = GetOrCreateTireSmokeTemplate();
+	UParticleSystem* SmokeSys = UAssetManager::GetOrCreateBuiltinParticleSystem("VehicleTireSmoke", BuildTireSmokeTemplate);
 
 	if (TireSmokeRL && SmokeSys)
 	{

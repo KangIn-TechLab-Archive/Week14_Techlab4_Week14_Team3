@@ -24,7 +24,6 @@ AZombieActor::AZombieActor()
 	RightHandHitCapsule->SetupAttachment(MeshComponent);
 	RightHandHitCapsule->CapsuleRadius = 0.12f;
 	RightHandHitCapsule->CapsuleHalfHeight = 0.20f;
-	RightHandHitCapsule->bBlockComponent = false;
 	RightHandHitCapsule->bGenerateOverlapEvents = false;
 	USkeletalMesh* Mesh = UAssetManager::GetAssetByPath<USkeletalMesh>("Models/Zombie/SK_Zombie Idle_mixamorig_Hips.fbx.bin");
 	if (Mesh)

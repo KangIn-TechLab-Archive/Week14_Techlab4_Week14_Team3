@@ -5,6 +5,7 @@
 #include "Containers/Array.h"
 #include "Math/Vector.h"
 #include "ClothBridge.h"
+#include "Collision/CollisionQueryParams.h"
 
 struct FPhysicsSettings;
 class UWorld;
@@ -12,8 +13,11 @@ class AActor;
 class UPrimitiveComponent;
 class USkeletalMeshComponent;
 class UClothComponent;
+class UVehicleMovementComponent;
 struct FBodyInstance;
+struct FRay;
 struct FHitResult;
+struct FCollisionFilterData;
 
 namespace physx {
 	class PxScene;
@@ -116,10 +120,15 @@ public:
 	void SetUpForFrame(float DeltaSeconds, const FPhysicsSettings& Settings);
 	void StartFrame();
 	void EndFrame();
+	// QueryFilterData는 CreateTraceQueryFilterData/CreateObjectQueryFilterData로 만든다. Block 반응만 hit가 된다.
+	bool SweepSingle(const FRay& Ray, float MaxDistance, float Radius, FHitResult& OutHit, const FCollisionFilterData& QueryFilterData, const FCollisionQueryParams& Params) const;
+
+	bool OverlapBlockingTest(const FVector& Position, float Radius, const FCollisionFilterData& QueryFilterData, const FCollisionQueryParams& Params) const;
 
 	physx::PxScene* GetPxScene() const { return Scene; }
 	UWorld* GetOwningWorld() const { return Owner; }
 	const FPhysicsSceneStats& GetStats() const { return Stats; }
+	float GetFrameDeltaTime() const { return FrameDeltaTime; }
 
 	// ---- 멀티스레드 락 인터페이스 ----
 	void LockRead(const char* File = nullptr, uint32 Line = 0);
@@ -130,6 +139,8 @@ public:
 	void AddPendingHit(UPrimitiveComponent* A, UPrimitiveComponent* B);
 	void AddPendingTrigger(UPrimitiveComponent* TriggerComp, UPrimitiveComponent* OtherComp, bool bIsBegin);
 	void QueueContactImpact(const FPhysicsContactImpact& Impact);
+	void QueueVehicleStep(UVehicleMovementComponent* Vehicle) { VehiclesForFrame.AddUnique(Vehicle); }
+	void CancelVehicleStep(UVehicleMovementComponent* Vehicle) { VehiclesForFrame.Remove(Vehicle); }
 	void RegisterClothComponent(UClothComponent* Component);
 	void UnregisterClothComponent(UClothComponent* Component);
 
@@ -146,12 +157,15 @@ public:
 		float MaxDistance, FGroundRaycastHit& OutHit);
 
 private:
+	void SimulateSubstep();
 	void SyncComponentsToBodies();
 	void DispatchPendingEvents();
 
 	UWorld* Owner = nullptr;
 	physx::PxScene* Scene = nullptr;
 	FClothSolverHandle ClothSolver = nullptr;
+	TArray<UVehicleMovementComponent*> VehiclesForFrame;
+	double FixedStepRemainder = 0.0;
 	float FrameDeltaTime = 0.0f;
 	float SubstepDeltaTime = 0.0f;
 	int32 NumSubsteps = 0;

@@ -40,6 +40,7 @@ public:
 	UPathFollowingComponent* GetPathFollowingComponent() const;
 	USkeletalMeshComponent* GetSkeletalMeshComponent() const { return SkeletalMeshComponent; }
 
+	virtual void BeginPlay() override;
 	virtual FVector GetVelocity() const override;
 
 	// UE ACharacter::Jump: 바닥에 있으면 CharacterMovementComponent::JumpZVelocity로 뛴다
@@ -72,8 +73,10 @@ private:
 	void RestoreRagdollMovementAndCollision();
 	bool bMovementTickBeforeRagdoll = false;
 	bool bCapsuleOverlapBeforeRagdoll = false;
-	bool bCapsuleBlockBeforeRagdoll = false;
 	uint8 CapsuleCollisionBeforeRagdoll = 0;
+	bool bMeshResponsesSavedForRagdoll = false;
+	ECollisionChannel MeshObjectTypeBeforeRagdoll = ECollisionChannel::Pawn;
+	FCollisionResponseContainer MeshResponsesBeforeRagdoll;
 	void EnsureDeathDissolveSetup();
 	UParticleSystemComponent* DeathParticleComponent = nullptr;
 	TArray<UMaterialInstanceDynamic*> DissolveMaterials;

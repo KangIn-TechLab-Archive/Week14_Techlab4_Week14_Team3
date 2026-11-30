@@ -16,7 +16,6 @@ APlayerStart::APlayerStart()
 	CapsuleComponent->ShapeColor = FColor(80, 190, 255, 255);
 	CapsuleComponent->bDrawOnlyIfSelected = true;
 	CapsuleComponent->bGenerateOverlapEvents = false;
-	CapsuleComponent->bBlockComponent = false;
 
 	BillboardComponent = CreateDefaultSubobject<UBillboardComponent>("BillboardComponent");
 	BillboardComponent->SetupAttachment(CapsuleComponent);

@@ -6,6 +6,7 @@
 #include "VehicleMovementComponent.generated.h"
 
 class UPrimitiveComponent;
+class USkeletalMeshComponent;
 
 /**
  * 4륜 자동차 물리 무브먼트 컴포넌트
@@ -23,6 +24,9 @@ public:
 
 	virtual void InitializeComponent() override;
 	virtual void BeginPlay() override;
+	void OnUnregister() override;
+	void UpdateWheelVisuals();
+	void StepVehiclePhysics(float StepSeconds, physx::PxScene* Scene);
 	virtual void TickComponent(float DeltaTime) override;
 
 	// ---- 주행 입력 인터페이스 (Unreal WheeledVehicle 호환) ----
@@ -67,6 +71,10 @@ public:
 	FTransform GetWheelWorldTransform(int32 WheelIndex) const;
 
 	// ---- 에디터 튜닝용 프로퍼티 ----
+	// Optional chassis child with Wheel_FL, Wheel_FR, Wheel_RL and Wheel_RR bones.
+	UPROPERTY(EditAnywhere)
+	FString WheelRigComponentName;
+
 	UPROPERTY(EditAnywhere)
 	float PeakTorque = 4000.0f;         // 엔진 최대 구동 토크 (N*m)
 
@@ -105,6 +113,8 @@ public:
 
 protected:
 	bool TryInitVehicle();
+	USkeletalMeshComponent* FindWheelRig() const;
+	bool ConfigureWheelMounts(USkeletalMeshComponent& Rig);
 
 	FVehicleParams VehicleParams;
 	FVehicleSimulationPipeline SimulationPipeline;

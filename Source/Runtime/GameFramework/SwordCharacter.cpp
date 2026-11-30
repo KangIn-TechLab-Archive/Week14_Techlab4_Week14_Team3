@@ -150,7 +150,6 @@ ASwordCharacter::ASwordCharacter()
 	SwordMeshComponent = CreateDefaultSubobject<UStaticMeshComponent>("SwordMeshComponent");
 	SwordMeshComponent->SetupAttachmentToSocket(MeshComponent, "SwordHandSocket", EAttachmentRule::KeepRelative);
 	SwordMeshComponent->bGenerateOverlapEvents = false;
-	SwordMeshComponent->bBlockComponent = false;
 	if (UStaticMesh* SwordMesh = UAssetManager::GetAssetByPath<UStaticMesh>("Models/SwordModel/SM_Sword_Sword_Static.fbx.bin"))
 		SwordMeshComponent->SetStaticMesh(SwordMesh);
 	EnsureSwordMaterials(MeshComponent, SwordMeshComponent);

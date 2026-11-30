@@ -1,6 +1,7 @@
 #include "EnginePCH.h"
 
 #include "Editor/KurisuEd/EditorEngine.h"
+#include "Landscape/LandscapeComponent.h"
 #include "Editor/KurisuEd/Editor.h"
 
 #include "Core/EngineStatics.h"
@@ -1543,8 +1544,13 @@ void UEditorEngine::UpdateGizmoAndPicking()
 	}
 
 	const FVector2 LocalMousePosition = ViewportsPanel->GetLocalMousePosition();
-	ViewClient->UpdateGizmoAndPicking(Gizmo.get(), LocalMousePosition, [this](AActor* SelectedActor, bool bCtrlToggle) {
-		OutlinerPanel->SelectActor(SelectedActor, bCtrlToggle);
+	ViewClient->UpdateGizmoAndPicking(Gizmo.get(), LocalMousePosition, [this](UPrimitiveComponent* HitComponent, bool bCtrlToggle) {
+		OutlinerPanel->SelectActor(HitComponent ? HitComponent->GetOwner() : nullptr, bCtrlToggle);
+		if (!bCtrlToggle && Cast<ULandscapeComponent>(HitComponent))
+		{
+			// 조각은 표시만 한다. 조작 대상은 Outliner가 선택한 Proxy 루트다.
+			Outline->SetTarget(HitComponent);
+		}
 		});
 
 	const bool bIsUsingNow = Gizmo && Gizmo->IsUsing();
