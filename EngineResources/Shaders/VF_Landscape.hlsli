@@ -1,3 +1,5 @@
+#include "LandscapeCommon.hlsli"
+
 // Landscape: 정점에는 격자 좌표만 있고, 높이와 노멀은 하이트맵 텍스처에서 읽는다 (UE FLandscapeVertexFactory)
 // 입력 레이아웃은 VertexFactory.cpp의 GLandscapeElements와 같아야 한다
 struct FVertexFactoryInput
@@ -5,9 +7,7 @@ struct FVertexFactoryInput
     uint4 Packed : POSITION; // x, y: 이 LOD 격자 좌표, z: LOD 번호, w: 미사용
 };
 
-// 랜드스케이프 전체 하이트맵 하나 (t19: R16 높이, t20: R8G8 노멀 XY). 섹션은 LandscapeHeightmapOffset으로 자기 영역을 찾는다
-Texture2D<float> LandscapeHeightmap : register(t19);
-Texture2D<float2> LandscapeNormalMap : register(t20);
+// 하이트맵(t19)·노멀맵(t20)은 LandscapeCommon.hlsli. 섹션은 LandscapeHeightmapOffset으로 전체 하이트맵 안의 자기 영역을 찾는다
 // UE WeightmapTextures: 컴포넌트에 칠해진 레이어를 4개씩 RGBA에 담은 텍스처 (최대 2장)
 Texture2D<float4> LandscapeWeightmap0 : register(t21);
 Texture2D<float4> LandscapeWeightmap1 : register(t22);
@@ -102,19 +102,6 @@ float2 LandscapeGraphLayerCoords(float3 WorldPosition, float4 Mapping)
     sincos(radians(Mapping.y), S, C);
     const float2 Scaled = GLandscapeLayerXY / Mapping.x;
     return float2(C * Scaled.x - S * Scaled.y, S * Scaled.x + C * Scaled.y) + Mapping.zw;
-}
-
-// LandscapeDataAccess::GetLocalHeight와 같은 식이어야 CPU 질의·PhysX와 높이가 일치한다
-float LandscapeDecodeHeight(float T)
-{
-    const float Raw = round(T * 65535.0f);
-    return (Raw - 32768.0f) * (1.0f / 128.0f);
-}
-
-float3 LandscapeDecodeNormal(float2 T)
-{
-    const float2 XY = T * 2.0f - 1.0f;
-    return float3(XY, sqrt(saturate(1.0f - dot(XY, XY))));
 }
 
 // 메시 LOD(MeshLOD)로 그린 정점 Grid가 더 거친 LOD L에서 겹쳐지는 정점의 위치와 텍셀 (L >= MeshLOD)

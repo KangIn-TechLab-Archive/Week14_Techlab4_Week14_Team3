@@ -24,6 +24,7 @@ enum class ELandscapeSculptTool : uint8
 
 class ULandscapeHeightfieldCollisionComponent;
 class ULandscapeComponent;
+class ULandscapeCDLODComponent;
 class ALandscape;
 class ULandscapeInfo;
 class UMaterialInterface;
@@ -106,6 +107,10 @@ public:
 	TArray<ULandscapeComponent*> LandscapeComponents;
 	UPROPERTY()
 	TArray<ULandscapeHeightfieldCollisionComponent*> CollisionComponents;
+	UPROPERTY()
+	ULandscapeCDLODComponent* CDLODComponent = nullptr;
+	UPROPERTY(EditAnywhere)
+	int32 CDLODDebugLevel = 0;
 
 	ULandscapeInfo* LandscapeInfo = nullptr;
 
@@ -171,6 +176,7 @@ private:
 	void RebuildComponentReferences();
 	void BuildDerivedData();
 	void ClearLandscapeComponents();
+	void EnsureCDLODComponent();
 
 	void RecreateLandscapeRenderState();
 
@@ -191,6 +197,7 @@ private:
 	// 랜드스케이프 전체를 덮는 하이트맵 하나 (R16 높이 + R8G8 노멀). 섹션은 HeightmapOrigin 기준 오프셋으로 자기 영역을 읽는다
 	UPROPERTY(VisibleAnywhere, Transient)
 	UTexture2D* HeightmapTexture = nullptr;
+	FIntPoint HeightmapSize;
 	UPROPERTY(VisibleAnywhere, Transient)
 	UTexture2D* NormalMapTexture = nullptr;
 	FIntPoint HeightmapOrigin;

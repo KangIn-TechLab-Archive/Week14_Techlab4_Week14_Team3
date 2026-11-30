@@ -108,7 +108,7 @@ PS_INPUT mainVS(FVertexFactoryInput input, uint InstanceId : SV_InstanceID)
 
 float4 mainPS(PS_INPUT input) : SV_TARGET
 {
-#if VF_MESH_PARTICLE
+#if VF_MESH_PARTICLE || VF_LANDSCAPE_CDLOD
 	const FPrimitiveSceneData Prim = LoadScenePrimitive(0u);
 #else
 	const FPrimitiveSceneData Prim = PrimitiveSceneData[input.primitiveId];

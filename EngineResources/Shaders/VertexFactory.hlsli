@@ -37,6 +37,8 @@ FVFIntermediates VF_LocalToWorld(float3 Position, float3 Normal, float4 Tangent,
     #include "VF_MeshParticle.hlsli"
 #elif VF_LANDSCAPE
     #include "VF_Landscape.hlsli"
+#elif VF_LANDSCAPE_CDLOD
+	#include "VF_LandscapeCDLOD.hlsli"
 #else
     #include "VF_Local.hlsli"
 #endif

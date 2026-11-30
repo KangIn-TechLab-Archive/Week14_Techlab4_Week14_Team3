@@ -412,7 +412,7 @@ VS_OUT Uber_VS(FVertexFactoryInput Input, uint InstanceId)
 
 FUberOutput Uber_PS(VS_OUT Input)
 {
-#if VF_MESH_PARTICLE
+#if VF_MESH_PARTICLE || VF_LANDSCAPE_CDLOD
 	const FPrimitiveSceneData Prim = LoadScenePrimitive(0u);
 #else
 	const FPrimitiveSceneData Prim = PrimitiveSceneData[Input.ObjectIds.x];

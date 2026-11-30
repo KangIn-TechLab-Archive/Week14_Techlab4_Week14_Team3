@@ -32,6 +32,7 @@ enum class EVertexFactoryType : uint8
 	GpuSpriteParticle,
 	GpuMeshParticle,
 	Landscape,
+	LandscapeCDLOD,
 	Count
 };
 
@@ -177,4 +178,15 @@ private:
 	UTexture2D* NormalMap = nullptr;
 	UTexture2D* Weightmaps[LandscapeMaxWeightmaps]{}; // 컴포넌트 소유
 	FConstantBuffer* Params = nullptr;
+};
+
+class FLandscapeCDLODVertexFactory : public FLandscapeVertexFactory
+{
+public:
+	void InitInstances(FVertexBuffer* InNodes) { NodeBuffer = InNodes; }
+	EVertexFactoryType GetType() const override { return EVertexFactoryType::LandscapeCDLOD; }
+	void Bind() const override;
+
+private:
+	FVertexBuffer* NodeBuffer = nullptr;
 };

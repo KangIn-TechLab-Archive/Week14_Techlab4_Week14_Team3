@@ -1,6 +1,7 @@
 #include "EnginePCH.h"
 #include "LandscapeProxy.h"
 
+#include "LandscapeCDLODComponent.h"
 #include "LandscapeComponent.h"
 #include "LandscapeDataAccess.h"
 #include "LandscapeHeightfieldCollisionComponent.h"
@@ -196,6 +197,7 @@ void ALandscapeProxy::Import(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY, con
 			CollisionComponent->SetRelativeLocation(Offset);
 		}
 	}
+	EnsureCDLODComponent();
 
 	UnregisterAllComponents();
 	RebuildComponentReferences();
@@ -230,6 +232,7 @@ void ALandscapeProxy::Serialize(FStructuredArchive::FRecord Record)
 
 	if (bLoadingFromFile)
 	{
+		EnsureCDLODComponent();
 		UnregisterAllComponents();
 		RebuildComponentReferences();
 		// 가중치가 하나도 저장되지 않은 옛 씬이면 예전처럼 로드할 때 한 번 굽는다
@@ -289,6 +292,7 @@ void ALandscapeProxy::PostEditChangeProperty(const FProperty& Property)
 		Name == "LOD0ScreenSize" ||
 		Name == "LOD0DistributionSetting" ||
 		Name == "LODDistributionSetting" ||
+		Name == "CDLODDebugLevel" ||
 		Name == "LandscapeMaterial")
 	{
 		RecreateLandscapeRenderState();
@@ -312,11 +316,16 @@ void ALandscapeProxy::RebuildComponentReferences()
 {
 	LandscapeComponents.Empty();
 	CollisionComponents.Empty();
+	CDLODComponent = nullptr;
 
 	TMap<FIntPoint, ULandscapeComponent*> RenderComponents;
 	for (auto* Component : GetComponents())
 	{
-		if (auto* LandscapeComponent = Cast<ULandscapeComponent>(Component))
+		if (auto* CDLOD = Cast<ULandscapeCDLODComponent>(Component))
+		{
+			CDLODComponent = CDLOD;
+		}
+		else if (auto* LandscapeComponent = Cast<ULandscapeComponent>(Component))
 		{
 			LandscapeComponents.Add(LandscapeComponent);
 			RenderComponents.Add(LandscapeComponent->GetSectionBase(), LandscapeComponent);
@@ -446,6 +455,8 @@ void ALandscapeProxy::BuildDerivedData()
 	
 	int32 NumReusedComponents = 0;
 
+	float CDLODMinZ = FLT_MAX;
+	float CDLODMaxZ = -FLT_MAX;
 	for (auto* Render : LandscapeComponents)
 	{
 		if (!Render || !Render->HasValidHeightData())
@@ -479,6 +490,9 @@ void ALandscapeProxy::BuildDerivedData()
 			}
 			Render->RebuildWeightmapTextures();
 		}
+
+		CDLODMinZ = FMath::Min(CDLODMinZ, Render->CachedLocalBox.Min.Z);
+		CDLODMaxZ = FMath::Max(CDLODMaxZ, Render->CachedLocalBox.Max.Z);
 	}
 
 	if (NumReusedComponents > 0)
@@ -493,6 +507,15 @@ void ALandscapeProxy::BuildDerivedData()
 		HeightmapData = GridHeights;
 		HeightmapTexture = LandscapeRender::CreateHeightmapTexture(GridHeights, GridSizeX, GridSizeY);
 		NormalMapTexture = LandscapeRender::CreateNormalMapTexture(GridHeights, GridSizeX, GridSizeY);
+	}
+
+	if (CDLODComponent && HeightmapSize.X > 0 && HeightmapSize.Y > 0 && CDLODMinZ <= CDLODMaxZ)
+	{
+		CDLODComponent->SetRelativeLocation(FVector{ static_cast<float>(HeightmapOrigin.X), static_cast<float>(HeightmapOrigin.Y), 0.0f });
+		CDLODComponent->CachedLocalBox = FBox{
+			.Min = FVector{ 0.0f, 0.0f, CDLODMinZ },
+			.Max = FVector{ static_cast<float>(HeightmapSize.X - 1), static_cast<float>(HeightmapSize.Y - 1), CDLODMaxZ }
+		};
 	}
 }
 
@@ -1205,7 +1228,7 @@ void ALandscapeProxy::ClearLandscapeComponents()
 	const TArray<UActorComponent*> Snapshot = GetComponents();
 	for (auto* Component : Snapshot)
 	{
-		if (Cast<ULandscapeComponent>(Component) || Cast<ULandscapeHeightfieldCollisionComponent>(Component))
+		if (Cast<ULandscapeComponent>(Component) || Cast<ULandscapeHeightfieldCollisionComponent>(Component) || Cast<ULandscapeCDLODComponent>(Component))
 		{
 			DestroyComponent(Component);
 		}
@@ -1213,6 +1236,19 @@ void ALandscapeProxy::ClearLandscapeComponents()
 
 	LandscapeComponents.Empty();
 	CollisionComponents.Empty();
+	CDLODComponent = nullptr;
+}
+
+void ALandscapeProxy::EnsureCDLODComponent()
+{
+	for (auto* Component : GetComponents())
+	{
+		if (Cast<ULandscapeCDLODComponent>(Component))
+		{
+			return;
+		}
+	}
+	AddComponent(ULandscapeCDLODComponent::StaticClass(), "LandscapeCDLODComponent");
 }
 
 void ALandscapeProxy::RefreshLayerRenderState()
@@ -1234,5 +1270,9 @@ void ALandscapeProxy::RecreateLandscapeRenderState()
 		{
 			Component->RecreateRenderState();
 		}
+	}
+	if (CDLODComponent)
+	{
+		CDLODComponent->RecreateRenderState();
 	}
 }
