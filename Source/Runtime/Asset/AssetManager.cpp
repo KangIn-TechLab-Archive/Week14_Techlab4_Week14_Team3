@@ -1095,6 +1095,19 @@ UBlendSpace2D* UAssetManager::LoadBlendSpace2D(const FString& Path)
 	return BlendSpace;
 }
 
+UParticleSystem* UAssetManager::GetOrCreateBuiltinParticleSystem(const FString& Name, void (*Build)(UParticleSystem&))
+{
+	const FString Key = "builtin:" + Name;
+	auto& Systems = Get().ParticleSystemMap;
+	if (UParticleSystem** Existing = Systems.Find(Key))
+		return *Existing;
+
+	UParticleSystem* System = NewObject<UParticleSystem>();
+	Build(*System);
+	Systems[Key] = System;
+	return System;
+}
+
 UParticleSystem* UAssetManager::LoadParticleSystem(const FString& Path)
 {
 	const FString Key = FAssetUtils::GetAssetKey(Path);
