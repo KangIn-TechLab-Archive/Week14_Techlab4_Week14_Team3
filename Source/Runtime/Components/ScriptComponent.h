@@ -26,6 +26,7 @@ public:
 
 	// 함수가 없으면 무시한다.
 	void CallScript(const char* Name, AActor* Other);
+	bool TryCallScript(const char* Name, float X, float Y);
 
 private:
 	void StartScript();

@@ -4,7 +4,7 @@
 #include "Core/Types.h"
 #include "Math/Quat.h"
 #include "Math/Vector.h"
-#include "Render/RenderEnums.h"
+#include "Render/SceneRenderOptions.h"
 
 class UWorld;
 
@@ -75,6 +75,7 @@ struct FEditorSettings
 
 	bool bShowNavigation = false;
 	ENavMeshDrawMode NavigationDrawMode = ENavMeshDrawMode::FinalNavMesh;
+	float NavigationPathWidthPx = FSceneRenderOptions::DefaultNavigationPathWidthPx;
 
 	inline uint32 GetDirectionalShadowMapSize() const { return DirectionalShadowMapSizePerLevels[DirectionalShadowMapSizeLevel]; }
 	inline uint32 GetPointShadowMapSize() const { return PointShadowMapSizePerLevels[PointShadowMapSizeLevel]; }

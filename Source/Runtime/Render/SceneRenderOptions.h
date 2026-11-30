@@ -38,6 +38,10 @@ struct FSceneRenderOptions
 
 	bool bShowNavigation = false;
 	ENavMeshDrawMode NavigationDrawMode = ENavMeshDrawMode::FinalNavMesh;
+	static constexpr float MinNavigationPathWidthPx = 1.0f;
+	static constexpr float DefaultNavigationPathWidthPx = 3.0f;
+	static constexpr float MaxNavigationPathWidthPx = 8.0f;
+	float NavigationPathWidthPx = DefaultNavigationPathWidthPx;
 
 	ELightingModel LightingModel = ELightingModel::Phong;
 };

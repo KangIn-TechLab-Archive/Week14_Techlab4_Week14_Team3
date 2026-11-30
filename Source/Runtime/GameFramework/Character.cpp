@@ -3,6 +3,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/ParticleSystemComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/PathFollowingComponent.h"
 #include "Animation/AnimGraphInstance.h"
 #include "Asset/AssetManager.h"
 #include "Particles/ParticleSystem.h"
@@ -97,6 +98,18 @@ FRotator ACharacter::GetMovementInputRotation() const
 	if (const APlayerController* PC = GetController())
 		return FRotator(0.0f, PC->ControlRotation.Yaw, 0.0f);
 	return Super::GetMovementInputRotation();
+}
+
+UPathFollowingComponent* ACharacter::GetPathFollowingComponent() const
+{
+	for (UActorComponent* Component : GetComponents())
+	{
+		auto* Follower = Cast<UPathFollowingComponent>(Component);
+		if (Follower && Follower->IsRegistered())
+			return Follower;
+	}
+
+	return nullptr;
 }
 
 FVector ACharacter::GetVelocity() const

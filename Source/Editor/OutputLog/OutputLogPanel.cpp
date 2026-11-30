@@ -7,14 +7,19 @@
 
 #include "Editor/Settings/EditorSettings.h"
 #include "Editor/Viewports/ViewportToolbarWidgets.h"
+#include "Editor/KurisuEd/Editor.h"
+#include "Editor/KurisuEd/EditorEngine.h"
+#include "Navigation/NavigationSystem.h"
 
 #include "Components/SkinnedMeshComponent.h"
 #include "Components/ParticleSystemComponent.h"
+#include "Components/PathFollowingComponent.h"
 #include "Particles/ParticleEmitterInstance.h"
 #include "Particles/ParticleTypes.h"
 #include "UObject/UObjectIterator.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
 
 #include "Navigation/NavGeometry.h"
 
@@ -30,6 +35,7 @@
 #include "Core/Misc/Paths.h"
 #include <fstream>
 #include <chrono>
+#include <cmath>
 
 namespace
 {
@@ -101,6 +107,22 @@ namespace
 		if (Args.Num() == 2 && (Args[1] == "0" || Args[1] == "1")) { bOut = (Args[1] == "1"); return true; }
 		return false;
 	}
+
+#if !defined(ENGINE_SHIPPING)
+	const char* GetNavPathStatusName(ENavPathStatus Status)
+	{
+		switch (Status)
+		{
+		case ENavPathStatus::Success:				return "Success";
+		case ENavPathStatus::NoNavMesh:				return "NoNavMesh";
+		case ENavPathStatus::StartProjectionFailed:	return "StartProjectionFailed";
+		case ENavPathStatus::GoalProjectionFailed:	return "GoalProjectionFailed";
+		case ENavPathStatus::PartialPath:			return "PartialPath";
+		case ENavPathStatus::QueryFailed:			return "QueryFailed";
+		default: return "Unknown";
+		}
+	}
+#endif
 }
 
 static int TextEditCallbackStub(ImGuiInputTextCallbackData* data)
@@ -897,6 +919,83 @@ void FOutputLogPanel::RegisterCommands()
 
 			Navigation::RunNavigationSmokeTest();
 			return true; // 명령을 처리했음을 뜻하며, 테스트 결과는 로그에 출력한다.
+		});
+	Add("NAV", "nav test sx sy sz gx gz",
+		[](const TArray<FString>& Args, const FString&)
+		{
+			if (Args.Num() != 8 || !EqualsIgnoreCase(Args[1], "test"))
+				return false;
+
+			float Coordinates[6]{};
+			for (int Index = 0; Index < 6; ++Index)
+			{
+				if (!ParseNumber(Args[Index + 2], Coordinates[Index]) ||
+					!std::isfinite(Coordinates[Index]))
+				{
+					return false;
+				}
+			}
+
+			UWorld* World = GEditor ? GEditor->GetEditorWorld() : nullptr;
+			if (GEditor && GEditor->IsPlaying())
+			{
+				const auto* Context = GEditor->GetWorldContextFromPIEInstance(0);
+				World = Context ? Context->World() : nullptr;
+			}
+
+			if (!World)
+			{
+				FLog::Log(ELogVerbosity::Warning, "nav test: no active world");
+				return true;
+			}
+
+			const FPathFindingQuery Request{
+				FVector(Coordinates[0], Coordinates[1], Coordinates[2]),
+				FVector(Coordinates[3], Coordinates[4], Coordinates[5])
+			};
+
+			auto& Navigation = World->GetNavigationSystem();
+			auto Result = Navigation.FindPath(Request);
+
+			FLog::Log(ELogVerbosity::Info,
+				"nav test: {}, {} corner(s), NavMesh version {}",
+				GetNavPathStatusName(Result.Status),
+				Result.Corners.Num(),
+				Result.NavMeshVersion);
+
+			Navigation.SetPathDebugData({ Request, std::move(Result) });
+			return true;
+		});
+	Add("NavMove", "NavMove gx gy gz",
+		[](const TArray<FString>& Args, const FString&)
+		{
+			if (Args.Num() != 4)
+				return false;
+
+			float Goal[3]{};
+			for (int32 Index = 0; Index < 3; ++Index)
+			{
+				if (!ParseNumber(Args[Index + 1], Goal[Index]) || !std::isfinite(Goal[Index]))
+					return false;
+			}
+
+			const auto* Context = GEditor && GEditor->IsPlaying()
+				? GEditor->GetWorldContextFromPIEInstance(0)
+				: nullptr;
+			UWorld* World = Context ? Context->World() : nullptr;
+			auto* Character = World ? Cast<ACharacter>(World->GetPlayerPawn()) : nullptr;
+			auto* Follower = Character ? Character->GetPathFollowingComponent() : nullptr;
+
+			if (!Follower)
+			{
+				FLog::Log(ELogVerbosity::Warning,
+					"NavMove: PIE player has no path following component");
+				return true;
+			}
+
+			const auto Status = Follower->RequestMoveTo(FVector(Goal[0], Goal[1], Goal[2]));
+			FLog::Log(ELogVerbosity::Info, "NavMove: {}", GetNavPathStatusName(Status));
+			return true;
 		});
 #endif
 

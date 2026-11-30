@@ -97,6 +97,22 @@ void AActor::CallScripts(const char* Name, AActor* Other)
 	}
 }
 
+bool AActor::TryCallScripts(const char* Name, float X, float Y)
+{
+	const TArray<UActorComponent*> Current = Components;
+	for (UActorComponent* Component : Current)
+	{
+		if (Components.Find(Component) == INDEX_NONE)
+			continue;
+
+		if (auto* Script = Cast<UScriptComponent>(Component))
+		{
+			if (Script->TryCallScript(Name, X, Y))
+				return true;
+		}
+	}
+}
+
 void AActor::RegisterAllActorTickFunctions(bool bRegister)
 {
 	if (bRegister && !World)

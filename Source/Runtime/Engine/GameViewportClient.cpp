@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/GameMode.h"
 #include "GameFramework/DefaultPawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Camera/CameraActor.h"
@@ -38,6 +39,79 @@ void FGameViewportClient::MouseMove(FViewport* Viewport, int32 X, int32 Y)
 	HandleUIMouseMove(X, Y);
 }
 
+bool FGameViewportClient::UpdateLocalPointer(float X, float Y)
+{
+	bHasLocalPointer =
+		Width > 0 && Height > 0 &&
+		X >= 0.0f && Y >= 0.0f &&
+		X < Rect.Width && Y < Rect.Height;
+
+	if (!bHasLocalPointer)
+	{
+		HandleUIMouseMove(-1, -1);
+		return false;
+	}
+
+	LocalPointerX = X;
+	LocalPointerY = Y;
+	HandleUIMouseMove(
+		static_cast<int32>(X * Width / Rect.Width),
+		static_cast<int32>(Y * Height / Rect.Height));
+	return true;
+}
+
+void FGameViewportClient::DispatchFreeCursorInput(
+	float LocalX, float LocalY, float DeltaTime)
+{
+	APlayerController* PC = World ? World->GetPlayerController() : nullptr;
+	if (!PC || !PC->UsesFreeCursorInput())
+		return;
+
+	DispatchGameKeyboardInput([&](int32 Key, bool bDown) {
+		InputKey(nullptr, Key, bDown);
+		});
+
+	const bool bWasDragging = PC->IsRightDragLookActive();
+	const bool bPointerInside = bWasDragging
+		? UpdateLocalPointer(-1.0f, -1.0f)
+		: UpdateLocalPointer(LocalX, LocalY);
+
+	if (bWasDragging && !FInputSystem::IsMouseDown(EMouseButton::Right))
+	{
+		PC->EndRightDragLook();
+	}
+	else if (bPointerInside && FInputSystem::IsMousePressed(EMouseButton::Right))
+	{
+		if (PC->BeginRightDragLook())
+			UpdateLocalPointer(-1.0f, -1.0f);
+	}
+
+	const bool bDragging = PC->IsRightDragLookActive();
+	const int32 LeftKey = static_cast<int32>(EKeyCode::LButton);
+
+	if (bPointerInside && !bWasDragging && !bDragging &&
+		FInputSystem::IsMousePressed(EMouseButton::Left))
+	{
+		InputKey(nullptr, LeftKey, true);
+	}
+
+	// UI 버튼과 Lua의 좌클릭 상태는 드래그 중에도 릴리스한다.
+	if (FInputSystem::IsMouseReleased(EMouseButton::Left))
+		InputKey(nullptr, LeftKey, false);
+
+	// 캡처 시작, 해제 프레임의 델타는 버린다.
+	if (bWasDragging && bDragging)
+	{
+		InputAxis(nullptr, 0, EGameInputAxis::MouseX,
+			static_cast<float>(FInputSystem::GetMouseDeltaX()), DeltaTime);
+		InputAxis(nullptr, 0, EGameInputAxis::MouseY, 
+			static_cast<float>(FInputSystem::GetMouseDeltaY()), DeltaTime);
+	}
+
+	if (PC->UsesFreeCursorInput())
+		PC->ProcessPlayerInput(DeltaTime);
+}
+
 bool FGameViewportClient::InputKey(FViewport* Viewport, int32 Key, bool bDown)
 {
 	if (bDown && Key == static_cast<int32>(EKeyCode::Escape))
@@ -48,14 +122,33 @@ bool FGameViewportClient::InputKey(FViewport* Viewport, int32 Key, bool bDown)
 	if (HandleUIKey(Key, bDown))
 		return true;
 
-	if (World)
+	auto* PC = World ? World->GetPlayerController() : nullptr;
+	if (!PC)
+		return false;
+
+	if (Key == static_cast<int32>(EKeyCode::LButton))
 	{
-		if (APlayerController* PC = World->GetPlayerController())
+		if (!bDown && bLuaConsumedLeftDown)
 		{
-			PC->InputKey(Key, bDown);
+			bLuaConsumedLeftDown = false;
 			return true;
 		}
+
+		if (bDown && bHasLocalPointer && !World->IsPaused())
+		{
+			const auto* GameMode = World->GetGameMode();
+			auto* Pawn = PC->GetPawn();
+			if ((!GameMode || GameMode->AllowsPlayerControllerInput()) &&
+				Pawn && !World->IsPendingDestroy(Pawn) &&
+				Pawn->TryCallScripts("OnViewportLeftClick", LocalPointerX, LocalPointerY))
+			{
+				bLuaConsumedLeftDown = true;
+				return true;
+			}
+		}
 	}
+
+	PC->InputKey(Key, bDown);
 	return false;
 }
 
@@ -82,6 +175,16 @@ void FGameViewportClient::LostFocus()
 		if (APlayerController* PC = World->GetPlayerController())
 			PC->ClearInputState();
 	}
+
+	bLuaConsumedLeftDown = false;
+
+	if (UWidget* Widget = PressedWidget)
+	{
+		PressedWidget = nullptr;
+		Widget->OnMouseButtonUp(false);
+	}
+
+	UpdateLocalPointer(-1.0f, -1.0f);
 }
 
 bool FGameViewportClient::ScreenToWorldRay(

@@ -11,6 +11,7 @@
 #include "Render/DecalData.h"
 
 #include "Render/PostProcess/CameraOverlayRenderer.h"
+#include "Render/NavigationDebugOverlayRenderer.h"
 #include "Text/TextRenderer.h"
 #include "Render/SkyboxRenderer.h"
 #include "Render/Decal/ProjectedDecalRenderer.h"
@@ -340,6 +341,8 @@ void FRenderer::InitScenePasses()
 	DepthOfField->Init();
 	CameraOverlay = MakeUnique<FCameraOverlayRenderer>();   // FXAA->Init(this); 아래
 	CameraOverlay->Init(this);
+	NavigationDebugOverlay = MakeUnique<FNavigationDebugOverlayRenderer>();
+	NavigationDebugOverlay->Init();
 	ToneMapConstants = RenderCommand::CreateConstantBuffer(sizeof(FToneMapData));
 	DecalConstants = RenderCommand::CreateConstantBuffer(sizeof(FDecalData));
 	SceneText = MakeUnique<FTextRenderer>();

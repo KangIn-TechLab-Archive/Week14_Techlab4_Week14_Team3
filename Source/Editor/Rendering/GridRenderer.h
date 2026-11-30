@@ -4,6 +4,7 @@
 #include "Render/Renderer.h"
 #include "Render/RenderingInfo.h"
 #include "Render/PipelineState.h"
+#include "Render/ScreenSpaceLineTypes.h"
 
 enum class EGridPlane : int32
 {
@@ -11,16 +12,6 @@ enum class EGridPlane : int32
 	XY = 0,
 	XZ = 1,
 	YZ = 2,
-};
-
-// 선 Shader에서 사용하는 ViewProjection과 렌더 타깃 픽셀 크기를 담는다.
-struct FBatchGridData
-{
-    FMatrix ViewProjection;
-    FVector2 ViewportSize;
-    float Padding[2];
-    // 원근 축에만 적용할 Grid 거리 페이드의 중심과 반경을 담는다.
-    FVector4 FadeOriginAndRadius;
 };
 
 // 원근 PS Grid가 시선 광선을 복원하고 교점 깊이를 기록하는 데 쓰는 값을 담는다.
@@ -31,16 +22,6 @@ struct FPerspectiveGridData
     FVector CameraPos;
     float GridSpacing;
 };
-
-// 월드 선의 양 끝점, 꼭짓점 선택·방향·반두께, 색상을 담는다.
-struct FGridLineVertex
-{
-    FVector Start;
-    FVector End;
-    FVector Shape;
-    FVector4 Color;
-};
-
 
 struct FEditorSettings;
 
@@ -77,7 +58,7 @@ private:
 	FPipelineState				BatchGridPipelineState;
 	TUniquePtr<FVertexBuffer>	BatchGridVertexBuffer;
 	TUniquePtr<FConstantBuffer>	BatchGridConstantBuffer;
-	FGridLineVertex* BatchGridVertices = nullptr;
+	FScreenSpaceLineVertex* BatchGridVertices = nullptr;
 	uint32						MaxVertices = 0;
 
 	// Perspective PS Grid

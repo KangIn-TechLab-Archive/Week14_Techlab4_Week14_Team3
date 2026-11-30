@@ -20,7 +20,7 @@
 #include "Render/DecalData.h"
 #include "Render/SkyboxRenderer.h"
 #include "Render/ParticleCurveTexture.h"
-#include "Render/LineBatcher.h"
+#include "Render/NavigationDebugOverlayRenderer.h"
 #include "Text/TextRenderer.h"
 #include "UObject/UObjectIterator.h"
 #include "Render/GPUStats.h"
@@ -1135,7 +1135,8 @@ bool FSceneRenderer::AddViewportPasses(FRenderGraphBuilder& Graph, FRenderer* Re
 		Pass.ReadTextures = { Depth };
 		if (!Graph.AddRasterPass(std::move(Pass), Callbacks.CascadeVisualization)) return false;
 	}
-	if (Options.bShowNavigation && World->LineBatcher)
+	FNavigationDebugOverlayRenderer* NavigationOverlay = Renderer->GetNavigationDebugOverlay();
+	if (Options.bShowNavigation && NavigationOverlay)
 	{
 		FNavigationSystem& Navigation = World->GetNavigationSystem();
 		const ENavMeshDrawMode Mode = Options.NavigationDrawMode;
@@ -1144,22 +1145,36 @@ bool FSceneRenderer::AddViewportPasses(FRenderGraphBuilder& Graph, FRenderer* Re
 		if (Mode != ENavMeshDrawMode::FinalNavMesh && Capture && Capture->HasStage(Mode))
 		{
 			if (!AddOverlayPass(Graph, "NavigationBuildDebug", FinalColor, Depth,
-				[this, Capture, Mode]
+				[this, NavigationOverlay, Capture, Mode]
 				{
-					const auto& Debug = Capture->GetOverlay(Mode);
-					World->LineBatcher->DrawNavigationBuildDebug(
-						Debug, View.ViewProjectionMatrix);
+					NavigationOverlay->DrawNavigationBuildDebug(
+						Capture->GetOverlay(Mode), View.ViewProjectionMatrix);
 				}))
 			{
 				return false;
 			}
 		}
-		else if (const auto* Debug = World->GetNavigationSystem().GetDebugGeometry())
+		else if (const auto* Debug = Navigation.GetDebugGeometry())
 		{
-			if (Debug && !AddOverlayPass(Graph, "Navigation", FinalColor, Depth, [this, Debug]
+			if (!AddOverlayPass(Graph, "Navigation", FinalColor, Depth,
+				[this, NavigationOverlay, Debug]
 				{
-					World->LineBatcher->DrawNavigation(
-						Debug->FaceVertices, Debug->BoundaryVertices, View.ViewProjectionMatrix);
+					NavigationOverlay->DrawNavigation(*Debug, View.ViewProjectionMatrix);
+				}))
+			{
+				return false;
+			}
+		}
+		if (const auto* Path = Navigation.GetPathDebugData())
+		{
+			const uint32 ViewportWidth = Targets.Depth->GetWidth();
+			const uint32 ViewportHeight = Targets.Depth->GetHeight();
+			if (!AddOverlayPass(Graph, "NavigationPath", FinalColor, Depth,
+				[this, NavigationOverlay, Path, ViewportWidth, ViewportHeight,
+					PathWidthPx = Options.NavigationPathWidthPx]
+				{
+					NavigationOverlay->DrawNavigationPath(*Path, View.ViewProjectionMatrix,
+						ViewportWidth, ViewportHeight, PathWidthPx, World->LineBatcher.get());
 				}))
 			{
 				return false;

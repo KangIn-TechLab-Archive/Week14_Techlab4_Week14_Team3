@@ -11,7 +11,10 @@ enum class ECursorMode
 class FMouseCapture final
 {
 public:
-	static bool Update(HWND Window, const RECT& Bounds, bool Enabled);
+	static bool Update(
+		HWND Window, const RECT& Bounds, bool Enabled,
+		bool bRestoreRightPress = false);
+	static void RecordRightPress(HWND Window, POINT ScreenPosition);
 	static void Release(HWND Window = nullptr);
 	static bool IsActive(HWND Window = nullptr);
 	static void Center();
@@ -22,4 +25,7 @@ private:
 	static RECT mBounds;
 	static POINT mRestorePosition;
 	static int mVisibilityAdjustments;
+
+	static HWND mRightPressWindow;
+	static POINT mRightPressPosition;
 };
