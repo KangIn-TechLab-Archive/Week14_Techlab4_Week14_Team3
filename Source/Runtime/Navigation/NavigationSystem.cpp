@@ -11,7 +11,10 @@
 #include "GameFramework/Actor/MyCharacter.h"
 #include "GameFramework/Pawn.h"
 #include "Math/EngineMath.h"
+#include "Math/Box.h"
 #include "Render/Mesh.h"
+#include "Landscape/LandscapeDataAccess.h"
+#include "Landscape/LandscapeHeightfieldCollisionComponent.h"
 
 #include <DetourAlloc.h>
 #include <DetourCommon.h>
@@ -27,6 +30,7 @@
 #include <memory>
 #include <vector>
 #include <utility>
+#include <chrono>
 
 namespace
 {
@@ -47,54 +51,241 @@ namespace
 		return false;
 	}
 
-	bool CollectGeometry(const UWorld& World, Navigation::FRecastGeometry& Out)
+	struct FNavBuildSource
 	{
-		const ULevel* Level = World.GetCurrentLevel();
-		if (!Level)
-			return ReportNavBuildFailure("current level");
+		const FStaticMeshData* StaticLOD0 = nullptr;
+		const ULandscapeHeightfieldCollisionComponent* Landscape = nullptr;
+		FMatrix LocalToWorld = FMatrix::Identity;
+		FMatrix WorldToLocal = FMatrix::Identity;
+		FBox RecastBounds{};
+		float SampleSpacing = 1.0f;
+		bool bMirrored = false;
+	};
 
-		for (AActor* Actor : Level->GetActors())
+	bool IsFiniteMatrix(const FMatrix& Matrix)
+	{
+		for (const auto& Row : Matrix.M)
+		{
+			for (float Value : Row)
+			{
+				if (!std::isfinite(Value))
+					return false;
+			}
+		}
+		return true;
+	}
+
+	bool IsValidBuildBounds(const FBox& Box)
+	{
+		const FVector& Min = Box.Min;
+		const FVector& Max = Box.Max;
+		return std::isfinite(Min.X) && std::isfinite(Min.Y) && std::isfinite(Min.Z) &&
+			std::isfinite(Max.X) && std::isfinite(Max.Y) && std::isfinite(Max.Z) &&
+			Min.X <= Max.X && Min.Y <= Max.Y && Min.Z <= Max.Z;
+	}
+
+	FBox ToRecastBounds(const FBox& WorldBounds)
+	{
+		return {
+			FVector(WorldBounds.Min.X, WorldBounds.Min.Z, -WorldBounds.Max.Y),
+			FVector(WorldBounds.Max.X, WorldBounds.Max.Z, -WorldBounds.Min.Y)
+		};
+	}
+
+	FBox FromRecastBounds(const FBox& RecastBounds)
+	{
+		return {
+			FVector(RecastBounds.Min.X, -RecastBounds.Max.Z, RecastBounds.Min.Y),
+			FVector(RecastBounds.Max.X, -RecastBounds.Min.Z, RecastBounds.Max.Y)
+		};
+	}
+
+	bool CollectComponents(
+		const UWorld& World, const ULevel& Level,
+		TArray<FNavBuildSource>& OutSources, FBox& OutBounds)
+	{
+		const auto AddSource = [&](FNavBuildSource Source, const FBox& LocalBounds)
+			{
+				if (!IsValidBuildBounds(LocalBounds))
+					return;
+
+				Source.RecastBounds =
+					ToRecastBounds(LocalBounds.GetWorldAABB(Source.LocalToWorld));
+				if (!IsValidBuildBounds(Source.RecastBounds))
+					return;
+
+				if (OutSources.IsEmpty())
+					OutBounds = Source.RecastBounds;
+				else
+					OutBounds.Expand(Source.RecastBounds);
+
+				OutSources.Add(std::move(Source));
+			};
+
+		constexpr int64 MaxArrayCount = (std::numeric_limits<int32>::max)();
+
+		for (AActor* Actor : Level.GetActors())
 		{
 			if (!Actor || World.IsPendingDestroy(Actor))
 				continue;
 
 			for (UActorComponent* Component : Actor->GetComponents())
 			{
-				const auto* StaticMesh = Cast<UStaticMeshComponent>(Component);
-				if (!StaticMesh || !StaticMesh->IsRegistered() ||
-					StaticMesh->GetWorld() != &World ||
-					!StaticMesh->bCanEverAffectNavigation ||
-					StaticMesh->IsEditorIcon() ||
-					StaticMesh->IsSimulatingPhysics() ||
-					IsAttachedToPawn(*StaticMesh))
+				if (!Component || !Component->IsRegistered() ||
+					Component->GetWorld() != &World)
 				{
 					continue;
 				}
 
-				const UStaticMesh* Mesh = StaticMesh->GetStaticMesh();
-				if (!Mesh)
+				if (const auto* Static = Cast<UStaticMeshComponent>(Component))
+				{
+					if (!Static->bCanEverAffectNavigation || Static->IsEditorIcon() ||
+						Static->IsSimulatingPhysics() || IsAttachedToPawn(*Static))
+					{
+						continue;
+					}
+
+					const UStaticMesh* Mesh = Static->GetStaticMesh();
+					if (!Mesh)
+						continue;
+
+					const FStaticMeshData& LOD0 = Mesh->GetLODMeshData(0);
+					if (LOD0.Vertices.IsEmpty() || LOD0.Indices.Num() < 3)
+						continue;
+
+					FNavBuildSource Source;
+					Source.StaticLOD0 = &LOD0;
+					Source.LocalToWorld = Static->GetWorldMatrix();
+					if (IsFiniteMatrix(Source.LocalToWorld))
+						AddSource(std::move(Source), LOD0.AABB);
+					continue;
+				}
+
+				const auto* Landscape = Cast<ULandscapeHeightfieldCollisionComponent>(Component);
+				if (!Landscape || Landscape->CollisionHeightData.IsEmpty())
 					continue;
 
-				// LOD 0만 사용한다.
-				const auto Geometry = Navigation::ConvertStaticMesh(
-					Mesh->GetLODMeshData(0), StaticMesh->GetWorldMatrix());
+				const int64 Quads = Landscape->CollisionSizeQuads;
+				const int64 SamplesPerSide = Quads + 1;
+				const int64 SampleCount = SamplesPerSide * SamplesPerSide;
+				const float Spacing = Landscape->CollisionScale();
 
-				constexpr int32 MaxCount = (std::numeric_limits<int32>::max)();
-				if (Geometry.Vertices.Num() > MaxCount - Out.Vertices.Num() ||
-					Geometry.Triangles.Num() > MaxCount - Out.Triangles.Num())
+				if (Quads <= 0 ||
+					SampleCount != Landscape->CollisionHeightData.Num() ||
+					SampleCount > MaxArrayCount / 3 ||
+					Quads * Quads > MaxArrayCount / 6 ||
+					!std::isfinite(Spacing) || Spacing <= 0.0f)
 				{
-					return ReportNavBuildFailure("geometry size");
+					KRS_LOG(Warning, "Navigation: invalid Ladscape samples on {}",
+						Landscape->GetName());
+					continue;
 				}
 
-				const int32 BaseVertex = Out.Vertices.Num() / 3;
-				Out.Vertices.Append(Geometry.Vertices);
-				for (int32 Index : Geometry.Triangles)
-				{
-					Out.Triangles.Add(BaseVertex + Index);
-				}
+				FNavBuildSource Source;
+				Source.Landscape = Landscape;
+				Source.SampleSpacing = Spacing;
+				Source.LocalToWorld = Landscape->GetWorldMatrix();
+				if (!IsFiniteMatrix(Source.LocalToWorld))
+					continue;
+
+				const float Determinant = Source.LocalToWorld.Determinant();
+				if (!std::isfinite(Determinant) || Determinant == 0.0f)
+					continue;
+
+				Source.WorldToLocal = Source.LocalToWorld.Inverse();
+				if (!IsFiniteMatrix(Source.WorldToLocal))
+					continue;
+
+				Source.bMirrored = Determinant < 0.0f;
+
+				const auto [Lowest, Highest] = std::minmax_element(
+					Landscape->CollisionHeightData.begin(),
+					Landscape->CollisionHeightData.end());
+
+				const float Width = static_cast<float>(Quads) * Spacing;
+				const FBox LocalBounds{
+					FVector(0.0f, 0.0f, LandscapeDataAccess::GetLocalHeight(*Lowest)),
+					FVector(Width, Width, LandscapeDataAccess::GetLocalHeight(*Highest))
+				};
+				AddSource(std::move(Source), LocalBounds);
 			}
 		}
-		return !Out.Triangles.IsEmpty() || ReportNavBuildFailure("empty geometry");
+
+		return !OutSources.IsEmpty();
+	}
+
+	Navigation::FRecastGeometry ConvertLandscapeSlice(
+		const FNavBuildSource& Source, const FBox& RasterBounds)
+	{
+		Navigation::FRecastGeometry Out;
+		const auto& Landscape = *Source.Landscape;
+		const int32 Quads = Landscape.CollisionSizeQuads;
+		const int32 SampleStride = Quads + 1;
+		const float Spacing = Source.SampleSpacing;
+		const FBox LocalBounds =
+			FromRecastBounds(RasterBounds).GetWorldAABB(Source.WorldToLocal);
+
+		if (!IsValidBuildBounds(LocalBounds))
+			return Out;
+
+		const auto ClampCell = [Quads](double Cell)
+			{
+				return static_cast<int32>(
+					std::clamp(Cell, 0.0, static_cast<double>(Quads)));
+			};
+
+		const int32 X0 = ClampCell(std::floor(double(LocalBounds.Min.X) / Spacing) - 1);
+		const int32 Y0 = ClampCell(std::floor(double(LocalBounds.Min.Y) / Spacing) - 1);
+		const int32 X1 = ClampCell(std::ceil(double(LocalBounds.Max.X) / Spacing) + 1);
+		const int32 Y1 = ClampCell(std::ceil(double(LocalBounds.Max.Y) / Spacing) + 1);
+
+		if (X0 >= X1 || Y0 >= Y1)
+			return Out;
+
+		const int32 SliceStride = X1 - X0 + 1;
+		Out.Vertices.Reserve(3 * SliceStride * (Y1 - Y0 + 1));
+		Out.Triangles.Reserve(6 * (X1 - X0) * (Y1 - Y0));
+
+		for (int32 Y = Y0; Y <= Y1; ++Y)
+		{
+			for (int32 X = X0; X <= X1; ++X)
+			{
+				const uint16 Raw = Landscape.CollisionHeightData[Y * SampleStride + X];
+				const FVector Local(
+					X * Spacing, Y * Spacing, LandscapeDataAccess::GetLocalHeight(Raw));
+				const FVector P =
+					Navigation::ToRecast(Source.LocalToWorld.TransformPosition(Local));
+
+				Out.Vertices.Add(P.X);
+				Out.Vertices.Add(P.Y);
+				Out.Vertices.Add(P.Z);
+			}
+		}
+
+		const auto AddTriangle = [&](int32 A, int32 B, int32 C)
+			{
+				if (Source.bMirrored)
+					std::swap(B, C);
+
+				Out.Triangles.Add(A);
+				Out.Triangles.Add(B);
+				Out.Triangles.Add(C);
+			};
+
+		for (int32 Y = 0; Y < Y1 - Y0; ++Y)
+		{
+			for (int32 X = 0; X < X1 - X0; ++X)
+			{
+				const int32 I00 = Y * SliceStride + X;
+				const int32 I10 = I00 + 1;
+				const int32 I01 = I00 + SliceStride;
+				const int32 I11 = I01 + 1;
+				AddTriangle(I00, I10, I11);
+				AddTriangle(I00, I11, I01);
+			}
+		}
+
+		return Out;
 	}
 
 	FNavAgentProperties ReadBuildAgent(const ULevel& Level)
@@ -105,7 +296,7 @@ namespace
 		for (AActor* Actor : Level.GetActors())
 		{
 			const auto* Candidate = Cast<ACharacter>(Actor);
-			if (!Candidate || !Candidate->GetCapsuleComponent() || 
+			if (!Candidate || !Candidate->GetCapsuleComponent() ||
 				!Candidate->GetCharacterMovement())
 			{
 				continue;
@@ -161,7 +352,58 @@ namespace
 		return std::abs(Cells - Nearest) < 1e-5f ? Nearest : Cells;
 	}
 
-	bool BuildTile(const Navigation::FRecastGeometry& Geometry,
+	static_assert(sizeof(dtPolyRef) == 8 && sizeof(dtTileRef) == 8);
+
+	struct FNavTileGrid
+	{
+		FVector Origin = FVector::ZeroVector;
+		float Side = 0.0f;
+		int32 CountX = 0;
+		int32 CountY = 0; // Recast Z 방향
+	};
+
+	bool MakeTileGrid(
+		const FBox& Bounds, const FNavBuildSettings& Settings, FNavTileGrid& Out)
+	{
+		if (!IsValidBuildBounds(Bounds) ||
+			Settings.TileSizeCells <= 0 || Settings.TileSizeCells > 2048 ||
+			!std::isfinite(Settings.CellSize) || Settings.CellSize <= 0.0f ||
+			!std::isfinite(Settings.CellHeight) || Settings.CellHeight <= 0.0f)
+		{
+			return false;
+		}
+
+		const float Side = Settings.TileSizeCells * Settings.CellSize;
+		if (!std::isfinite(Side) || Side <= 0.0f)
+			return false;
+
+		const double CountX = std::max(
+			1.0, std::ceil((double(Bounds.Max.X) - Bounds.Min.X) / Side));
+		const double CountY = std::max(
+			1.0, std::ceil((double(Bounds.Max.Z) - Bounds.Min.Z) / Side));
+		constexpr int32 MaxTiles = 1 << DT_TILE_BITS;
+
+		if (CountX > MaxTiles || CountY > MaxTiles || CountX * CountY > MaxTiles)
+			return false;
+
+		Out.Origin = Bounds.Min;
+		Out.Side = Side;
+		Out.CountX = static_cast<int32>(CountX);
+		Out.CountY = static_cast<int32>(CountY);
+		return true;
+	}
+
+	enum class ENavTileBuildResult
+	{
+		Empty,
+		Failed,
+		Built,
+	};
+
+	ENavTileBuildResult BuildTile(
+		const TArray<FNavBuildSource>& Sources,
+		const FNavTileGrid& Grid,
+		int32 TileX, int32 TileY,
 		const FNavAgentProperties& Agent,
 		const FNavBuildSettings& Settings,
 		TArray<uint8>& OutBytes,
@@ -170,6 +412,13 @@ namespace
 		/* 1. 입력 데이터 처리 */
 		// Recast 빌드 설정을 구성하고, 
 		// 에이전트의 높이, 반지름, 단차를 복셀 단위로 바꾼다.
+		const auto Fail = [TileX, TileY](const char* Stage)
+			{
+				KRS_LOG(Warning, "Build Navigation: tile ({}, {}) failed at {}",
+					TileX, TileY, Stage);
+				return ENavTileBuildResult::Failed;
+			};
+
 		rcContext Context(false);
 		rcConfig Config{};
 		Config.cs = Settings.CellSize;
@@ -182,7 +431,7 @@ namespace
 		if (!(Height >= 3 && Height <= 255 && Radius >= 0 && Radius <= 127 &&
 			Climb >= 0 && Climb <= 255))
 		{
-			return ReportNavBuildFailure("agent voxel dimensions");
+			return Fail("agent voxel dimensions");
 		}
 
 		Config.walkableHeight = static_cast<int>(Height);
@@ -196,33 +445,65 @@ namespace
 		Config.detailSampleDist = 6.0f * Config.cs;
 		Config.detailSampleMaxError = Config.ch;
 
-		// 입력 지오메트리의 경계에 높이 여유를 더하고,
-		// 복셀 격자 크기를 검증한다.
-		const float* Vertices = Geometry.Vertices.GetData();
-		const int VertexCount = Geometry.Vertices.Num() / 3;
-		const int* Triangles = Geometry.Triangles.GetData();
-		const int TriangleCount = Geometry.Triangles.Num() / 3;
+		Config.tileSize = Settings.TileSizeCells;
+		Config.borderSize = Config.walkableRadius + 3;
+		Config.width = Config.tileSize + 2 * Config.borderSize;
+		Config.height = Config.width;
 
-		rcCalcBounds(Vertices, VertexCount, Config.bmin, Config.bmax);
-		// 바닥 복셀이 잘리지 않도록 아래로 한 셀,
-		// 위로는 에이전트 높이와 추가 두 셀만큼 확장한다.
-		Config.bmin[1] -= Config.ch;
-		Config.bmax[1] += (Config.walkableHeight + 2) * Config.ch;
+		const double Side = Grid.Side;
+		const float Pad = Config.borderSize * Config.cs;
+		const float MinX = static_cast<float>(Grid.Origin.X + TileX * Side);
+		const float MaxX = static_cast<float>(Grid.Origin.X + (TileX + 1) * Side);
+		const float MinZ = static_cast<float>(Grid.Origin.Z + TileY * Side);
+		const float MaxZ = static_cast<float>(Grid.Origin.Z + (TileY + 1) * Side);
 
-		const float GridX = (Config.bmax[0] - Config.bmin[0]) / Config.cs;
-		const float GridZ = (Config.bmax[2] - Config.bmin[2]) / Config.cs;
-		const float GridY = (Config.bmax[1] - Config.bmin[1]) / Config.ch;
+		Config.bmin[0] = MinX - Pad;
+		Config.bmax[0] = MaxX + Pad;
+		Config.bmin[2] = MinZ - Pad;
+		Config.bmax[2] = MaxZ + Pad;
 
-		constexpr float MaxGridAxis = 2048.0f;
-		if (!(GridX >= 1 && GridX <= MaxGridAxis &&
-			GridZ >= 1 && GridZ <= MaxGridAxis &&
-			GridY > 0 && GridY < RC_SPAN_MAX_HEIGHT))
+		if (!(Config.width <= 2048 && MinX < MaxX && MinZ < MaxZ &&
+			std::isfinite(Config.bmin[0]) && std::isfinite(Config.bmax[0]) &&
+			std::isfinite(Config.bmin[2]) && std::isfinite(Config.bmax[2])))
 		{
-			return ReportNavBuildFailure("voxel bounds");
+			return Fail("tile bounds");
 		}
 
-		rcCalcGridSize(Config.bmin, Config.bmax, Config.cs,
-			&Config.width, &Config.height);
+		TArray<const FNavBuildSource*> TileSources;
+		float InputMinY = std::numeric_limits<float>::infinity();
+		float InputMaxY = -InputMinY;
+
+		for (const FNavBuildSource& Source : Sources)
+		{
+			const FBox& Bounds = Source.RecastBounds;
+			if (Bounds.Max.X < Config.bmin[0] || Bounds.Min.X > Config.bmax[0] ||
+				Bounds.Max.Z < Config.bmin[2] || Bounds.Min.Z > Config.bmax[2])
+			{
+				continue;
+			}
+
+			TileSources.Add(&Source);
+			InputMinY = std::min(InputMinY, Bounds.Min.Y);
+			InputMaxY = std::max(InputMaxY, Bounds.Max.Y);
+		}
+
+		if (TileSources.IsEmpty())
+			return ENavTileBuildResult::Empty;
+
+		const double BottomCell = std::floor(double(InputMinY) / Config.ch) - 1;
+		const double TopCell =
+			std::ceil(double(InputMaxY) / Config.ch) + Config.walkableHeight + 2;
+		Config.bmin[1] = static_cast<float>(BottomCell * Config.ch);
+		Config.bmax[1] = static_cast<float>(TopCell * Config.ch);
+
+		const float GridY = (Config.bmax[1] - Config.bmin[1]) / Config.ch;
+		if (!(GridY > 0.0f && GridY < RC_SPAN_MAX_HEIGHT))
+			return Fail("vertical voxel bounds");
+
+		const FBox RasterBounds{
+			FVector(Config.bmin[0], Config.bmin[1], Config.bmin[2]),
+			FVector(Config.bmax[0], Config.bmax[1], Config.bmax[2])
+		};
 
 		/* 2. 지오메트리 복셀화 */
 		// 경사 기준으로 보행 가능 면을 표시하고,
@@ -234,25 +515,37 @@ namespace
 			&Context, *Solid, Config.width, Config.height,
 			Config.bmin, Config.bmax, Config.cs, Config.ch))
 		{
-			return ReportNavBuildFailure("heightfield");
+			return Fail("heightfield");
 		}
 
-		std::vector<unsigned char> Areas(TriangleCount, RC_NULL_AREA);
-		rcMarkWalkableTriangles(&Context,
-			Config.walkableSlopeAngle,
-			Vertices, VertexCount,
-			Triangles, TriangleCount,
-			Areas.data());
-
-		if (!rcRasterizeTriangles(&Context,
-			Vertices, VertexCount,
-			Triangles,
-			Areas.data(), TriangleCount,
-			*Solid, Config.walkableClimb))
+		std::vector<unsigned char> Areas;
+		for (const FNavBuildSource* Source : TileSources)
 		{
-			return ReportNavBuildFailure("rasterization");
+			const auto Geometry = Source->Landscape
+				? ConvertLandscapeSlice(*Source, RasterBounds)
+				: Navigation::ConvertStaticMesh(*Source->StaticLOD0, Source->LocalToWorld);
+
+			const int VertexCount = Geometry.Vertices.Num() / 3;
+			const int TriangleCount = Geometry.Triangles.Num() / 3;
+			if (TriangleCount == 0)
+				continue;
+
+			Areas.assign(TriangleCount, RC_NULL_AREA);
+			rcMarkWalkableTriangles(&Context, Config.walkableSlopeAngle,
+				Geometry.Vertices.GetData(), VertexCount,
+				Geometry.Triangles.GetData(), TriangleCount, Areas.data());
+
+			if (!rcRasterizeTriangles(&Context,
+				Geometry.Vertices.GetData(), VertexCount,
+				Geometry.Triangles.GetData(), Areas.data(), TriangleCount,
+				*Solid, Config.walkableClimb))
+			{
+				return Fail("rasterization");
+			}
 		}
-		if (Debug) Debug->CaptureBeforeFilter(*Solid);
+
+		if (Debug)
+			Debug->CaptureBeforeFilter(*Solid);
 
 		/* 3. 보행 불가능 영역 제거 */
 		// 단차가 크거나 천장이 낮은 구간을 걸러낸다.
@@ -261,7 +554,8 @@ namespace
 			Config.walkableHeight, Config.walkableClimb, *Solid);
 		rcFilterWalkableLowHeightSpans(&Context, Config.walkableHeight, *Solid);
 		if (Debug) Debug->CaptureFiltered(*Solid);
-
+		if (rcGetHeightFieldSpanCount(&Context, *Solid) == 0)
+			return ENavTileBuildResult::Empty;
 
 		/* 4. 보행 공간 및 연결 관계 생성 */
 		std::unique_ptr<rcCompactHeightfield, decltype(&rcFreeCompactHeightfield)>
@@ -270,13 +564,13 @@ namespace
 		if (!Compact || !rcBuildCompactHeightfield(&Context,
 			Config.walkableHeight, Config.walkableClimb, *Solid, *Compact))
 		{
-			return ReportNavBuildFailure("compact heightfield");
+			return Fail("compact heightfield");
 		}
 		Solid.reset();
 
 		/* 5. 에이전트 반지름에 따른 보행 영역 침식 */
 		if (!rcErodeWalkableArea(&Context, Config.walkableRadius, *Compact))
-			return ReportNavBuildFailure("agent radius erosion");
+			return Fail("agent radius erosion");
 
 		// 거리장을 계산해 남은 보행 영역을 여러 구역으로 나누고,
 		// 작은 구역을 정리한다.
@@ -285,7 +579,7 @@ namespace
 				Config.minRegionArea, Config.mergeRegionArea))
 		{
 			if (Debug) Debug->CaptureCompact(*Compact, false);
-			return ReportNavBuildFailure("walkable regions");
+			return Fail("walkable regions");
 		}
 		if (Debug) Debug->CaptureCompact(*Compact, true);
 
@@ -295,9 +589,11 @@ namespace
 		if (!Contours || !rcBuildContours(&Context, *Compact,
 			Config.maxSimplificationError, Config.maxEdgeLen, *Contours))
 		{
-			return ReportNavBuildFailure("contours");
+			return Fail("contours");
 		}
 		if (Debug) Debug->CaptureContours(*Contours);
+		if (Contours->nconts == 0)
+			return ENavTileBuildResult::Empty;
 
 		/* 7. Navigation Polygon 생성 */
 		// Contour 내부를 삼각형으로 분할하고,
@@ -307,9 +603,13 @@ namespace
 		if (!Polys || !rcBuildPolyMesh(&Context, *Contours, Config.maxVertsPerPoly, *Polys) ||
 			Polys->npolys == 0 || Polys->nverts >= 0xffff)
 		{
-			return ReportNavBuildFailure("polygon mesh");
+			return Fail("polygon mesh");
 		}
 		if (Debug) Debug->CapturePolygonMesh(*Polys);
+		if (Polys->npolys == 0)
+			return ENavTileBuildResult::Empty;
+		if (Polys->nverts >= 0xffff || Polys->npolys > 0x7fff)
+			return Fail("polygon mesh capacity");
 
 		/* 8. 표면 높이 정밀화 */
 		std::unique_ptr<rcPolyMeshDetail, decltype(&rcFreePolyMeshDetail)>
@@ -317,7 +617,7 @@ namespace
 		if (!Detail || !rcBuildPolyMeshDetail(&Context, *Polys, *Compact,
 			Config.detailSampleDist, Config.detailSampleMaxError, *Detail))
 		{
-			return ReportNavBuildFailure("detail mesh");
+			return Fail("detail mesh");
 		}
 
 		// 단일 보행 영역. Detour 기본 필터가 통과할 수 있도록 플래그를 설정한다.
@@ -339,6 +639,9 @@ namespace
 		Params.detailVertsCount = Detail->nverts;
 		Params.detailTris = Detail->tris;
 		Params.detailTriCount = Detail->ntris;
+		Params.tileX = TileX;
+		Params.tileY = TileY;
+		Params.tileLayer = 0;
 		Params.walkableHeight = Agent.AgentHeight;
 		Params.walkableRadius = Agent.AgentRadius;
 		Params.walkableClimb = Agent.MaxStepHeight;
@@ -355,69 +658,11 @@ namespace
 		const bool bCreated = dtCreateNavMeshData(&Params, &RawBytes, &ByteCount);
 		std::unique_ptr<uint8, decltype(&dtFree)> Bytes(RawBytes, &dtFree);
 		if (!bCreated || !Bytes || ByteCount <= 0)
-			return ReportNavBuildFailure("Detour tile creation");
+			return Fail("Detour tile creation");
 
 		OutBytes.SetNum(ByteCount);
 		std::memcpy(OutBytes.GetData(), Bytes.get(), ByteCount);
-		return true;
-	}
-
-	void BuildDebugGeometry(const dtMeshTile& Tile, FNavMeshDebugGeometry& Out)
-	{
-		const auto ToWorld = [](const float* P)
-			{
-				return Navigation::FromRecast(FVector(P[0], P[1], P[2]));
-			};
-
-		for (int PolyIndex = 0; PolyIndex < Tile.header->detailMeshCount; ++PolyIndex)
-		{
-			const dtPoly& Poly = Tile.polys[PolyIndex];
-			const dtPolyDetail& Detail = Tile.detailMeshes[PolyIndex];
-
-			for (int TriIndex = 0; TriIndex < Detail.triCount; ++TriIndex)
-			{
-				const unsigned char* Tri = Tile.detailTris + 4 * (Detail.triBase + TriIndex);
-				const float* Positions[3];
-
-				for (int Corner = 0; Corner < 3; ++Corner)
-				{
-					const int Index = Tri[Corner];
-					Positions[Corner] = Index < Poly.vertCount
-						? Tile.verts + 3 * Poly.verts[Index]
-						: Tile.detailVerts + 3 * (Detail.vertBase + Index - Poly.vertCount);
-
-					Out.FaceVertices.Add(ToWorld(Positions[Corner]));
-				}
-
-				for (int Edge = 0; Edge < 3; ++Edge)
-				{
-					if (!(dtGetDetailTriEdgeFlags(Tri[3], Edge) & DT_DETAIL_EDGE_BOUNDARY))
-						continue;
-
-					const float* A = Positions[Edge];
-					const float* B = Positions[(Edge + 1) % 3];
-
-					for (int Side = 0; Side < Poly.vertCount; ++Side)
-					{
-						if (Poly.neis[Side] != 0)
-							continue;
-
-						const float* Start = Tile.verts + 3 * Poly.verts[Side];
-						const float* End = Tile.verts + 3 * Poly.verts[(Side + 1) % Poly.vertCount];
-
-						constexpr float EdgeToleranceSquared = 1e-6f;
-						float T = 0.0f;
-						if (dtDistancePtSegSqr2D(A, Start, End, T) <= EdgeToleranceSquared &&
-							dtDistancePtSegSqr2D(B, Start, End, T) <= EdgeToleranceSquared)
-						{
-							Out.BoundaryVertices.Add(ToWorld(A));
-							Out.BoundaryVertices.Add(ToWorld(B));
-							break;
-						}
-					}
-				}
-			}
-		}
+		return ENavTileBuildResult::Built;
 	}
 
 	ARecastNavMesh* FindPersistentNavData(const UWorld& World)
@@ -514,41 +759,91 @@ bool FNavigationSystem::BuildNavigation(UWorld& World, bool bCaptureBuildDebug)
 	if (!Level || Level != World.GetPersistentLevel())
 		return ReportNavBuildFailure("persistent level");
 
-	TUniquePtr<FNavMeshBuildDebugData> Capture;
-	if (bCaptureBuildDebug && World.GetWorldType() == EWorldType::Editor)
-		Capture = MakeUnique<FNavMeshBuildDebugData>();
-
+	const auto Start = std::chrono::steady_clock::now();
 	ARecastNavMesh* ExistingNavMesh = FindPersistentNavData(World);
-	Navigation::FRecastGeometry Geometry;
-	TArray<uint8> TileBytes;
 
-	ARecastNavMesh* InstalledNavMesh = nullptr;
-	if (CollectGeometry(World, Geometry) &&
-		BuildTile(Geometry, ReadBuildAgent(*Level), {}, TileBytes, Capture.get()))
+	TUniquePtr<FNavMeshBuildDebugData> Capture;
+	const bool bCapture =
+		bCaptureBuildDebug && World.GetWorldType() == EWorldType::Editor;
+
+	const auto FailBuild = [&]()
+		{
+			if (ExistingNavMesh)
+				ExistingNavMesh->ClearNavMeshData();
+
+			ResetNavigation();
+			BuildDebugData = std::move(Capture);
+			return false;
+		};
+
+	TArray<FNavBuildSource> Sources;
+	FBox Bounds{};
+	if (!CollectComponents(World, *Level, Sources, Bounds))
 	{
-		InstalledNavMesh = ARecastNavMesh::InstallBakedTile(
-			World, ExistingNavMesh, std::move(TileBytes));
+		ReportNavBuildFailure("empty geometry");
+		return FailBuild();
 	}
 
-	if (!InstalledNavMesh)
-	{
-		// 실패 후 씬을 저장해도 이전 베이크가 기록되지 않게 한다.
-		if (ExistingNavMesh)
-			ExistingNavMesh->ClearNavMeshData();
+	FNavMeshBake Bake;
+	Bake.Agent = ReadBuildAgent(*Level);
 
-		ResetNavigation();
-		BuildDebugData = std::move(Capture);
-		return false;
+	FNavTileGrid Grid;
+	if (!MakeTileGrid(Bounds, Bake.Settings, Grid))
+	{
+		ReportNavBuildFailure("tile grid");
+		return FailBuild();
+	}
+	Bake.Origin = Grid.Origin;
+
+	for (int32 TileY = 0; TileY < Grid.CountY; ++TileY)
+	{
+		for (int32 TileX = 0; TileX < Grid.CountX; ++TileX)
+		{
+			TUniquePtr<FNavMeshBuildDebugData> TileCapture;
+			if (bCapture && !Capture)
+				TileCapture = MakeUnique<FNavMeshBuildDebugData>();
+
+			TArray<uint8> Bytes;
+			const auto Result = BuildTile(
+				Sources, Grid, TileX, TileY, Bake.Agent, Bake.Settings,
+				Bytes, TileCapture.get());
+
+			if (Result == ENavTileBuildResult::Empty)
+				continue;
+
+			if (TileCapture)
+				Capture = std::move(TileCapture);
+
+			if (Result == ENavTileBuildResult::Failed)
+				return FailBuild();
+
+			Bake.Tiles.Add(std::move(Bytes));
+		}
 	}
 
-	MainNavData = InstalledNavMesh;
+	if (Bake.Tiles.IsEmpty())
+	{
+		ReportNavBuildFailure("no walkable tiles");
+		return FailBuild();
+	}
+
+	const int32 TileCount = Bake.Tiles.Num();
+	ARecastNavMesh* Installed = ARecastNavMesh::InstallBakedNavMesh(
+		World, ExistingNavMesh, std::move(Bake));
+	if (!Installed)
+	{
+		ReportNavBuildFailure("Detour installation");
+		return FailBuild();
+	}
+
+	MainNavData = Installed;
 	++NavMeshVersion;
 	BuildDebugData = std::move(Capture);
 
-	KRS_LOG(Info, "Build Navigation: {} input triangles, {} detail triangles, version {}",
-		Geometry.Triangles.Num() / 3,
-		MainNavData->GetDebugGeometry()->FaceVertices.Num() / 3, 
-		NavMeshVersion);
+	const double Seconds = std::chrono::duration<double>(
+		std::chrono::steady_clock::now() - Start).count();
+	KRS_LOG(Info, "Build Navigation: {} tiles on {} x {} grid, {} seconds, version {}",
+		TileCount, Grid.CountX, Grid.CountY, Seconds, NavMeshVersion);
 
 	return true;
 }
@@ -556,7 +851,7 @@ bool FNavigationSystem::BuildNavigation(UWorld& World, bool bCaptureBuildDebug)
 void FNavigationSystem::RestoreNavigation(const UWorld& World)
 {
 	ARecastNavMesh* NavMesh = FindPersistentNavData(World);
-	if (!NavMesh || !NavMesh->InitializeFromStoredTile())
+	if (!NavMesh || !NavMesh->InitializeFromStoredBake())
 	{
 		ResetNavigation();
 		return;
@@ -612,15 +907,14 @@ FPathFindingResult FNavigationSystem::FindPath(
 		return Result;
 	}
 
-	const dtMeshTile* Tile = Query->getAttachedNavMesh()->getTileAt(0, 0, 0);
-	if (!Tile || !Tile->header)
+	const FNavMeshBake* Bake = MainNavData->GetBake();
+	if (!Bake)
 		return Result;
 
-	const dtMeshHeader& Header = *Tile->header;
-	const float CellSize = 1.0f / Header.bvQuantFactor;
-	const float Horizontal = Header.walkableRadius + 2.0f * CellSize;
+	const float Horizontal =
+		Bake->Agent.AgentRadius + 2.0f * Bake->Settings.CellSize;
 	const float Vertical =
-		Header.walkableClimb + 2.0f * FNavBuildSettings{}.CellHeight;
+		Bake->Agent.MaxStepHeight + 2.0f * Bake->Settings.CellHeight;
 
 	if (!std::isfinite(Horizontal) || !std::isfinite(Vertical))
 		return Result;

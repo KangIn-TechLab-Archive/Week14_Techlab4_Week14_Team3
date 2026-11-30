@@ -24,6 +24,15 @@ struct FNavBuildSettings
 {
 	float CellSize = 0.10f;
 	float CellHeight = 0.025f;
+	int32 TileSizeCells = 128;
+};
+
+struct FNavMeshBake
+{
+	FVector Origin = FVector::ZeroVector; // Recast 좌표계
+	FNavBuildSettings Settings;
+	FNavAgentProperties Agent;
+	TArray<TArray<uint8>> Tiles;
 };
 
 struct FNavMeshDebugGeometry

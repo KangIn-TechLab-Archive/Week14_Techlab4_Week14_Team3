@@ -8,6 +8,7 @@ class FNavigationSystem;
 class UWorld;
 class dtNavMeshQuery;
 struct FNavMeshData;
+struct FNavMeshBake;
 struct FNavMeshDebugGeometry;
 
 UCLASS()
@@ -28,11 +29,12 @@ public:
 private:
 	friend class FNavigationSystem;
 
-	static ARecastNavMesh* InstallBakedTile(
-		UWorld& World, ARecastNavMesh* ExistingNavMesh, TArray<uint8> TileBytes);
+	static ARecastNavMesh* InstallBakedNavMesh(
+		UWorld& World, ARecastNavMesh* ExistingNavMesh, FNavMeshBake Bake);
 
-	static TUniquePtr<FNavMeshData> CreateNavMeshData(TArray<uint8> TileBytes);
-	bool InitializeFromStoredTile();
+	static TUniquePtr<FNavMeshData> CreateNavMeshData(FNavMeshBake Bake);
+	bool InitializeFromStoredBake();
+	const FNavMeshBake* GetBake() const;
 
 	void ClearNavMeshData();
 

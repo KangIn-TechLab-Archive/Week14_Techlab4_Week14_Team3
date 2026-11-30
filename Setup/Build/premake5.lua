@@ -312,6 +312,7 @@ project "KurisuEngine"
 	location (ProjectRoot .. "/Build/Projects")
 	kind     "StaticLib"
 	CommonSettings()
+	defines { "DT_POLYREF64=1" }
 	ConfigurePhysX(false)
 
 	pchheader "EnginePCH.h"

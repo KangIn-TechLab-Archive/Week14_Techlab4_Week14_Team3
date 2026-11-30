@@ -16,10 +16,13 @@
 #include <limits>
 #include <memory>
 #include <utility>
+#include <algorithm>
+#include <unordered_set>
 
 namespace
 {
-	constexpr int32 CurrentNavMeshDataVersion = 1;
+	constexpr int32 CurrentNavMeshDataVersion = 2;
+	constexpr int32 MaxBakedTiles = 1 << DT_TILE_BITS;
 	constexpr size_t MaxTileBytes = (std::numeric_limits<int32>::max)() / 2;
 
 	FString EncodeTile(const TArray<uint8>& Bytes)
@@ -92,7 +95,7 @@ namespace
 		const auto Header = ReadTileValue<dtMeshHeader>(Bytes.GetData());
 		if (Header.magic != DT_NAVMESH_MAGIC ||
 			Header.version != DT_NAVMESH_VERSION ||
-			Header.x != 0 || Header.y != 0 || Header.layer != 0 ||
+			Header.x < 0 || Header.y < 0 || Header.layer != 0 ||
 			Header.polyCount <= 0 || Header.polyCount > 0x7fff ||
 			Header.vertCount < 3 || Header.vertCount >= 0xffff ||
 			Header.maxLinkCount <= 0 ||
@@ -221,6 +224,81 @@ namespace
 		return true;
 	}
 
+	bool ValidateBakeSettings(const FNavMeshBake& Bake)
+	{
+		const auto& Settings = Bake.Settings;
+		const auto& Agent = Bake.Agent;
+		const float Side = Settings.TileSizeCells * Settings.CellSize;
+
+		return std::isfinite(Bake.Origin.X) &&
+			std::isfinite(Bake.Origin.Y) && std::isfinite(Bake.Origin.Z) &&
+			Settings.TileSizeCells > 0 && Settings.TileSizeCells <= 2048 &&
+			std::isfinite(Settings.CellSize) && Settings.CellSize > 0.0f &&
+			std::isfinite(Settings.CellHeight) && Settings.CellHeight > 0.0f &&
+			std::isfinite(Side) && Side > 0.0f &&
+			std::isfinite(Agent.AgentRadius) && Agent.AgentRadius >= 0.0f &&
+			std::isfinite(Agent.AgentHeight) && Agent.AgentHeight > 0.0f &&
+			std::isfinite(Agent.MaxStepHeight) && Agent.MaxStepHeight >= 0.0f &&
+			Agent.WalkbleFloorAngle >= 0.0f && Agent.WalkbleFloorAngle < 90.0f;
+	}
+
+	bool SerializeBake(FStructuredArchive::FRecord Record, FNavMeshBake& Bake)
+	{
+		const bool bLoading = Record.GetUnderlyingArchive().IsLoading();
+		auto& Settings = Bake.Settings;
+		auto& Agent = Bake.Agent;
+
+		const auto Field = [&Record](const char* Name, auto& Value)
+			{
+				if (auto Slot = Record.TryEnterField(Name, true))
+				{
+					Slot.GetValue() << Value;
+					return true;
+				}
+				return false;
+			};
+
+		if (!Field("OriginX", Bake.Origin.X) ||
+			!Field("OriginY", Bake.Origin.Y) ||
+			!Field("OriginZ", Bake.Origin.Z) ||
+			!Field("CellSize", Settings.CellSize) ||
+			!Field("CellHeight", Settings.CellHeight) ||
+			!Field("TileSizeCells", Settings.TileSizeCells) ||
+			!Field("AgentRadius", Agent.AgentRadius) ||
+			!Field("AgentHeight", Agent.AgentHeight) ||
+			!Field("WalkableFloorAngle", Agent.WalkbleFloorAngle) ||
+			!Field("MaxStepHeight", Agent.MaxStepHeight))
+		{
+			return false;
+		}
+
+		int32 Count = bLoading ? 0 : Bake.Tiles.Num();
+		auto Tiles = Record.EnterArray("Tiles", Count);
+		if (Count <= 0 || Count > MaxBakedTiles)
+			return false;
+
+		if (bLoading)
+			Bake.Tiles.Reserve(Count);
+
+		bool bValid = true;
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			FString Encoded = bLoading ? FString{} : EncodeTile(Bake.Tiles[Index]);
+			Tiles.EnterElement() << Encoded;
+
+			if (bLoading)
+			{
+				TArray<uint8> Bytes;
+				if (DecodeTile(Encoded, Bytes))
+					Bake.Tiles.Add(std::move(Bytes));
+				else
+					bValid = false;
+			}
+		}
+
+		return bValid;
+	}
+
 	void BuildDebugGeometry(const dtMeshTile& Tile, FNavMeshDebugGeometry& Out)
 	{
 		const auto ToWorld = [](const float* P)
@@ -258,8 +336,28 @@ namespace
 
 					for (int Side = 0; Side < Poly.vertCount; ++Side)
 					{
-						if (Poly.neis[Side] != 0)
+						const unsigned short Neighbor = Poly.neis[Side];
+						if (Neighbor != 0 && (Neighbor & DT_EXT_LINK) == 0)
 							continue;
+
+						if ((Neighbor & DT_EXT_LINK) != 0)
+						{
+							bool bHasLink = false;
+							for (unsigned int LinkIndex = Poly.firstLink;
+								LinkIndex != DT_NULL_LINK;
+								LinkIndex = Tile.links[LinkIndex].next)
+							{
+								const dtLink& Link = Tile.links[LinkIndex];
+								if (Link.edge == Side && Link.ref != 0)
+								{
+									bHasLink = true;
+									break;
+								}
+							}
+
+							if (bHasLink)
+								continue;
+						}
 
 						const float* Start = Tile.verts + 3 * Poly.verts[Side];
 						const float* End = Tile.verts + 3 * Poly.verts[(Side + 1) % Poly.vertCount];
@@ -282,7 +380,7 @@ namespace
 
 struct FNavMeshData
 {
-	TArray<uint8> NavMeshTileData;
+	FNavMeshBake Bake;
 	FNavMeshDebugGeometry Debug;
 
 	std::unique_ptr<dtNavMesh, decltype(&dtFreeNavMesh)>
@@ -300,43 +398,92 @@ void ARecastNavMesh::Serialize(FStructuredArchive::FRecord Record)
 {
 	Super::Serialize(Record);
 
-	FArchive& Ar = Record.GetUnderlyingArchive();
-	const bool bWriteTile = Ar.IsSaving() && RecastNavMeshImpl &&
-		!RecastNavMeshImpl->NavMeshTileData.IsEmpty();
+	const bool bLoading = Record.GetUnderlyingArchive().IsLoading();
+	const bool bWrite = !bLoading && RecastNavMeshImpl &&
+		!RecastNavMeshImpl->Bake.Tiles.IsEmpty();
 
-	int32 Version = bWriteTile ? CurrentNavMeshDataVersion : 0;
-	FString Encoded = bWriteTile ? EncodeTile(RecastNavMeshImpl->NavMeshTileData) : FString{};
-
-	if (auto Field = Record.TryEnterField("NavMeshDataVersion", bWriteTile))
+	int32 Version = bWrite ? CurrentNavMeshDataVersion : 0;
+	if (auto Field = Record.TryEnterField("NavMeshDataVersion", bWrite))
 		Field.GetValue() << Version;
-	if (auto Field = Record.TryEnterField("NavMeshTileData", bWriteTile))
-		Field.GetValue() << Encoded;
 
-	if (!Ar.IsLoading())
+	if (bLoading)
+		RecastNavMeshImpl.reset();
+
+	if (Version == 0)
 		return;
 
-	RecastNavMeshImpl.reset();
-	if (Version == 0 && Encoded.empty())
-		return;
-
-	TArray<uint8> TileBytes;
-	if (Version != CurrentNavMeshDataVersion || !DecodeTile(Encoded, TileBytes))
+	if (Version != CurrentNavMeshDataVersion)
 	{
-		KRS_LOG(Warning, "Navigation: ignored invalid or unsupported bake on {}", GetName());
+		KRS_LOG(Warning, "Navigation: bake version {} on {} requires a rebuild",
+			Version, GetName());
 		return;
 	}
 
-	// 씬 로드 또는 월드 복제가 끝난 뒤 Detour를 초기화한다.
-	RecastNavMeshImpl = MakeUnique<FNavMeshData>();
-	RecastNavMeshImpl->NavMeshTileData = std::move(TileBytes);
+	auto Payload = Record.TryEnterField("NavMeshTiledData", bWrite);
+	if (!Payload)
+	{
+		KRS_LOG(Warning, "Navigation: missing tiled bake on {}", GetName());
+		return;
+	}
+
+	if (!bLoading)
+	{
+		SerializeBake(Payload.GetValue().EnterRecord(), RecastNavMeshImpl->Bake);
+		return;
+	}
+
+	auto Data = MakeUnique<FNavMeshData>();
+	if (!SerializeBake(Payload.GetValue().EnterRecord(), Data->Bake))
+	{
+		KRS_LOG(Warning, "Navigation: invalid tiled bake on {}", GetName());
+		return;
+	}
+
+	// 기존 씬 로드·PIE 복제 훅에서 런타임 Detour를 생성합니다.
+	RecastNavMeshImpl = std::move(Data);
 }
 
-TUniquePtr<FNavMeshData> ARecastNavMesh::CreateNavMeshData(TArray<uint8> TileBytes)
+TUniquePtr<FNavMeshData> ARecastNavMesh::CreateNavMeshData(FNavMeshBake Bake)
 {
-	if (!ValidateTile(TileBytes))
+	if (!ValidateBakeSettings(Bake) ||
+		Bake.Tiles.IsEmpty() || Bake.Tiles.Num() > MaxBakedTiles)
 	{
-		KRS_LOG(Warning, "Navigation: rejected invalid Detour tile");
 		return nullptr;
+	}
+
+	const float Side = Bake.Settings.TileSizeCells * Bake.Settings.CellSize;
+	const double Tolerance = Bake.Settings.CellSize * 0.25;
+	int32 MaxPolys = 0;
+	std::unordered_set<uint64> Coordinates;
+	Coordinates.reserve(Bake.Tiles.Num());
+
+	for (const TArray<uint8>& Bytes : Bake.Tiles)
+	{
+		if (!ValidateTile(Bytes))
+		{
+			KRS_LOG(Warning, "Navigation: rejected invalid Detour tile");
+			return nullptr;
+		}
+
+		const auto Header = ReadTileValue<dtMeshHeader>(Bytes.GetData());
+		const uint64 Key =
+			(static_cast<uint64>(static_cast<uint32>(Header.x)) << 32) |
+			static_cast<uint32>(Header.y);
+
+		const double X = Bake.Origin.X + Header.x * double(Side);
+		const double Z = Bake.Origin.Z + Header.y * double(Side);
+		if (std::abs(Header.bmin[0] - X) > Tolerance ||
+			std::abs(Header.bmin[2] - Z) > Tolerance ||
+			std::abs(Header.bmax[0] - (X + Side)) > Tolerance ||
+			std::abs(Header.bmax[2] - (Z + Side)) > Tolerance ||
+			!Coordinates.insert(Key).second)
+		{
+			KRS_LOG(Warning, "Navigation: invalid or duplicate tile ({}, {})",
+				Header.x, Header.y);
+			return nullptr;
+		}
+
+		MaxPolys = std::max(MaxPolys, Header.polyCount);
 	}
 
 	auto Data = MakeUnique<FNavMeshData>();
@@ -345,44 +492,65 @@ TUniquePtr<FNavMeshData> ARecastNavMesh::CreateNavMeshData(TArray<uint8> TileByt
 	if (!Data->Mesh || !Data->Query)
 		return nullptr;
 
-	// Detour가 런타임 링크를 쓰는 버퍼. 저장용 원본과 독립적이다.
-	std::unique_ptr<uint8, decltype(&dtFree)> TileMemory(
-		static_cast<uint8*>(dtAlloc(TileBytes.Num(), DT_ALLOC_PERM)), &dtFree);
-	if (!TileMemory)
+	dtNavMeshParams Params{};
+	Params.orig[0] = Bake.Origin.X;
+	Params.orig[1] = Bake.Origin.Y;
+	Params.orig[2] = Bake.Origin.Z;
+	Params.tileWidth = Side;
+	Params.tileHeight = Side;
+	Params.maxTiles = Bake.Tiles.Num();
+	Params.maxPolys = MaxPolys;
+
+	if (dtStatusFailed(Data->Mesh->init(&Params)))
 		return nullptr;
 
-	std::memcpy(TileMemory.get(), TileBytes.GetData(), TileBytes.Num());
-	if (dtStatusFailed(Data->Mesh->init(
-		TileMemory.get(), TileBytes.Num(), DT_TILE_FREE_DATA)))
+	for (const TArray<uint8>& Bytes : Bake.Tiles)
 	{
-		return nullptr;
-	}
+		std::unique_ptr<uint8, decltype(&dtFree)> RuntimeBytes(
+			static_cast<uint8*>(dtAlloc(Bytes.Num(), DT_ALLOC_PERM)), &dtFree);
+		if (!RuntimeBytes)
+			return nullptr;
 
-	TileMemory.release();
+		std::memcpy(RuntimeBytes.get(), Bytes.GetData(), Bytes.Num());
+		if (dtStatusFailed(Data->Mesh->addTile(
+			RuntimeBytes.get(), Bytes.Num(), DT_TILE_FREE_DATA, 0, nullptr)))
+		{
+			const auto Header = ReadTileValue<dtMeshHeader>(Bytes.GetData());
+			KRS_LOG(Warning, "Navigation: Detour rejected tile ({}, {})",
+				Header.x, Header.y);
+			return nullptr;
+		}
+		RuntimeBytes.release();
+	}
 
 	if (dtStatusFailed(Data->Query->init(Data->Mesh.get(), 2048)))
 		return nullptr;
 
-	const dtMeshTile* Tile = Data->Mesh->getTileAt(0, 0, 0);
-	if (!Tile || !Tile->header)
-		return nullptr;
+	const dtNavMesh& Mesh = *Data->Mesh;
+	for (int Index = 0; Index < Mesh.getMaxTiles(); ++Index)
+	{
+		const dtMeshTile* Tile = Mesh.getTile(Index);
+		if (Tile && Tile->header)
+			BuildDebugGeometry(*Tile, Data->Debug);
+	}
 
-	BuildDebugGeometry(*Tile, Data->Debug);
 	if (Data->Debug.FaceVertices.IsEmpty())
 		return nullptr;
 
-	Data->NavMeshTileData = std::move(TileBytes);
+	KRS_LOG(Info, "Navigation: registered {} tiles, max {} polygons per tile",
+		Bake.Tiles.Num(), MaxPolys);
+
+	Data->Bake = std::move(Bake);
 	return Data;
 }
 
-ARecastNavMesh* ARecastNavMesh::InstallBakedTile(
-	UWorld& World, ARecastNavMesh* ExistingNavMesh, TArray<uint8> TileBytes)
+ARecastNavMesh* ARecastNavMesh::InstallBakedNavMesh(
+	UWorld& World, ARecastNavMesh* ExistingNavMesh, FNavMeshBake Bake)
 {
-	auto Data = CreateNavMeshData(std::move(TileBytes));
+	auto Data = CreateNavMeshData(std::move(Bake));
 	if (!Data)
 		return nullptr;
 
-	// 타일 준비가 성공한 뒤 액터를 만들거나 갱신한다.
 	ARecastNavMesh* NavMesh = ExistingNavMesh;
 	if (!NavMesh)
 		NavMesh = World.SpawnActor<ARecastNavMesh>(FName("RecastNavMesh-Default"));
@@ -393,17 +561,22 @@ ARecastNavMesh* ARecastNavMesh::InstallBakedTile(
 	return NavMesh;
 }
 
-bool ARecastNavMesh::InitializeFromStoredTile()
+bool ARecastNavMesh::InitializeFromStoredBake()
 {
-	if (!RecastNavMeshImpl || RecastNavMeshImpl->NavMeshTileData.IsEmpty())
+	if (!RecastNavMeshImpl || RecastNavMeshImpl->Bake.Tiles.IsEmpty())
 		return false;
 
 	if (RecastNavMeshImpl->Query)
 		return true;
 
-	auto Data = CreateNavMeshData(std::move(RecastNavMeshImpl->NavMeshTileData));
+	auto Data = CreateNavMeshData(std::move(RecastNavMeshImpl->Bake));
 	RecastNavMeshImpl = std::move(Data);
 	return RecastNavMeshImpl != nullptr;
+}
+
+const FNavMeshBake* ARecastNavMesh::GetBake() const
+{
+	return RecastNavMeshImpl ? &RecastNavMeshImpl->Bake : nullptr;
 }
 
 void ARecastNavMesh::ClearNavMeshData()
