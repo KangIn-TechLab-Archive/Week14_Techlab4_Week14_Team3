@@ -40,7 +40,7 @@ void FOutlineRenderer::SetMesh(UStaticMesh* InMesh)
 }
 
 // 카메라 거리 대신 View별 픽셀 크기와 고정 확장량으로 선택 Outline을 그린다.
-void FOutlineRenderer::OnRender(const FOutline& InOutline, const FMatrix& InViewProj, const FViewportSettings& Viewport)
+void FOutlineRenderer::OnRender(const FOutline& InOutline, const FSceneView& View, const FViewportSettings& Viewport)
 {
 	const TArray<UPrimitiveComponent*>& RawTargets = InOutline.GetTargets();
 	if (RawTargets.IsEmpty() || Viewport.Width == 0 || Viewport.Height == 0)
@@ -57,15 +57,18 @@ void FOutlineRenderer::OnRender(const FOutline& InOutline, const FMatrix& InView
 			FPipelineState Pipeline = OutlinePipelineState;
 			Pipeline.Shader = FRenderResourceManager::ResolveShader(Shader, EVertexFactoryType::Landscape);
 			if (!Pipeline.Shader) return;
-			Pipeline.Topology = EPrimitiveTopology::LineStrip;
+			if (View.bIsWireframe)
+				Pipeline.RasterizerState = ERasterizerState::Wireframe;
+			else
+				Pipeline.Topology = EPrimitiveTopology::LineStrip;
 			Pipeline.DepthStencilState = EDepthStencilState::Disabled;
 			const FMatrix World = RawTargets[0]->GetWorldMatrix();
-			const FOutlineData Data{World, World.Inverse().GetTransposed(), InViewProj,
+			const FOutlineData Data{World, World.Inverse().GetTransposed(), View.ViewProjectionMatrix,
 				FVector4(static_cast<float>(Viewport.Width), static_cast<float>(Viewport.Height), 0, 0)};
 			RenderCommand::BindPipelineState(Pipeline);
 			RenderCommand::BindConstantBuffer(0, ConstantBuffer.get(), EShaderBindFlagBits::Vertex);
 			RenderCommand::UpdateBufferData(ConstantBuffer.get(), &Data, sizeof(Data));
-			static_cast<const FLandscapeSceneProxy*>(Proxy)->DrawSectionPerimeter();
+			static_cast<const FLandscapeSceneProxy*>(Proxy)->DrawSectionSelection(View.bIsWireframe);
 			RenderCommand::SetDepthStencilState(EDepthStencilState::Default);
 			return;
 		}
@@ -110,7 +113,7 @@ void FOutlineRenderer::OnRender(const FOutline& InOutline, const FMatrix& InView
 		return;
 	}
 
-	const FMatrix& ViewProj = InViewProj;
+	const FMatrix& ViewProj = View.ViewProjectionMatrix;
 	const float ViewportWidth = static_cast<float>(Viewport.Width);
 	const float ViewportHeight = static_cast<float>(Viewport.Height);
 	auto DrawPass = [&](const FPipelineState& BasePipeline, float ExpandPixels)
@@ -153,5 +156,5 @@ FOutline::~FOutline() = default;
 
 void FOutline::Render(const FSceneView* View, const FViewportSettings& Viewport) const
 {
-	Renderer->OnRender(*this, View->ViewProjectionMatrix, Viewport);
+	Renderer->OnRender(*this, *View, Viewport);
 }
