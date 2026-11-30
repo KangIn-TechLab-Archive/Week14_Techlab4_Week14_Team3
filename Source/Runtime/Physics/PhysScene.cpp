@@ -14,6 +14,7 @@
 #include "PhysicsSettings.h"
 #include "PhysXConversion.h"
 #include "Components/ClothComponent.h"
+#include "Components/VehicleMovementComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Core/Windows/WindowsPlatformTime.h"
@@ -508,24 +509,18 @@ void FPhysScene::SetUpForFrame(float DeltaSeconds, const FPhysicsSettings& Setti
 		Scene->setGravity(NewGravity);
 	}
 
-	const bool bUseSubstep = Settings.bSubstepping
-		&& Settings.MaxSubstepDeltaTime > 0.0f
-		&& Settings.MaxSubsteps > 0;
-
-	if (bUseSubstep)
+	const double Step = Settings.FixedStepSeconds;
+	if (!std::isfinite(DeltaSeconds) || !std::isfinite(Step) || Step <= 0.0 || Settings.MaxSubsteps <= 0)
 	{
-		FrameDeltaTime = std::min(DeltaSeconds, Settings.MaxSubstepDeltaTime * static_cast<float>(Settings.MaxSubsteps));
+		return;
+	}
 
-		const int32 Needed = static_cast<int32>(std::ceil(FrameDeltaTime / Settings.MaxSubstepDeltaTime));
-		NumSubsteps = std::clamp(Needed, 1, Settings.MaxSubsteps);
-		SubstepDeltaTime = FrameDeltaTime / static_cast<float>(NumSubsteps);
-	}
-	else
-	{
-		FrameDeltaTime = std::min(DeltaSeconds, Settings.MaxPhysicsDeltaTime);
-		NumSubsteps = 1;
-		SubstepDeltaTime = FrameDeltaTime;
-	}
+	// Limit hitch recovery and carry the fractional step into the next frame.
+	FixedStepRemainder += std::min(static_cast<double>(DeltaSeconds), Step * Settings.MaxSubsteps);
+	NumSubsteps = std::min(static_cast<int32>(FixedStepRemainder / Step), Settings.MaxSubsteps);
+	FixedStepRemainder -= NumSubsteps * Step;
+	SubstepDeltaTime = static_cast<float>(Step);
+	FrameDeltaTime = NumSubsteps * SubstepDeltaTime;
 }
 
 void FPhysScene::StartFrame()
@@ -543,13 +538,27 @@ void FPhysScene::StartFrame()
 
 	if (!Scene || NumSubsteps == 0)
 	{
+		VehiclesForFrame.Reset();
+		Stats.Substeps = 0;
+		Stats.StepDeltaTimeMs = 0.0f;
+		Stats.SimulateCallsMs = Stats.FetchResultsMs = Stats.SyncComponentsMs = Stats.DispatchEventsMs = 0.0;
 		return;
 	}
 
+	SimulateCallCycles = 0;
+	SimulateSubstep();
+	bPhysXSceneExecuting = true;
+}
+
+void FPhysScene::SimulateSubstep()
+{
+	for (auto* Vehicle : VehiclesForFrame)
+	{
+		Vehicle->StepVehiclePhysics(SubstepDeltaTime, Scene);
+	}
 	const uint64 StartCycles = FPlatformTime::GetCycles64();
 	Scene->simulate(SubstepDeltaTime);
-	SimulateCallCycles = FPlatformTime::GetCycles64() - StartCycles;
-	bPhysXSceneExecuting = true;
+	SimulateCallCycles += FPlatformTime::GetCycles64() - StartCycles;
 }
 
 void FPhysScene::EndFrame()
@@ -564,14 +573,17 @@ void FPhysScene::EndFrame()
 	uint64 FetchResultCycles = FPlatformTime::GetCycles64() - StartCycles;
 	for (int32 i = 1; i < NumSubsteps; ++i)
 	{
-		StartCycles = FPlatformTime::GetCycles64();
-		Scene->simulate(SubstepDeltaTime);
-		SimulateCallCycles += FPlatformTime::GetCycles64() - StartCycles;
+		SimulateSubstep();
 		StartCycles = FPlatformTime::GetCycles64();
 		Scene->fetchResults(true);
 		FetchResultCycles += FPlatformTime::GetCycles64() - StartCycles;
 	}
 	bPhysXSceneExecuting = false;
+	for (auto* Vehicle : VehiclesForFrame)
+	{
+		Vehicle->UpdateWheelVisuals();
+	}
+	VehiclesForFrame.Reset();
 
 	// PhysX 통계는 시뮬레이션 완료 후에만 조회한다. 서브스텝 카운터를 합산하지 않는다.
 	PxSimulationStatistics SimulationStats;

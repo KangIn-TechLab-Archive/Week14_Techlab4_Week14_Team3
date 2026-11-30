@@ -3,7 +3,9 @@
 
 #include <cmath>
 
+#include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
+#include "Physics/PhysScene.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 
@@ -20,11 +22,14 @@ void USpringArmComponent::TickComponent(float DeltaTime)
 {
 	Super::TickComponent(DeltaTime);
 
+	const auto* Parent = Cast<UPrimitiveComponent>(GetAttachParent());
+	const FPhysScene* Physics = Parent && Parent->IsSimulatingPhysics() ? GetWorld()->GetPhysicsScene() : nullptr;
+
 	UpdateDesiredArmLocation(
 		bDoCollisionTest,
 		bEnableCameraLag,
 		bEnableCameraRotationLag,
-		DeltaTime);
+		Physics ? Physics->GetFrameDeltaTime() : DeltaTime, Physics != nullptr);
 }
 
 void USpringArmComponent::UpdateInEditor()
@@ -50,7 +55,7 @@ void USpringArmComponent::UpdateDesiredArmLocation(
 	bool bDoTrace,
 	bool bDoLocationLag,
 	bool bDoRotationLag,
-	float DeltaTime)
+	float DeltaTime, bool bFollowPhysics)
 {
 	// 1) 회전 (+ Rotation Lag). UE는 쿼터니언 QInterpTo (최단 경로, 짐벌락 없음)
 	FRotator DesiredRot = GetTargetRotation();
@@ -69,11 +74,23 @@ void USpringArmComponent::UpdateDesiredArmLocation(
 	FVector DesiredLoc = ArmOrigin;
 	if (bDoLocationLag)
 	{
-		DesiredLoc = FMath::VInterpTo(
-			PreviousDesiredLoc,
-			ArmOrigin,
-			DeltaTime,
-			CameraLagSpeed);
+		if (!bFollowPhysics)
+		{
+			DesiredLoc = FMath::VInterpTo(PreviousDesiredLoc, ArmOrigin, DeltaTime, CameraLagSpeed);
+		}
+		else if (CameraLagSpeed > 0.0f && DeltaTime > 0.0f)
+		{
+			// Integrate camera lag as the arm origin travels between its two frame samples.
+			const double Step = static_cast<double>(CameraLagSpeed) * DeltaTime;
+			const float Blend = static_cast<float>(-std::expm1(-Step));
+			const float TravelWeight = static_cast<float>(Blend / Step);
+			DesiredLoc = PreviousDesiredLoc + (ArmOrigin - PreviousDesiredLoc) * Blend
+				+ (PreviousArmOrigin - ArmOrigin) * (TravelWeight - (1.0f - Blend));
+		}
+		else if (DeltaTime <= 0.0f)
+		{
+			DesiredLoc = PreviousDesiredLoc;
+		}
 		const FVector FromOrigin = DesiredLoc - ArmOrigin;
 		if (CameraLagMaxDistance > 0.0f &&
 			FromOrigin.Size() > CameraLagMaxDistance)
@@ -113,7 +130,7 @@ void USpringArmComponent::UpdateDesiredArmLocation(
 	}
 
 	// 디버그용 데이터 저장
-	DebugArmOrigin = ArmOrigin;
+	PreviousArmOrigin = ArmOrigin;
 	DebugDesiredLoc = DesiredLoc;
 	DebugResultLoc = ResultLoc;
 	bDebugCollisionHit = bCollisionHit;
@@ -222,7 +239,7 @@ void USpringArmComponent::DrawDebug(FLineBatcher* LineBatcher) const
 		};
 
 	// 실제 팔 길이
-	LineBatcher->AddLine(DebugArmOrigin, DebugResultLoc, Green);
+	LineBatcher->AddLine(PreviousArmOrigin, DebugResultLoc, Green);
 
 	// 충돌로 인해 도달하지 못한 구간
 	if (bDebugCollisionHit)
@@ -230,7 +247,7 @@ void USpringArmComponent::DrawDebug(FLineBatcher* LineBatcher) const
 		LineBatcher->AddLine(DebugResultLoc, DebugDesiredLoc, Red);
 	}
 
-	DrawCross(DebugArmOrigin, 0.08f, Cyan);
+	DrawCross(PreviousArmOrigin, 0.08f, Cyan);
 	DrawCross(DebugDesiredLoc, 0.08f, Yellow);
 
 	// 실제 끝점에 충돌 검사 구를 표시

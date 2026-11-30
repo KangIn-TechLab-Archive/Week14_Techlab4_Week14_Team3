@@ -37,6 +37,7 @@ public:
 	inline static bool bUseGPUSkinning = false;
 	inline static bool bForceSkinUpdate = false;
 
+	void SetPreferGPUSkinning(bool bPrefer);
 	void RefreshSkinningMode();
 
 	void MarkBoneTransformsDirty() { bBoneTransformsDirty = true; }
@@ -68,4 +69,5 @@ private:
 	USkeletalMesh* SkeletalMesh = nullptr;
 	TUniquePtr<FSkeletalMeshObject> MeshObject;
 	bool bBoneTransformsDirty = true;
+	bool bPreferGPUSkinning = false;
 };

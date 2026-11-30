@@ -199,7 +199,7 @@ void FVehicleSimulationPipeline::SetupPhysXData()
 	ShiftCooldownTimer = 0.0f;
 	LateralG = 0.0f;
 	LongitudinalG = 0.0f;
-	bPrevVelocityValid = false;
+	PreviousPhysicsDeltaTime = 0.0f;
 	bTCActive = false;
 	bDRSRequested = false;
 	bDRSActive = false;
@@ -299,16 +299,18 @@ void FVehicleSimulationPipeline::Update(float DeltaTime, PxScene* Scene, float T
 	const PxVec3 ChassisVel = ChassisActor->getLinearVelocity();
 	const float CurrentForwardSpeed = ChassisVel.dot(ForwardDir);
 	const FVector CurWorldVel = P2KVector(ChassisVel);
-	if (bPrevVelocityValid)
+	// Pre-physics samples describe motion during the preceding simulate/fetch.
+	const float SampleDeltaTime = PreviousPhysicsDeltaTime > 0.0f ? PreviousPhysicsDeltaTime : DeltaTime;
+	if (PreviousPhysicsDeltaTime > 0.0f)
 	{
-		const FVector Accel = (CurWorldVel - PrevWorldVelocity) / DeltaTime;
+		const FVector Accel = (CurWorldVel - PrevWorldVelocity) / SampleDeltaTime;
 		const float RawLongG = Accel.Dot(P2KVector(ForwardDir)) / 9.81f;
 		const float RawLatG = Accel.Dot(P2KVector(RightDir)) / 9.81f;
 		LongitudinalG = FMath::FInterpTo(LongitudinalG, FMath::Clamp(RawLongG, -6.0f, 6.0f), DeltaTime, 12.0f);
 		LateralG = FMath::FInterpTo(LateralG, FMath::Clamp(RawLatG, -6.0f, 6.0f), DeltaTime, 12.0f);
 	}
 	PrevWorldVelocity = CurWorldVel;
-	bPrevVelocityValid = true;
+	PreviousPhysicsDeltaTime = DeltaTime;
 
 	UpdateDrivetrainAndShift(DeltaTime, CurrentForwardSpeed, Throttle);
 
@@ -490,7 +492,7 @@ void FVehicleSimulationPipeline::Update(float DeltaTime, PxScene* Scene, float T
 			SteerAngleRad[i],
 			PhysXData->RoadGeomStates[i],
 			PhysXData->RigidBodyState,
-			DeltaTime,
+			SampleDeltaTime,
 			VehicleFrame,
 			Gravity,
 			PhysXData->SuspStates[i]

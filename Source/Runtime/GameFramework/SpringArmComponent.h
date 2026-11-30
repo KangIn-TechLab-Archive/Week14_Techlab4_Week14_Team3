@@ -74,13 +74,13 @@ public:
 	bool bDrawOnlyIfSelected = false;
 
 protected:
-	void UpdateDesiredArmLocation(bool bDoTrace, bool bDoLocationLag, bool bDoRotationLag, float DeltaTime);
+	void UpdateDesiredArmLocation(bool bDoTrace, bool bDoLocationLag, bool bDoRotationLag, float DeltaTime, bool bFollowPhysics = false);
 	FRotator GetTargetRotation() const;
 	FVector PreviousDesiredLoc;
 	FRotator PreviousDesiredRot;
 	void OnRegister() override; // Lag 없이 한 번 계산해서 Previous* 초기화
 private:
-	FVector DebugArmOrigin = FVector();
+	FVector PreviousArmOrigin = FVector();
 	FVector DebugDesiredLoc = FVector();
 	FVector DebugResultLoc = FVector();
 
