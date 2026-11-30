@@ -112,6 +112,7 @@ void FScene::RemovePrimitive(UPrimitiveComponent* Component)
 				List[Ref.CommandIndex].Command.PrimitiveId = Index;
 			}
 		}
+		GPUSceneDirtyMask[Index] = 0;
 		MarkGPUSceneDirty(Index);
 	}
 

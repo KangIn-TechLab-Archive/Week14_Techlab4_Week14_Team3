@@ -35,6 +35,9 @@ namespace LandscapeRender
 
 	bool LoadSplatWeightsFromImage(const FString& Path, int32 SizeX, int32 SizeY, TArray<uint8>& OutWeights, FString& OutError);
 
+	// 레이어 하나의 흑백 이미지(R 채널) → 정점 SizeX × SizeY 가중치 (크기가 다르면 쌍선형 리샘플)
+	bool LoadLayerWeightsFromImage(const FString& Path, int32 SizeX, int32 SizeY, TArray<uint8>& OutWeights, FString& OutError);
+
 	// 전체 지형 RGBA 가중치(SizeX × SizeY)에서 한 섹션의 채널 하나를 정점 Size²개 배열로 꺼낸다 (Auto/PNG → 레이어별 CPU 원본)
 	void ExtractSectionChannel(const TArray<uint8>& GridWeights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 Size, int32 Channel, TArray<uint8>& OutWeights);
 

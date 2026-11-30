@@ -12,6 +12,7 @@ class FImGuiRenderer;
 class FEditorUndoHistory;
 class USkeletalMesh;
 class ALandscapeProxy;
+class ULandscapeLayerInfoObject;
 using FShadowPreviewQuery = std::function<bool(const ULightComponent*, FTexture2DArray*&, TArray<FLightShadowRenderData>&)>;
 
 using DetailsSelectionCallback = std::function<void(UActorComponent*)>;
@@ -84,6 +85,11 @@ public:
 			PendingLayerIndex = -1;
 			PendingLayerPath.clear();
 			PendingLayerRebuildLandscape = nullptr;
+			PendingLayerActionLandscape = nullptr;
+			PendingLayerAction = ELandscapeLayerAction::None;
+			PendingLayerActionInfo = nullptr;
+			PendingLayerActionPath.clear();
+			LayerActionMessage.clear();
 		}
 
 		TargetActors = std::move(Filtered);
@@ -159,6 +165,17 @@ private:
 	int32 PendingLayerIndex = -1;       // TargetLayers.Num()이면 추가, 경로가 비면 삭제
 	FString PendingLayerPath;
 	ALandscapeProxy* PendingLayerRebuildLandscape = nullptr;
+
+	// 레이어 데이터 편집 (Bake / Fill / Import). 그리는 도중에 컴포넌트를 건드리지 않도록 프레임 끝에 처리한다
+	enum class ELandscapeLayerAction : uint8 { None, Bake, Fill, Import };
+	void DrawLandscapePaintSettings(ALandscapeProxy* Landscape);
+	void ProcessPendingLandscapeLayerAction();
+	ALandscapeProxy* PendingLayerActionLandscape = nullptr;
+	ELandscapeLayerAction PendingLayerAction = ELandscapeLayerAction::None;
+	ULandscapeLayerInfoObject* PendingLayerActionInfo = nullptr;
+	FString PendingLayerActionPath;
+	FString LayerActionMessage;
+	bool bLayerActionError = false;
 
 	UWorld* World = nullptr;
 	FEditorUndoHistory* UndoHistory = nullptr;

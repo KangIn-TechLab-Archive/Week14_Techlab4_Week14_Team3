@@ -18,6 +18,7 @@
 #include "Engine/Level.h"
 #include "GameFramework/Actor.h"
 #include "Asset/AssetManager.h"
+#include "Editor/LandscapeEditor/LandscapeEdMode.h"
 
 FLevelEditorViewportClient* GCurrentLevelEditingViewportClient = nullptr;
 
@@ -132,8 +133,9 @@ void FLevelEditorViewportClient::Draw(const FSceneView* View, FScenePassCallback
 			Cast<ADecalActor>(Gizmo->GetTarget()->GetOwner()));
 
 	const bool bDrawCascadeBounds = Settings.bDrawCascadeBounds;
+	const bool bDrawLandscapeBrush = bIsActiveViewport && GLandscapeEdMode.bHasHover;
 	{
-		Callbacks.Overlays.EditorLines = [this, &SceneView, &Settings, LineBatcher, Gizmo, bDrawSelectedLight, bDrawCascadeBounds]
+		Callbacks.Overlays.EditorLines = [this, &SceneView, &Settings, LineBatcher, Gizmo, bDrawSelectedLight, bDrawCascadeBounds, bDrawLandscapeBrush]
 			{
 				LineBatcher->BeginFrame();
 				if (bDrawCascadeBounds)
@@ -175,6 +177,15 @@ void FLevelEditorViewportClient::Draw(const FSceneView* View, FScenePassCallback
 						Light->GetPointLightComponent()->DrawDebug(LineBatcher);
 					else if (ADecalActor* Decal = Cast<ADecalActor>(Gizmo->GetTarget()->GetOwner()))
 						Decal->GetDecalComponent()->DrawDebug(LineBatcher);
+				}
+
+				// 랜드스케이프 페인트 브러시: 바깥 원 = 반경, 안쪽 원 = Falloff 시작 (칠하기 초록, 지우기 빨강)
+				if (bDrawLandscapeBrush)
+				{
+					const FVector4 Outer = GLandscapeEdMode.bHoverErase ? FVector4(1.0f, 0.3f, 0.3f, 1.0f) : FVector4(0.3f, 1.0f, 0.4f, 1.0f);
+					const FVector4 Inner = GLandscapeEdMode.bHoverErase ? FVector4(0.6f, 0.15f, 0.15f, 1.0f) : FVector4(0.15f, 0.6f, 0.2f, 1.0f);
+					LineBatcher->AddPath(GLandscapeEdMode.BrushOuterRing, Outer);
+					LineBatcher->AddPath(GLandscapeEdMode.BrushInnerRing, Inner);
 				}
 
 				const AActor* SelectedActor =

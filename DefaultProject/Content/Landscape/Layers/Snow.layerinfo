@@ -3,7 +3,12 @@
     "Object": {
         "Properties": {
             "LayerName": "Snow",
-            "LayerUsageDebugColor": [0.95, 0.95, 0.98, 1.0],
+            "LayerUsageDebugColor": {
+                "A": 1.0,
+                "B": 0.98,
+                "G": 0.95,
+                "R": 0.95
+            },
             "bNoWeightBlend": false
         }
     },

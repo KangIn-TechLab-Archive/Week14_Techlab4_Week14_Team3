@@ -12,6 +12,7 @@
 #include "Serialization/MathSerialization.h"
 #include "Serialization/StructuredArchive.h"
 #include "Serialization/StructuredArchiveSlots.h"
+#include <algorithm>
 #include <functional>
 #include <set>
 #include <unordered_map>
@@ -826,6 +827,7 @@ void UMaterial::EnsureGraphCache() const
 		ReachableNodeSet.insert(NodeId);
 	}
 
+	TArray<const FMaterialExpressionNode*> TextureNodes;
 	for (const FMaterialExpressionNode& Node : ExpressionNodes)
 	{
 		if (!ReachableNodeSet.contains(Node.Id))
@@ -855,9 +857,18 @@ void UMaterial::EnsureGraphCache() const
 		}
 		else if (Node.Type == EMaterialExpressionType::TextureSample || Node.Type == EMaterialExpressionType::TextureSampleParameter2D)
 		{
-			CachedGraphTextureNodeIds.Add(Node.Id);
-			CachedGraphTextures.Add(Node.TexturePath.empty() ? nullptr : FindOrLoadTexture(Node.TexturePath));
+			TextureNodes.Add(&Node);
 		}
+	}
+
+	// 슬롯 번호(GraphTextureN)는 셰이더 코드 생성(RenderResourceManager)과 같은 순서여야 한다: 노드 Id 오름차순.
+	// 배열(파일) 순서를 쓰면 노드를 만든 순서와 Id 순서가 다를 때 텍스처가 엉뚱한 슬롯에 바인딩된다
+	std::sort(TextureNodes.begin(), TextureNodes.end(),
+		[](const FMaterialExpressionNode* A, const FMaterialExpressionNode* B) { return A->Id < B->Id; });
+	for (const FMaterialExpressionNode* Node : TextureNodes)
+	{
+		CachedGraphTextureNodeIds.Add(Node->Id);
+		CachedGraphTextures.Add(Node->TexturePath.empty() ? nullptr : FindOrLoadTexture(Node->TexturePath));
 	}
 }
 

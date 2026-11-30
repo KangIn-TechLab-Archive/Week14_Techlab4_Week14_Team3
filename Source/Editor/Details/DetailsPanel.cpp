@@ -31,6 +31,7 @@
 #include "Landscape/LandscapeProxy.h"
 #include "Landscape/LandscapeHeightmapImport.h"
 #include "Landscape/LandscapeLayerInfoObject.h"
+#include "Editor/LandscapeEditor/LandscapeEdMode.h"
 
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Animation/AnimSequence.h"
@@ -4248,17 +4249,6 @@ void FDetailsPanel::OnRender()
 		{
 			CommitPendingObjectEdit();
 		}
-
-		if (!ImGui::IsAnyItemActive())
-		{
-			for (AActor* Actor : TargetActors)
-			{
-				if (ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(Actor))
-				{
-					Landscape->FlushPendingWeightmapRebuild();
-				}
-			}
-		}
 	}
 	else if (TargetActor)
 	{
@@ -4482,17 +4472,10 @@ void FDetailsPanel::OnRender()
 			PendingDeleteComponent = nullptr;
 		}
 
-		if (!ImGui::IsAnyItemActive())
-		{
-			if (ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(TargetActor))
-			{
-				Landscape->FlushPendingWeightmapRebuild();
-			}
-		}
-
 		ProcessPendingHeightmapImport();
 		ProcessPendingSplatMap();
 		ProcessPendingLandscapeLayers();
+		ProcessPendingLandscapeLayerAction();
 	}
 	else if (bPendingEditCommit)
 	{
@@ -4578,9 +4561,56 @@ void FDetailsPanel::DrawLandscapeImportSlot(ALandscapeProxy* Landscape)
 		}
 	}
 
+	// UE와 같이 Splat은 한 번 굽는 원본이다. 굽고 나면 레이어 가중치(씬에 저장)가 원본이 되고, 브러시로 고친다
+	ImGui::TableNextRow();
+	ImGui::TableSetColumnIndex(0);
+	DrawPropertyGridLabel("Layer Weights");
+	ImGui::TableSetColumnIndex(1);
+	if (ImGui::Button("Bake Splat to Layers", ImVec2(-1.0f, 0.0f)))
+	{
+		PendingLayerActionLandscape = Landscape;
+		PendingLayerAction = ELandscapeLayerAction::Bake;
+	}
+	if (ImGui::IsItemHovered())
+	{
+		ImGui::SetTooltip("Overwrite all painted weights with the Auto/PNG splat (R,G,B,A -> layers 1-4)");
+	}
+
 	EndPropertyGridTable();
 
+	if (!LayerActionMessage.empty())
+	{
+		ImGui::PushStyleColor(ImGuiCol_Text, bLayerActionError ? ImVec4(0.95f, 0.45f, 0.35f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+		ImGui::TextWrapped("%s", LayerActionMessage.c_str());
+		ImGui::PopStyleColor();
+	}
+
+	DrawLandscapePaintSettings(Landscape);
 	DrawLandscapeTargetLayers(Landscape);
+}
+
+// UE Landscape 모드 Paint 탭의 Tool Settings / Brush Settings
+void FDetailsPanel::DrawLandscapePaintSettings(ALandscapeProxy* Landscape)
+{
+	if (!ImGui::CollapsingHeader("Landscape Paint", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		return;
+	}
+	ImGui::Checkbox("Paint Mode", &GLandscapeEdMode.bPaintEnabled);
+	ImGui::SameLine();
+	ImGui::TextDisabled("LMB paint, Shift+LMB erase");
+
+	ImGui::SliderFloat("Brush Size", &GLandscapeEdMode.BrushRadius, 1.0f, 256.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
+	ImGui::SliderFloat("Brush Falloff", &GLandscapeEdMode.BrushFalloff, 0.0f, 1.0f, "%.2f");
+	ImGui::SliderFloat("Tool Strength", &GLandscapeEdMode.ToolStrength, 0.01f, 1.0f, "%.2f");
+
+	const ULandscapeLayerInfoObject* PaintLayer = GLandscapeEdMode.GetPaintLayer(Landscape);
+	if (GLandscapeEdMode.bPaintEnabled && !PaintLayer)
+	{
+		ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.35f, 1.0f));
+		ImGui::TextWrapped("Pick a paint layer in Target Layers below");
+		ImGui::PopStyleColor();
+	}
 }
 
 // UE Landscape 모드의 Target Layers 목록: 레이어 정보(.layerinfo) 에셋을 끌어다 놓아 추가/교체하고, 레이어 자체 설정(이름·디버그 색)도 여기서 고친다
@@ -4638,6 +4668,45 @@ void FDetailsPanel::DrawLandscapeTargetLayers(ALandscapeProxy* Landscape)
 		if (Info)
 		{
 			ImGui::Indent();
+
+			// 페인트 대상 선택, Fill, 레이어 이미지 임포트 (UE Target Layers 우클릭 메뉴)
+			if (ImGui::RadioButton("Paint", GLandscapeEdMode.LayerIndex == Index))
+			{
+				GLandscapeEdMode.LayerIndex = Index;
+			}
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Fill"))
+			{
+				KRS_LOG(Info, "[LandscapeUI] Fill clicked: {}", Info->LayerName);
+				PendingLayerActionLandscape = Landscape;
+				PendingLayerAction = ELandscapeLayerAction::Fill;
+				PendingLayerActionInfo = Info;
+			}
+			if (ImGui::IsItemHovered())
+			{
+				ImGui::SetTooltip("Set this layer to 100%% everywhere");
+			}
+			ImGui::SameLine();
+			ImGui::SmallButton("Drop .png to import");
+			if (ImGui::BeginDragDropTarget())
+			{
+				if (const ImGuiPayload* Payload = ImGui::AcceptDragDropPayload(EditorDragDrop::Texture))
+				{
+					if (const UTexture2D* Dropped = *static_cast<UTexture2D* const*>(Payload->Data))
+					{
+						PendingLayerActionLandscape = Landscape;
+						PendingLayerAction = ELandscapeLayerAction::Import;
+						PendingLayerActionInfo = Info;
+						PendingLayerActionPath = Dropped->GetPath();
+					}
+				}
+				ImGui::EndDragDropTarget();
+			}
+			if (ImGui::IsItemHovered())
+			{
+				ImGui::SetTooltip("Grayscale image (R channel) = this layer's weight");
+			}
+
 			char NameBuffer[64]{};
 			strncpy_s(NameBuffer, Info->LayerName.c_str(), _TRUNCATE);
 			if (ImGui::InputText("Layer Name", NameBuffer, sizeof(NameBuffer)))
@@ -4684,7 +4753,8 @@ void FDetailsPanel::ProcessPendingLandscapeLayers()
 		PendingLayerRebuildLandscape = nullptr;
 		if (Landscape == TargetActor)
 		{
-			Landscape->RebuildWeightmaps();
+			// No Weight Blend는 앞으로의 붓질·임포트 규칙만 바꾼다. 이미 칠한 가중치는 그대로 (UE와 같음)
+			Landscape->RefreshLayerRenderState();
 		}
 	}
 
@@ -4724,20 +4794,89 @@ void FDetailsPanel::ProcessPendingLandscapeLayers()
 	}
 
 	CommitPendingObjectEdit();
+	// 슬롯을 바꾸면 칠한 가중치가 새 레이어로 옮겨 가고(UE Replace), 지우면 그 레이어의 가중치도 지운다(UE Delete).
+	// 추가는 가중치를 건드리지 않는다: 새 레이어는 칠하거나 Fill/Import/Bake하기 전까지 0이다
 	if (Index == Landscape->TargetLayers.Num())
 	{
 		Landscape->TargetLayers.Add(Info);
 	}
 	else if (Info)
 	{
+		ULandscapeLayerInfoObject* Old = Landscape->TargetLayers[Index];
 		Landscape->TargetLayers[Index] = Info;
+		Landscape->ReplaceLayerInfo(Old, Info);
 	}
 	else
 	{
+		ULandscapeLayerInfoObject* Old = Landscape->TargetLayers[Index];
 		Landscape->TargetLayers.RemoveAt(Index);
+		Landscape->ReplaceLayerInfo(Old, nullptr);
+		if (GLandscapeEdMode.LayerIndex >= Landscape->TargetLayers.Num())
+		{
+			GLandscapeEdMode.LayerIndex = std::max(0, Landscape->TargetLayers.Num() - 1);
+		}
 	}
-	Landscape->RebuildWeightmaps();
+	Landscape->RefreshLayerRenderState();
 	KRS_LOG(Info, "Landscape target layers: {}", Landscape->TargetLayers.Num());
+}
+
+void FDetailsPanel::ProcessPendingLandscapeLayerAction()
+{
+	if (!PendingLayerActionLandscape || PendingLayerAction == ELandscapeLayerAction::None)
+	{
+		return;
+	}
+	ALandscapeProxy* Landscape = PendingLayerActionLandscape;
+	const ELandscapeLayerAction Action = PendingLayerAction;
+	ULandscapeLayerInfoObject* Info = PendingLayerActionInfo;
+	const FString Path = std::move(PendingLayerActionPath);
+	PendingLayerActionLandscape = nullptr;
+	PendingLayerAction = ELandscapeLayerAction::None;
+	PendingLayerActionInfo = nullptr;
+	PendingLayerActionPath.clear();
+
+	if (Landscape != TargetActor)
+	{
+		return;
+	}
+
+	// 1024개 컴포넌트를 한꺼번에 바꾸는 작업이라 Undo에는 올리지 않는다 (붓질은 획 단위로 Undo된다)
+	CommitPendingObjectEdit();
+	bLayerActionError = false;
+	switch (Action)
+	{
+	case ELandscapeLayerAction::Bake:
+		Landscape->BakeSplatToWeightmaps();
+		LayerActionMessage = Landscape->SplatSource == ELandscapeSplatSource::Texture && !Landscape->SplatMapPath.empty()
+			? std::format("Baked splat map {}", FPaths::ToUtf8(FPaths::FromUtf8(Landscape->SplatMapPath).filename()))
+			: FString("Baked Auto splat");
+		break;
+	case ELandscapeLayerAction::Fill:
+		if (Info)
+		{
+			Landscape->FillLayer(Info);
+			LayerActionMessage = std::format("Filled layer {}", Info->LayerName);
+		}
+		break;
+	case ELandscapeLayerAction::Import:
+		if (Info)
+		{
+			FString Error;
+			if (Landscape->ImportLayerWeightmap(Info, Path, Error))
+			{
+				LayerActionMessage = std::format("Imported {} into {}", FPaths::ToUtf8(FPaths::FromUtf8(Path).filename()), Info->LayerName);
+			}
+			else
+			{
+				LayerActionMessage = Error;
+				bLayerActionError = true;
+				KRS_LOG(Warning, "{}", Error);
+			}
+		}
+		break;
+	default:
+		break;
+	}
 }
 
 void FDetailsPanel::ProcessPendingSplatMap()

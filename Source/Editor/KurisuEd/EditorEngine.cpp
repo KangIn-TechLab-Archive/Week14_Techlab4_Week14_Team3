@@ -39,6 +39,7 @@
 #include "Editor/KurisuEd/EditorFileUtils.h"
 #include "Editor/KurisuEd/EditorHierarchy.h"
 #include "Editor/Viewports/EditorViewportClient.h"
+#include "Editor/LandscapeEditor/LandscapeEdMode.h"
 #include "UObject/UObjectIterator.h"
 
 #include "Core/EngineLog.h"
@@ -915,7 +916,8 @@ void UEditorEngine::Tick(const float DeltaTime)
 		}
 		// 좌클릭은 바로 캡처하지 않는다. 클릭(선택)과 구분하려고 조금 끌었을 때만 카메라 조작으로 바꾼다.
 		// 기즈모 축 위에서 누른 경우는 기즈모 드래그이므로 제외한다.
-		if (bCanStartNav && bHasCursor && FInputSystem::IsMousePressed(EMouseButton::Left) &&
+		// 랜드스케이프 페인트 중에는 좌클릭 드래그가 붓질이다
+		if (bCanStartNav && bHasCursor && FInputSystem::IsMousePressed(EMouseButton::Left) && !GLandscapeEdMode.bConsumesLeftMouse &&
 			Gizmo && Gizmo->GetHoveredAxis() < 0 && !Gizmo->IsUsing() && !ImGui::GetIO().KeyAlt && !ImGui::GetIO().KeyCtrl)
 		{
 			LeftPressViewIndex = HoveredViewIndex;
@@ -1395,6 +1397,15 @@ FWorldContext* UEditorEngine::GetPIEWorldContext(int32 WorldPIEInstance)
 
 void UEditorEngine::UpdateGizmoAndPicking()
 {
+	// 뷰포트 밖에서 버튼을 떼도 붓질 한 획은 끝나야 한다. 호버 정보는 아래에서 다시 채운다
+	GLandscapeEdMode.bHasHover = false;
+	GLandscapeEdMode.BrushOuterRing.Empty();
+	GLandscapeEdMode.BrushInnerRing.Empty();
+	if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || IsPlaying())
+	{
+		GLandscapeEdMode.EndStroke(&UndoHistory, EditorWorld);
+	}
+
 	const int32 ViewIndex = ViewportsPanel ? ViewportsPanel->GetActiveViewIndex() : -1;
 	if (ViewIndex < 0 || ViewIndex >= 4 || !ViewportsPanel)
 	{
@@ -1430,6 +1441,28 @@ void UEditorEngine::UpdateGizmoAndPicking()
 		if (bTrackingGizmoDrag && !Gizmo->IsUsing())
 			FinishGizmoDragUndo();
 		return;
+	}
+
+	// 랜드스케이프 페인트 모드: 선택한 랜드스케이프가 있으면 기즈모·피킹 대신 붓질 (UE Landscape 모드와 같음)
+	{
+		ALandscapeProxy* PaintLandscape = nullptr;
+		if (!IsPlaying() && !bTrackingGizmoDrag && Gizmo && Gizmo->GetTarget())
+		{
+			PaintLandscape = Cast<ALandscapeProxy>(Gizmo->GetTarget()->GetOwner());
+		}
+		const FVector2 MousePosition = ViewportsPanel->GetLocalMousePosition();
+		const FRect& ViewRect = ViewClient->GetRect();
+		const FRay PaintRay = ViewClient->DeprojectScreenToWorld(FVector2(MousePosition.X - ViewRect.X, MousePosition.Y - ViewRect.Y));
+		const ImGuiIO& PaintIO = ImGui::GetIO();
+		const bool bPaintDown = ImGui::IsMouseDown(ImGuiMouseButton_Left) && !PaintIO.KeyAlt && !PaintIO.KeyCtrl && NavCaptureViewIndex == -1;
+		if (GLandscapeEdMode.bPaintEnabled && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+		{
+			KRS_LOG(Info, "[LandscapePaint] click: landscape={} gizmoTarget={}", PaintLandscape ? 1 : 0, (Gizmo && Gizmo->GetTarget()) ? 1 : 0);
+		}
+		if (GLandscapeEdMode.Tick(PaintLandscape, PaintRay, bPaintDown, PaintIO.KeyShift, PaintIO.DeltaTime, &UndoHistory, EditorWorld))
+		{
+			return;
+		}
 	}
 
 	USceneComponent* PreDragTarget = (!bTrackingGizmoDrag && Gizmo) ? Gizmo->GetTarget() : nullptr;

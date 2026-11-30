@@ -1,7 +1,10 @@
 #pragma once
 
 #include "GameFramework/Actor.h"
+#include <functional>
 #include "LandscapeProxy.generated.h"
+
+struct FRay;
 
 UENUM()
 enum class ELandscapeSplatSource : uint8
@@ -91,19 +94,47 @@ public:
 	void UnregisterAllComponents() override;
 
 	void PostEditChangeProperty(const FProperty& Property) override;
-	void FlushPendingWeightmapRebuild();
 
+	// Splat Map 슬롯에 PNG를 놓거나 비웠을 때: 굽기 원본만 바꾼다. 실제 가중치는 BakeSplatToWeightmaps가 만든다
 	void SetSplatMap(const FString& AssetPath);
 
-	// TargetLayers나 레이어 설정이 바뀌었을 때: 레이어 가중치·웨이트맵을 다시 만든다
+	// 저장된 레이어 가중치로 웨이트맵 텍스처만 다시 만든다 (가중치는 그대로)
 	void RebuildWeightmaps();
 	// 레이어 이름/디버그 색만 바뀌었을 때: 셰이더 파라미터만 다시 계산한다
 	void RefreshLayerRenderState();
+
+	// ---- 레이어 데이터 편집 (UE Landscape 모드의 Paint 탭과 Target Layers 메뉴) ----
+
+	// Auto/PNG Splat(SplatSource)으로 모든 컴포넌트의 가중치를 새로 만든다. 칠해 둔 내용은 사라진다
+	// R,G,B,A 채널은 TargetLayers[0..3]으로 들어간다
+	void BakeSplatToWeightmaps();
+	// UE Fill Layer: 이 레이어를 모든 정점 255로 칠한다 (다른 가중치 레이어는 0)
+	void FillLayer(ULandscapeLayerInfoObject* Layer);
+	// UE Replace/Delete Layer: From에 칠해진 가중치를 To로 옮긴다. To가 null이면 From의 가중치를 지운다
+	void ReplaceLayerInfo(ULandscapeLayerInfoObject* From, ULandscapeLayerInfoObject* To);
+	// UE Import Layer: 흑백 이미지(R 채널) 한 장 → 이 레이어 가중치. 다른 가중치 레이어는 남은 몫(255 - w)으로 줄인다
+	bool ImportLayerWeightmap(ULandscapeLayerInfoObject* Layer, const FString& ImagePath, FString& OutError);
+
+	// ---- 브러시 ----
+
+	// 레이 vs 높이 (CPU 콜리전 높이 데이터). 랜드스케이프가 없는 곳이면 false
+	bool RaycastLandscape(const FRay& WorldRay, FVector& OutWorldHit) const;
+	// 월드 XY 바로 위/아래의 지형 높이(월드 Z). 브러시 원을 지형에 붙여 그릴 때 쓴다
+	bool GetWorldHeightAt(float WorldX, float WorldY, float& OutWorldZ) const;
+	// 붓질 한 번. Amount = 이번 호출에 중심에서 더할(빼기면 뺄) 가중치 비율 (0~1).
+	// OnBeforeModify는 이번 호출에서 처음 바뀌는 컴포넌트마다, 바뀌기 직전에 불린다 (Undo 스냅샷용)
+	void PaintLayer(ULandscapeLayerInfoObject* Layer, const FVector& WorldCenter, float WorldRadius, float Falloff, float Amount, bool bErase,
+		const std::function<void(ULandscapeComponent*)>& OnBeforeModify = {});
+
 private:
 	void DestroyLandscapeInfo();
 	void RebuildComponentReferences();
 	void BuildDerivedData();
 	void ClearLandscapeComponents();
 
-	bool bWeightmapRebuildPending = false;
+	// 로컬 좌표(쿼드)의 높이. 컴포넌트가 없는 곳이면 false
+	bool GetLocalHeightAt(float LocalX, float LocalY, float& OutZ) const;
+
+	// 다음 BuildDerivedData에서 가중치가 없는 컴포넌트를 Auto/PNG로 채운다 (굽기, 하이트맵 임포트, 가중치가 없는 옛 씬)
+	bool bBakeSplatPending = false;
 };

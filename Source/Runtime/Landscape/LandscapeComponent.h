@@ -66,6 +66,14 @@ public:
 	void RebuildWeightmapTextures();
 	void ReleaseWeightmaps();
 
+	FLandscapeComponentLayerWeights* FindLayerWeights(const ULandscapeLayerInfoObject* LayerInfo);
+	// 없으면 전부 0인 레이어를 추가한다 (LayerWeights 배열이 다시 잡힐 수 있으니 이전에 얻은 포인터는 버린다)
+	int32 FindOrAddLayerWeightsIndex(ULandscapeLayerInfoObject* LayerInfo);
+
+	// 페인트·임포트·Undo로 LayerWeights가 바뀐 뒤 부른다.
+	// 채널 할당이 그대로면 웨이트맵 텍스처 내용만 고치고(붓질 중 매 프레임), 바뀌었으면 텍스처와 씬 프록시를 다시 만든다
+	void UpdateWeightmapsFromLayerWeights();
+
 	ULandscapeInfo* GetLandscapeInfo() const;
 	ALandscapeProxy* GetLandscapeProxy() const;
 
@@ -73,6 +81,8 @@ public:
 
 	FPrimitiveSceneProxy* CreateSceneProxy() override;
 
+	using Super::Serialize;
+	void Serialize(FStructuredArchive::FRecord Record) override;
 protected:
 	void OnRegister() override;
 	void OnUnregister() override;

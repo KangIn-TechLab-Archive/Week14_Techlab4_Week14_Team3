@@ -369,6 +369,51 @@ bool LandscapeRender::LoadSplatWeightsFromImage(const FString& Path, int32 SizeX
     return true;
 }
 
+bool LandscapeRender::LoadLayerWeightsFromImage(const FString& Path, int32 SizeX, int32 SizeY, TArray<uint8>& OutWeights, FString& OutError)
+{
+    if (Path.empty())
+    {
+        OutError = "Layer image path is empty";
+        return false;
+    }
+
+    const FString Resolved = FAssetUtils::ResolveAssetFilePath(Path);
+    const FImageData Image = ImageLoader::Load(Resolved);
+    if (!Image.IsValid() || Image.BytesPerPixel != 4 || Image.Width == 0 || Image.Height == 0)
+    {
+        OutError = std::format("Failed to load layer image: {}", Resolved);
+        return false;
+    }
+
+    const int32 W = static_cast<int32>(Image.Width);
+    const int32 H = static_cast<int32>(Image.Height);
+    const uint8* Src = Image.Pixels.GetData();
+    auto At = [&](int32 X, int32 Y) -> float { return static_cast<float>(Src[(Y * W + X) * 4]); };
+
+    OutWeights.SetNum(SizeX * SizeY);
+    for (int32 Y = 0; Y < SizeY; ++Y)
+    {
+        for (int32 X = 0; X < SizeX; ++X)
+        {
+            const float U = SizeX > 1 ? static_cast<float>(X) * static_cast<float>(W - 1) / static_cast<float>(SizeX - 1) : 0.0f;
+            const float V = SizeY > 1 ? static_cast<float>(Y) * static_cast<float>(H - 1) / static_cast<float>(SizeY - 1) : 0.0f;
+            const int32 X0 = static_cast<int32>(U), X1 = std::min(X0 + 1, W - 1);
+            const int32 Y0 = static_cast<int32>(V), Y1 = std::min(Y0 + 1, H - 1);
+            const float TX = U - static_cast<float>(X0);
+            const float TY = V - static_cast<float>(Y0);
+            const float Top = At(X0, Y0) + (At(X1, Y0) - At(X0, Y0)) * TX;
+            const float Bottom = At(X0, Y1) + (At(X1, Y1) - At(X0, Y1)) * TX;
+            OutWeights[Y * SizeX + X] = static_cast<uint8>(std::clamp(Top + (Bottom - Top) * TY + 0.5f, 0.0f, 255.0f));
+        }
+    }
+
+    if (W != SizeX || H != SizeY)
+    {
+        KRS_LOG(Warning, "[Landscape] Layer image {}x{} resampled to grid {}x{}", W, H, SizeX, SizeY);
+    }
+    return true;
+}
+
 void LandscapeRender::ExtractSectionChannel(const TArray<uint8>& GridWeights, int32 SizeX, int32 SizeY, int32 BaseX, int32 BaseY, int32 Size, int32 Channel, TArray<uint8>& OutWeights)
 {
     OutWeights.SetNum(Size * Size);
