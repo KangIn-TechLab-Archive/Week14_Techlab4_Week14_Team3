@@ -1088,6 +1088,245 @@ void ALandscapeProxy::OnComponentHeightsChanged(ULandscapeComponent* Component)
 	RefreshHeightDerivedData(Base, { Base.X + Component->ComponentSizeQuads, Base.Y + Component->ComponentSizeQuads }, Changed);
 }
 
+void ALandscapeProxy::CreateFlat(int32 InComponentSizeQuads, int32 NumComponentsX, int32 NumComponentsY)
+{
+	if (InComponentSizeQuads <= 0 || NumComponentsX <= 0 || NumComponentsY <= 0)
+	{
+		return;
+	}
+	ComponentSizeQuads = InComponentSizeQuads;
+	const int32 SizeX = NumComponentsX * ComponentSizeQuads + 1;
+	const int32 SizeY = NumComponentsY * ComponentSizeQuads + 1;
+	TArray<uint16> Heights;
+	Heights.SetNum(SizeX * SizeY);
+	std::ranges::fill(Heights, static_cast<uint16>(LandscapeDataAccess::MidValue));
+	Import(0, 0, SizeX - 1, SizeY - 1, Heights);
+	KRS_LOG(Info, "[Landscape] Created flat landscape: {} x {} components ({} quads each)", NumComponentsX, NumComponentsY, ComponentSizeQuads);
+}
+
+bool ALandscapeProxy::HasComponentAt(const FIntPoint& Key) const
+{
+	return LandscapeInfo && LandscapeInfo->XYtoCollisionComponentMap.FindRef(Key) != nullptr;
+}
+
+bool ALandscapeProxy::CanAddComponentAt(const FIntPoint& Key) const
+{
+	if (!LandscapeInfo || ComponentSizeQuads <= 0 || HasComponentAt(Key))
+	{
+		return false;
+	}
+	static constexpr int32 Dirs[4][2] = { { 1,0 },{ -1,0 },{ 0,1 },{ 0,-1 } };
+	for (const auto& D : Dirs)
+	{
+		if (HasComponentAt({ Key.X + D[0], Key.Y + D[1] }))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool ALandscapeProxy::AddComponentAt(const FIntPoint& Key)
+{
+	if (!CanAddComponentAt(Key))
+	{
+		return false;
+	}
+	const int32 CSQ = ComponentSizeQuads;
+	const int32 Size = CSQ + 1;
+	const int32 BaseX = Key.X * CSQ;
+	const int32 BaseY = Key.Y * CSQ;
+	
+	TArray<uint16> Heights;
+	Heights.SetNum(Size * Size);
+	for (int32 Y = 0; Y < Size; ++Y)
+	{
+		for (int32 X = 0; X < Size; ++X)
+		{
+			uint16 Height = 0;
+			const bool bOnEdge = X == 0 || Y == 0 || X == CSQ || Y == CSQ;
+			if (bOnEdge && GetVertexHeight(BaseX + X, BaseY + Y, Height))
+			{
+				Heights[Y * Size + X] = Height;
+				continue;
+			}
+			float Sum = 0.0f;
+			float WeightSum = 0.0f;
+			auto Accumulate = [&](int32 VX, int32 VY, float Distance)
+				{
+					uint16 EdgeHeight = 0;
+					if (GetVertexHeight(VX, VY, EdgeHeight))
+					{
+						const float Weight = 1.0f / Distance;
+						Sum += Weight * static_cast<float>(EdgeHeight);
+						WeightSum += Weight;
+					}
+				};
+			Accumulate(BaseX, BaseY + Y, static_cast<float>(X + 1));             // 왼쪽 변
+			Accumulate(BaseX + CSQ, BaseY + Y, static_cast<float>(CSQ - X + 1)); // 오른쪽 변
+			Accumulate(BaseX + X, BaseY, static_cast<float>(Y + 1));             // 아래 변
+			Accumulate(BaseX + X, BaseY + CSQ, static_cast<float>(CSQ - Y + 1)); // 위 변
+			Heights[Y * Size + X] = WeightSum > 0.0f
+				? static_cast<uint16>(std::clamp(Sum / WeightSum + 0.5f, 0.0f, 65535.0f))
+				: static_cast<uint16>(LandscapeDataAccess::MidValue);
+		}
+	}
+
+	UnregisterAllComponents();
+
+	const FVector Offset{ static_cast<float>(BaseX), static_cast<float>(BaseY), 0.0f };
+	auto* Render = Cast<ULandscapeComponent>(AddComponent(ULandscapeComponent::StaticClass(), std::format("LandscapeComponent_{}_{}", Key.X, Key.Y)));
+	auto* Collision = Cast<ULandscapeHeightfieldCollisionComponent>(AddComponent(ULandscapeHeightfieldCollisionComponent::StaticClass(), std::format("LandscapeHeightfieldCollisionComponent_{}_{}", Key.X, Key.Y)));
+	if (Render)
+	{
+		Render->SectionBaseX = BaseX;
+		Render->SectionBaseY = BaseY;
+		Render->ComponentSizeQuads = CSQ;
+		Render->SetRelativeLocation(Offset);
+		Render->HeightData = std::move(Heights);
+		if (!TargetLayers.IsEmpty() && TargetLayers[0])
+		{
+			FLandscapeComponentLayerWeights& Layer = Render->LayerWeights.AddDefaulted_GetRef();
+			Layer.LayerInfo = TargetLayers[0];
+			Layer.Weights.SetNum(Size * Size);
+			std::ranges::fill(Layer.Weights, static_cast<uint8>(255));
+		}
+	}
+	if (Collision)
+	{
+		Collision->SectionBaseX = BaseX;
+		Collision->SectionBaseY = BaseY;
+		Collision->CollisionSizeQuads = CSQ;
+		Collision->SetRelativeLocation(Offset);
+	}
+
+	UnregisterAllComponents();
+	RebuildComponentReferences();
+	RegisterAllComponents();
+
+	TArray<ULandscapeComponent*> NoChangedHeights;
+	RefreshHeightDerivedData({ BaseX, BaseY }, { BaseX + CSQ, BaseY + CSQ }, NoChangedHeights);
+	return Render && Collision;
+}
+
+bool ALandscapeProxy::DeleteComponentAt(const FIntPoint& Key)
+{
+	if (!LandscapeInfo || LandscapeComponents.Num() <= 1)
+	{
+		return false;
+	}
+	ULandscapeComponent* Render = LandscapeInfo->XYtoComponentMap.FindRef(Key);
+	if (!Render)
+	{
+		return false;
+	}
+	const FIntPoint Base = Render->GetSectionBase();
+	const int32 CSQ = Render->ComponentSizeQuads;
+
+	if (ULandscapeHeightfieldCollisionComponent* Collision = Render->GetCollisionComponent())
+	{
+		Collision->SetRenderComponent(nullptr);
+		Render->SetCollisionComponent(nullptr);
+		DestroyComponent(Collision);
+	}
+	DestroyComponent(Render);
+	RebuildComponentReferences();
+
+	TArray<ULandscapeComponent*> NoChangedHeights;
+	RefreshHeightDerivedData(Base, { Base.X + CSQ, Base.Y + CSQ }, NoChangedHeights);
+	return true;
+}
+
+bool ALandscapeProxy::FindComponentKeyUnderRay(const FRay& WorldRay, bool bForAdd, FIntPoint& OutKey) const
+{
+	const USceneComponent* Root = GetRootComponent();
+	if (!Root || !LandscapeInfo || ComponentSizeQuads <= 0)
+	{
+		return false;
+	}
+	const FMatrix WorldToLocal = Root->GetWorldMatrix().Inverse();
+	FVector LocalHit;
+	if (bForAdd)
+	{
+		float MinZ = FLT_MAX;
+		float MaxZ = -FLT_MAX;
+		for (const ULandscapeComponent* Component : LandscapeComponents)
+		{
+			if (Component)
+			{
+				MinZ = std::min(MinZ, Component->CachedLocalBox.Min.Z);
+				MaxZ = std::max(MaxZ, Component->CachedLocalBox.Max.Z);
+			}
+		}
+		const float PlaneZ = MinZ <= MaxZ ? (MinZ + MaxZ) * 0.5f : 0.0f;
+
+		const FVector Origin = WorldToLocal.TransformPosition(WorldRay.Origin);
+		const FVector Direction = WorldToLocal.TransformVector(WorldRay.Direction);
+		if (std::abs(Direction.Z) < 1e-6f)
+		{
+			return false;
+		}
+		const float T = (PlaneZ - Origin.Z) / Direction.Z;
+		if (T <= 0.0f)
+		{
+			return false;
+		}
+		LocalHit = Origin + Direction * T;
+	}
+	else
+	{
+		FVector WorldHit;
+		if (!RaycastLandscape(WorldRay, WorldHit))
+		{
+			return false;
+		}
+		LocalHit = WorldToLocal.TransformPosition(WorldHit);
+	}
+	const float CSQ = static_cast<float>(ComponentSizeQuads);
+	OutKey = { FMath::FloorToInt(LocalHit.X / CSQ), FMath::FloorToInt(LocalHit.Y / CSQ) };
+	return bForAdd ? CanAddComponentAt(OutKey) : HasComponentAt(OutKey);
+}
+
+void ALandscapeProxy::BuildComponentOutline(const FIntPoint& Key, TArray<FVector>& OutWorldRing) const
+{
+	OutWorldRing.Empty();
+	const USceneComponent* Root = GetRootComponent();
+	FIntPoint ExtMin, ExtMax;
+	if (!Root || ComponentSizeQuads <= 0 || !GetVertexExtent(ExtMin, ExtMax))
+	{
+		return;
+	}
+	constexpr int32 StepsPerSide = 16;
+	constexpr float LiftZ = 0.1f;
+	const FMatrix LocalToWorld = Root->GetWorldMatrix();
+	const float CSQ = static_cast<float>(ComponentSizeQuads);
+	const float X0 = static_cast<float>(Key.X) * CSQ;
+	const float Y0 = static_cast<float>(Key.Y) * CSQ;
+	const FVector Corners[5] = {
+		FVector(X0, Y0, 0.0f), FVector(X0 + CSQ, Y0, 0.0f), FVector(X0 + CSQ, Y0 + CSQ, 0.0f), FVector(X0, Y0 + CSQ, 0.0f), FVector(X0, Y0, 0.0f) };
+	for (int32 Side = 0; Side < 4; ++Side)
+	{
+		for (int32 i = 0; i <= StepsPerSide; ++i)
+		{
+			if (Side > 0 && i == 0)
+			{
+				continue;
+			}
+			const float T = static_cast<float>(i) / static_cast<float>(StepsPerSide);
+			FVector P = Corners[Side] + (Corners[Side + 1] - Corners[Side]) * T;
+			const float SampleX = std::clamp(P.X, static_cast<float>(ExtMin.X), static_cast<float>(ExtMax.X) - 0.001f);
+			const float SampleY = std::clamp(P.Y, static_cast<float>(ExtMin.Y), static_cast<float>(ExtMax.Y) - 0.001f);
+			float Z = 0.0f;
+			if (!GetLocalHeightAt(P.X, P.Y, Z))
+			{
+				GetLocalHeightAt(SampleX, SampleY, Z);
+			}
+			P.Z = Z + LiftZ;
+			OutWorldRing.Add(LocalToWorld.TransformPosition(P));
+		}
+	}
+}
+
 void ALandscapeProxy::RefreshHeightDerivedData(const FIntPoint& DirtyMin, const FIntPoint& DirtyMax, const TArray<ULandscapeComponent*>& ChangedComponents)
 {
 	// 원본이 바뀐 컴포넌트: 충돌 사본(역할 1·3이 읽는 값), 박스, 씬 경계

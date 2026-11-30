@@ -146,6 +146,14 @@ public:
 		const FVector& FlattenTargetWorld, const std::function<void(ULandscapeComponent*)>& OnBeforeModify = {});
 
 	void OnComponentHeightsChanged(ULandscapeComponent* Component);
+
+	void CreateFlat(int32 InComponentSizeQuads, int32 NumComponentsX, int32 NumComponentsY);
+	bool HasComponentAt(const FIntPoint& Key) const;
+	bool CanAddComponentAt(const FIntPoint& Key) const;
+	bool AddComponentAt(const FIntPoint& Key);
+	bool DeleteComponentAt(const FIntPoint& Key);
+	bool FindComponentKeyUnderRay(const FRay& WorldRay, bool bForAdd, FIntPoint& OutKey) const;
+	void BuildComponentOutline(const FIntPoint& Key, TArray<FVector>& OutWorldRing) const;
 private:
 	void DestroyLandscapeInfo();
 	void RebuildComponentReferences();

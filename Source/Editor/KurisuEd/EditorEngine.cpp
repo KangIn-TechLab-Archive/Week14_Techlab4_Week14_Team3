@@ -41,6 +41,7 @@
 #include "Editor/KurisuEd/EditorHierarchy.h"
 #include "Editor/Viewports/EditorViewportClient.h"
 #include "Editor/LandscapeEditor/LandscapeEdMode.h"
+#include "Editor/LandscapeEditor/LandscapeModePanel.h"
 #include "UObject/UObjectIterator.h"
 
 #include "Core/EngineLog.h"
@@ -564,6 +565,18 @@ void UEditorEngine::InitPanels()
 	WorldSettingsPanel = LevelEditorTab->AddPanel<FWorldSettingsPanel>();
 	WorldSettingsPanel->SetWorld(GetActiveWorld());
 
+	// UE Landscape 모드 패널: 툴바의 모드 드롭다운으로 연다
+	LandscapeModePanel = LevelEditorTab->AddPanel<FLandscapeModePanel>();
+	LandscapeModePanel->SetTargetResolver([this]() { return ResolveLandscapeTarget(); });
+	LandscapeModePanel->SetOnHeightmapImported([this](ALandscapeProxy* Landscape)
+	{
+		// 컴포넌트가 모두 새로 만들어졌다 → 선택·기즈모를 액터 루트로 다시 잡는다
+		if (OutlinerPanel && Landscape)
+		{
+			OutlinerPanel->SelectActors({ Landscape });
+		}
+	});
+
 	UWorld::SetOnActorDestroyedCallback(
 		[this](UWorld* /*DestroyedInWorld*/, AActor* DestroyedActor)
 		{
@@ -604,6 +617,10 @@ void UEditorEngine::InitPanels()
 			if (OutlinerPanel)
 			{
 				OutlinerPanel->OnActorDestroyed(DestroyedActor);
+			}
+			if (LandscapeModePanel)
+			{
+				LandscapeModePanel->OnActorDestroyed(DestroyedActor);
 			}
 		});
 
@@ -769,6 +786,9 @@ void UEditorEngine::InitCommands()
 		[this]() { return ViewportsPanel ? ViewportsPanel->IsLocationSnapEnabled() : false; },
 		[this]() { return ViewportsPanel ? ViewportsPanel->GetLocationSnapSize() : 1.0f; },
 		[this]() { if (ViewportsPanel) ViewportsPanel->DrawSnapMenu(); });
+	LevelEditorToolbar.SetEditorModeBinding(
+		[]() { return static_cast<int32>(GLandscapeEdMode.EditorMode); },
+		[this](int32 Mode) { if (!IsPlaying()) GLandscapeEdMode.EditorMode = static_cast<ELevelEditorMode>(Mode); });
 	LevelEditorToolbar.SetPlayModeBinding(
 		[this]() { return PlayMode; },
 		[this](EPlayModeType Mode) { PlayMode = Mode; },
@@ -1069,6 +1089,38 @@ void UEditorEngine::Tick(const float DeltaTime)
 			FInputSystem::IsKeyPressed(EKeyCode::G) && EditorSettings)
 		{
 			ViewportsPanel->SetLocationSnapEnabled(!ViewportsPanel->IsLocationSnapEnabled());
+		}
+
+		// UE 편집기 모드 단축키: Shift+1 Selection, Shift+2 Landscape
+		if (!PlayWorld && EditorManager->GetFocusedTab() == LevelEditorTab && !ImGui::GetIO().WantTextInput &&
+			CapturedViewportIndex == -1 && ImGui::GetIO().KeyShift && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyAlt &&
+			(ViewportsPanel->IsHovered() || ViewportsPanel->IsFocused() || OutlinerPanel->IsFocused()))
+		{
+			if (ImGui::IsKeyPressed(ImGuiKey_1, false)) GLandscapeEdMode.EditorMode = ELevelEditorMode::Selection;
+			if (ImGui::IsKeyPressed(ImGuiKey_2, false)) GLandscapeEdMode.EditorMode = ELevelEditorMode::Landscape;
+		}
+
+		// UE Landscape 모드 단축키: [ / ] 브러시 크기, Shift+[ / ] 세기, 1~4 도구. 뷰포트 위에 있을 때만 (패널의 입력칸과 겹치지 않게)
+		if (!PlayWorld && GLandscapeEdMode.IsLandscapeMode() && EditorManager->GetFocusedTab() == LevelEditorTab &&
+			!ImGui::GetIO().WantTextInput && CapturedViewportIndex == -1 && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyAlt &&
+			(ViewportsPanel->IsHovered() || ViewportsPanel->IsFocused()))
+		{
+			const bool bShift = ImGui::GetIO().KeyShift;
+			if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket, true))
+			{
+				bShift ? GLandscapeEdMode.AddToolStrength(-0.05f) : GLandscapeEdMode.ScaleBrushRadius(1.0f / 1.25f);
+			}
+			if (ImGui::IsKeyPressed(ImGuiKey_RightBracket, true))
+			{
+				bShift ? GLandscapeEdMode.AddToolStrength(0.05f) : GLandscapeEdMode.ScaleBrushRadius(1.25f);
+			}
+			if (!bShift && !GLandscapeEdMode.IsStroking())
+			{
+				if (ImGui::IsKeyPressed(ImGuiKey_1, false)) GLandscapeEdMode.SetTool(ELandscapeToolMode::Sculpt);
+				if (ImGui::IsKeyPressed(ImGuiKey_2, false)) GLandscapeEdMode.SetTool(ELandscapeToolMode::Smooth);
+				if (ImGui::IsKeyPressed(ImGuiKey_3, false)) GLandscapeEdMode.SetTool(ELandscapeToolMode::Flatten);
+				if (ImGui::IsKeyPressed(ImGuiKey_4, false)) GLandscapeEdMode.SetTool(ELandscapeToolMode::Paint);
+			}
 		}
 
 		// 활성 뷰포트 시점 동기화
@@ -1397,6 +1449,16 @@ FWorldContext* UEditorEngine::GetPIEWorldContext(int32 WorldPIEInstance)
 
 
 
+ALandscapeProxy* UEditorEngine::ResolveLandscapeTarget() const
+{
+	if (IsPlaying() || !EditorWorld)
+	{
+		return nullptr;
+	}
+	static const TArray<AActor*> NoSelection{};
+	return FLandscapeEdMode::ResolveTargetLandscape(EditorWorld, OutlinerPanel ? OutlinerPanel->GetSelectedActors() : NoSelection);
+}
+
 void UEditorEngine::UpdateGizmoAndPicking()
 {
 	// 뷰포트 밖에서 버튼을 떼도 붓질 한 획은 끝나야 한다. 호버 정보는 아래에서 다시 채운다
@@ -1447,17 +1509,13 @@ void UEditorEngine::UpdateGizmoAndPicking()
 
 	// 랜드스케이프 페인트 모드: 선택한 랜드스케이프가 있으면 기즈모·피킹 대신 붓질 (UE Landscape 모드와 같음)
 	{
-		ALandscapeProxy* PaintLandscape = nullptr;
-		if (!IsPlaying() && !bTrackingGizmoDrag && Gizmo && Gizmo->GetTarget())
-		{
-			PaintLandscape = Cast<ALandscapeProxy>(Gizmo->GetTarget()->GetOwner());
-		}
+		ALandscapeProxy* PaintLandscape = (!IsPlaying() && !bTrackingGizmoDrag) ? ResolveLandscapeTarget() : nullptr;
 		const FVector2 MousePosition = ViewportsPanel->GetLocalMousePosition();
 		const FRect& ViewRect = ViewClient->GetRect();
 		const FRay PaintRay = ViewClient->DeprojectScreenToWorld(FVector2(MousePosition.X - ViewRect.X, MousePosition.Y - ViewRect.Y));
 		const ImGuiIO& PaintIO = ImGui::GetIO();
 		const bool bPaintDown = ImGui::IsMouseDown(ImGuiMouseButton_Left) && !PaintIO.KeyAlt && !PaintIO.KeyCtrl && NavCaptureViewIndex == -1;
-		if (GLandscapeEdMode.bPaintEnabled && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+		if (GLandscapeEdMode.IsLandscapeMode() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
 		{
 			KRS_LOG(Info, "[LandscapePaint] click: landscape={} gizmoTarget={}", PaintLandscape ? 1 : 0, (Gizmo && Gizmo->GetTarget()) ? 1 : 0);
 		}

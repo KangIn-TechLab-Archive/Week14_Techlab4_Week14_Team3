@@ -37,11 +37,19 @@ public:
 		GetLocationSnapSize = std::move(InGetLocationSnapSize);
 		DrawSnapMenu = std::move(InDrawSnapMenu);
 	}
+	// UE 메인 툴바 맨 앞의 편집기 모드 드롭다운 (Selection Mode / Landscape Mode). 상태는 엔진(편집 모드)이 소유한다.
+	// 모드 번호: 0 = Selection, 1 = Landscape
+	void SetEditorModeBinding(std::function<int32()> InGetEditorMode, std::function<void(int32)> InSetEditorMode)
+	{
+		GetEditorMode = std::move(InGetEditorMode);
+		SetEditorMode = std::move(InSetEditorMode);
+	}
 	void Draw();
 
 	static constexpr float Height = 40.0f;
 
 private:
+	void DrawModeGroup();
 	void DrawPlacementGroup();
 	void DrawPlayGroup();
 	void DrawPlayModeMenu();
@@ -57,6 +65,8 @@ private:
 	std::function<bool()> GetLocationSnap;
 	std::function<float()> GetLocationSnapSize;
 	std::function<void()> DrawSnapMenu;
+	std::function<int32()> GetEditorMode;
+	std::function<void(int32)> SetEditorMode;
 
 
 };

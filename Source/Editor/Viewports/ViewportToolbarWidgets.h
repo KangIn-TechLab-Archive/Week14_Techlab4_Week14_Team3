@@ -10,20 +10,24 @@
 
 namespace ViewportToolbarWidgets
 {
-    // 아이콘 이름 → 텍스처. 없는 파일은 한 번만 찾고 Invalid로 기억한다.
-    inline ImTextureID GetIcon(const char* Name)
+    // Engine/Icons/<Folder>/<Name>.png → 텍스처. 없는 파일은 한 번만 찾고 Invalid로 기억한다.
+    inline ImTextureID GetIconAt(const char* Folder, const char* Name)
     {
-        if (!Name) return ImTextureID_Invalid;
+        if (!Folder || !Name) return ImTextureID_Invalid;
         static std::unordered_map<std::string, ImTextureID> Cache;
-        const auto Found = Cache.find(Name);
+        const std::string Key = std::string(Folder) + "/" + Name;
+        const auto Found = Cache.find(Key);
         if (Found != Cache.end()) return Found->second;
         ImTextureID Id = ImTextureID_Invalid;
-        if (UTexture2D* Texture = UAssetManager::GetAssetByPath<UTexture2D>(FString("Engine/Icons/Viewport/") + Name + ".png"))
+        if (UTexture2D* Texture = UAssetManager::GetAssetByPath<UTexture2D>(FString("Engine/Icons/") + Key + ".png"))
             if (Texture->GetResource() && Texture->GetResource()->GetSRV())
                 Id = (ImTextureID)Texture->GetResource()->GetSRV();
-        Cache.emplace(Name, Id);
+        Cache.emplace(Key, Id);
         return Id;
     }
+
+    // 뷰포트 아이콘 (Engine/Icons/Viewport)
+    inline ImTextureID GetIcon(const char* Name) { return GetIconAt("Viewport", Name); }
 
     inline float IconSize() { return EditorStyle::Scale(16.0f); }
     inline float ChevronSize() { return EditorStyle::Scale(8.0f); }
