@@ -147,6 +147,34 @@ void UGameEngine::DispatchInput(FGameViewportClient& Viewport, float DeltaTime)
 		return;
 	}
 
+	UWorld* World = Viewport.GetWorld();
+	APlayerController* PC = World ? World->GetPlayerController() : nullptr;
+
+	if (PC && PC->UsesFreeCursorInput())
+	{
+		const HWND Window = GetEngineLoop().GetMainWindow()->GetHandle();
+
+		if (FInputSystem::IsKeyPressed(EKeyCode::Escape))
+		{
+			Viewport.LostFocus();
+			Viewport.InputKey(nullptr, static_cast<int32>(EKeyCode::Escape), true);
+			return;
+		}
+
+		POINT Cursor{};
+		if (World->IsPaused() || ::IsIconic(Window) ||
+			(PC->IsRightDragLookActive() && !FMouseCapture::IsActive(Window)) ||
+			!::GetCursorPos(&Cursor) || !::ScreenToClient(Window, &Cursor))
+		{
+			Viewport.LostFocus();
+			return;
+		}
+
+		Viewport.DispatchFreeCursorInput(
+			static_cast<float>(Cursor.x), static_cast<float>(Cursor.y), DeltaTime);
+		return;
+	}
+
 	DispatchGameKeyboardInput([&](int32 Key, bool bDown) { Viewport.InputKey(nullptr, Key, bDown); });
 	if (FInputSystem::IsKeyPressed(EKeyCode::Escape)) Viewport.InputKey(nullptr, static_cast<int32>(EKeyCode::Escape), true);
 	if (FInputSystem::IsKeyReleased(EKeyCode::Escape)) Viewport.InputKey(nullptr, static_cast<int32>(EKeyCode::Escape), false);
@@ -211,5 +239,9 @@ bool UGameEngine::SetGameMouseCapture(const UWorld* InWorld, bool bEnabled)
 	RECT Bounds{};
 	::GetClientRect(Window->GetHandle(), &Bounds);
 	::MapWindowPoints(Window->GetHandle(), nullptr, reinterpret_cast<POINT*>(&Bounds), 2);
-	return FMouseCapture::Update(Window->GetHandle(), Bounds, bEnabled);
+
+	const APlayerController* PC = InWorld->GetPlayerController();
+	return FMouseCapture::Update(
+		Window->GetHandle(), Bounds, bEnabled,
+		PC && PC->UsesFreeCursorInput());
 }

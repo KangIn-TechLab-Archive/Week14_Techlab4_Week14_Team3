@@ -1,5 +1,23 @@
 local MAX_GROUND_TRACE_DISTANCE = 100.0
 
+local function ConfigureMouse()
+    if not SetPlayerMouseMode(PlayerMouseMode.RightDragLook) then
+        print("Navigation: mouse mode setup failed. Check which Pawn is possessed.")
+    end
+end
+
+function BeginPlay()
+    ConfigureMouse()
+end
+
+function OnReload()
+    ConfigureMouse()
+end
+
+function EndPlay()
+    SetPlayerMouseMode(PlayerMouseMode.Default)
+end
+
 function OnViewportLeftClick(x, y)
     print("Viewport Clicked")
     local origin, direction = ScreenToWorldRay(x, y)

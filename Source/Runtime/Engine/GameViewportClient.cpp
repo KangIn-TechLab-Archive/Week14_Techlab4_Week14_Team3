@@ -60,6 +60,58 @@ bool FGameViewportClient::UpdateLocalPointer(float X, float Y)
 	return true;
 }
 
+void FGameViewportClient::DispatchFreeCursorInput(
+	float LocalX, float LocalY, float DeltaTime)
+{
+	APlayerController* PC = World ? World->GetPlayerController() : nullptr;
+	if (!PC || !PC->UsesFreeCursorInput())
+		return;
+
+	DispatchGameKeyboardInput([&](int32 Key, bool bDown) {
+		InputKey(nullptr, Key, bDown);
+		});
+
+	const bool bWasDragging = PC->IsRightDragLookActive();
+	const bool bPointerInside = bWasDragging
+		? UpdateLocalPointer(-1.0f, -1.0f)
+		: UpdateLocalPointer(LocalX, LocalY);
+
+	if (bWasDragging && !FInputSystem::IsMouseDown(EMouseButton::Right))
+	{
+		PC->EndRightDragLook();
+	}
+	else if (bPointerInside && FInputSystem::IsMousePressed(EMouseButton::Right))
+	{
+		if (PC->BeginRightDragLook())
+			UpdateLocalPointer(-1.0f, -1.0f);
+	}
+
+	const bool bDragging = PC->IsRightDragLookActive();
+	const int32 LeftKey = static_cast<int32>(EKeyCode::LButton);
+
+	if (bPointerInside && !bWasDragging && !bDragging &&
+		FInputSystem::IsMousePressed(EMouseButton::Left))
+	{
+		InputKey(nullptr, LeftKey, true);
+	}
+
+	// UI 버튼과 Lua의 좌클릭 상태는 드래그 중에도 릴리스한다.
+	if (FInputSystem::IsMouseReleased(EMouseButton::Left))
+		InputKey(nullptr, LeftKey, false);
+
+	// 캡처 시작, 해제 프레임의 델타는 버린다.
+	if (bWasDragging && bDragging)
+	{
+		InputAxis(nullptr, 0, EGameInputAxis::MouseX,
+			static_cast<float>(FInputSystem::GetMouseDeltaX()), DeltaTime);
+		InputAxis(nullptr, 0, EGameInputAxis::MouseY, 
+			static_cast<float>(FInputSystem::GetMouseDeltaY()), DeltaTime);
+	}
+
+	if (PC->UsesFreeCursorInput())
+		PC->ProcessPlayerInput(DeltaTime);
+}
+
 bool FGameViewportClient::InputKey(FViewport* Viewport, int32 Key, bool bDown)
 {
 	if (bDown && Key == static_cast<int32>(EKeyCode::Escape))
@@ -123,6 +175,16 @@ void FGameViewportClient::LostFocus()
 		if (APlayerController* PC = World->GetPlayerController())
 			PC->ClearInputState();
 	}
+
+	bLuaConsumedLeftDown = false;
+
+	if (UWidget* Widget = PressedWidget)
+	{
+		PressedWidget = nullptr;
+		Widget->OnMouseButtonUp(false);
+	}
+
+	UpdateLocalPointer(-1.0f, -1.0f);
 }
 
 bool FGameViewportClient::ScreenToWorldRay(

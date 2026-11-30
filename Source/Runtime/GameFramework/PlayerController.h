@@ -10,6 +10,12 @@ class APlayerCameraManager;
 class AGameHUD;
 class UCurveFloat;
 
+enum class EPlayerMouseMode : uint8
+{
+	Default,
+	RightDragLook,
+};
+
 UCLASS()
 class APlayerController : public AActor
 {
@@ -37,6 +43,16 @@ public:
 	//Wolrd Tick으로부터 전달
 	void UpdateCameraManager(float DeltaTime);
 	APlayerCameraManager* GetCameraManager() const { return PlayerCameraManager; }
+
+	void SetPlayerMouseMode(EPlayerMouseMode Mode);
+	bool UsesFreeCursorInput() const
+	{
+		return PlayerMouseMode == EPlayerMouseMode::RightDragLook;
+	}
+
+	bool BeginRightDragLook();
+	void EndRightDragLook();
+	bool IsRightDragLookActive() const { return bRightDragLookActive; }
 private:
 
 	APlayerCameraManager* PlayerCameraManager = nullptr;
@@ -47,4 +63,6 @@ private:
 	float MouseAxisY = 0.0f;
 	float LookSensitivity = 0.1f;
 	ECursorMode CursorMode = ECursorMode::Free;
+	EPlayerMouseMode PlayerMouseMode = EPlayerMouseMode::Default;
+	bool bRightDragLookActive = false;
 };

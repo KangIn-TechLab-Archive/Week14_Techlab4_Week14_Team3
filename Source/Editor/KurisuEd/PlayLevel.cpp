@@ -8,6 +8,7 @@
 #include "Core/StatOverlay.h"
 #include "Input/InputSystem.h"
 #include "Input/GameKeyboardInput.h"
+#include "Input/MouseCapture.h"
 
 #include "Render/GeometryGenerator.h"
 
@@ -25,6 +26,7 @@
 #include "GameFramework/Actor/PointLightActor.h"
 #include "GameFramework/Actor/SpotLightActor.h"
 #include "GameFramework/SpringArmComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -120,11 +122,112 @@ void UEditorEngine::ToggleBetweenPIEandSIE()
 	OnActiveWorldChanged();
 }
 
+void UEditorEngine::TickFreeCursorPIEInput(
+	FGameViewportClient& GameViewport, APlayerController& PC, float DeltaTime)
+{
+	bPendingPIEMouseCapture = false;
+
+	const bool bSeparateWindow = IsPIEInWindow();
+	const HWND InputWindow = bSeparateWindow
+		? PIEWindow->GetHandle()
+		: MainWindow->GetHandle();
+
+	const auto ClearGameInput = [&]() {
+		GameViewport.LostFocus();
+		EndPIEMouseCapture();
+		};
+
+	if (::GetForegroundWindow() != InputWindow || ::IsIconic(InputWindow) ||
+		(PC.IsRightDragLookActive() && !FMouseCapture::IsActive(InputWindow)))
+	{
+		ClearGameInput();
+		return;
+	}
+
+	int32 Left, Top, Right, Bottom;
+	POINT Cursor{};
+	if (!GetPIECaptureScreenRect(Left, Top, Right, Bottom) ||
+		!::GetCursorPos(&Cursor))
+	{
+		ClearGameInput();
+		return;
+	}
+
+	const FRect Rect{
+		static_cast<float>(Left), static_cast<float>(Top),
+		static_cast<float>(Right - Left), static_cast<float>(Bottom - Top)
+	};
+	GameViewport.SetRect(Rect);
+
+	const float X = static_cast<float>(Cursor.x - Left);
+	const float Y = static_cast<float>(Cursor.y - Top);
+	const bool bInside =
+		X >= 0.0f && X < Rect.Width && Y >= 0.0f && Y < Rect.Height;
+	const bool bDragging = PC.IsRightDragLookActive();
+
+	const bool bEditorAllowsMouse = ViewportsPanel && ViewportsPanel->IsHovered() &&
+		!ImGui::GetIO().WantTextInput &&
+		!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+
+	if (!bSeparateWindow && !bDragging && !bIsSimulatingInEditor &&
+		bInside && bEditorAllowsMouse &&
+		(FInputSystem::IsMousePressed(EMouseButton::Left) ||
+			FInputSystem::IsMousePressed(EMouseButton::Right)))
+	{
+		ViewportsPanel->SetActiveViewIndex(PIEViewIndex);
+	}
+
+	const bool bFocused = bDragging || bSeparateWindow ||
+		(bInside && bEditorAllowsMouse &&
+			ViewportsPanel->GetActiveViewIndex() == PIEViewIndex);
+
+	if (!bFocused)
+	{
+		ClearGameInput();
+		return;
+	}
+
+	if (FInputSystem::IsKeyPressed(EKeyCode::Escape))
+	{
+		ClearGameInput();
+		ImGui::SetKeyOwner(
+			ImGuiKey_Escape, ImGuiKeyOwner_Any, ImGuiInputFlags_LockUntilRelease);
+		RequestEndPlayMap();
+		return;
+	}
+
+	if (!bSeparateWindow && FInputSystem::IsKeyPressed(EKeyCode::F8))
+	{
+		ClearGameInput();
+		ToggleBetweenPIEandSIE();
+		return;
+	}
+
+	const bool bReleaseMouse = FInputSystem::IsKeyDown(EKeyCode::Shift) &&
+		FInputSystem::IsKeyPressed(EKeyCode::F1);
+
+	if (bReleaseMouse || bIsPaused || bIsSimulatingInEditor)
+	{
+		ClearGameInput();
+		return;
+	}
+
+	GameViewport.DispatchFreeCursorInput(X, Y, DeltaTime);
+}
+
 void UEditorEngine::TickPIEInput(float DeltaTime)
 {
 	FWorldContext* Context = GetPIEWorldContext();
 	if (!Context || !Context->GameViewport) return;
 	FGameViewportClient& GameViewport = *Context->GameViewport;
+
+	if (APlayerController* PC = PlayWorld ? PlayWorld->GetPlayerController() : nullptr;
+		PC && PC->UsesFreeCursorInput())
+	{
+		TickFreeCursorPIEInput(GameViewport, *PC, DeltaTime);
+		return;
+	}
+
 	const FVector2 Mouse = ViewportsPanel->GetLocalMousePosition();
 	const FRect PIEViewRect = (PIEViewIndex >= 0 && PIEViewIndex < AllViewportClients.Num() && AllViewportClients[PIEViewIndex])
 		? AllViewportClients[PIEViewIndex]->GetRect() : FRect{};
@@ -290,6 +393,16 @@ void UEditorEngine::EndPIEMouseCapture()
 {
 	bPendingPIEMouseCapture = false;
 	if (!bGameMouseCaptured) return;
+
+	if (bPIERawMouseCapture)
+	{
+		bPIERawMouseCapture = false;
+		bGameMouseCaptured = false;
+		FMouseCapture::Release();
+		ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+		return;
+	}
+
 	bGameMouseCaptured = false;
 	::ClipCursor(nullptr);
 	::ShowCursor(TRUE);
@@ -311,6 +424,30 @@ bool UEditorEngine::SetGameMouseCapture(const UWorld* InWorld, bool bEnabled)
 		EndPIEMouseCapture();
 		return false;
 	}
+
+	const APlayerController* PC = InWorld->GetPlayerController();
+	if (PC && PC->UsesFreeCursorInput())
+	{
+		int32 Left, Top, Right, Bottom;
+		if (!GetPIECaptureScreenRect(Left, Top, Right, Bottom))
+			return false;
+
+		const HWND InputWindow = IsPIEInWindow()
+			? PIEWindow->GetHandle()
+			: MainWindow->GetHandle();
+
+		EndViewportNavCapture();
+		LeftPressViewIndex = -1;
+
+		if (!FMouseCapture::Update(InputWindow, RECT{ Left, Top, Right, Bottom }, true, true))
+			return false;
+
+		bPIERawMouseCapture = true;
+		bGameMouseCaptured = true;
+		ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouse;
+		return true;
+	}
+
 	BeginPIEMouseCapture();
 	return bGameMouseCaptured;
 }

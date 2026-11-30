@@ -8,6 +8,7 @@
 #include "Render/SceneRenderData.h"
 #include "Render/SceneViewTargets.h"
 #include "Render/SceneRenderOptions.h"
+#include "Input/GameKeyboardInput.h"
 #include "UI/UIDrawList.h"
 
 #include <functional>
@@ -117,6 +118,7 @@ public:
 		float X, float Y, FRay* OutRay);
 
 	bool UpdateLocalPointer(float X, float Y);
+	void DispatchFreeCursorInput(float LocalX, float LocalY, float DeltaTime);
 protected:
 	virtual bool HandleUIKey(int32 Key, bool bDown);
 	virtual bool HandleUIAxis(EGameInputAxis AxisKey, float Delta);

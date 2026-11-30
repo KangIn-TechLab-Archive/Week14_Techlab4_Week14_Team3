@@ -150,6 +150,8 @@ private:
 	void UpdateSingleViewportClient(FEditorViewportClient* ViewClient, int32 ViewIndex);
 	// PIE View를 게임 카메라 상태와 동기화한다.
 	void UpdatePIEViewCamera();
+	void TickFreeCursorPIEInput(
+		FGameViewportClient& GameViewport, APlayerController& PC, float DeltaTime);
 	void TickPIEInput(float DeltaTime);
 
 	// UE PIE 마우스 캡처: Viewport를 클릭(또는 PIE 시작)하면 커서를 숨기고 PIE 영역에 가둔 채
@@ -293,6 +295,7 @@ private:
 	FString PendingThumbnailScene;
 
 	bool bGameMouseCaptured = false;
+	bool bPIERawMouseCapture = false;
 	// PIE 시작 / SIE → 게임 복귀 시 다음 입력 틱에서 자동 캡처 (UE bCaptureMouseOnLaunch)
 	bool bPendingPIEMouseCapture = false;
 	// 캡처 중 커서를 되돌려 놓는 화면 좌표

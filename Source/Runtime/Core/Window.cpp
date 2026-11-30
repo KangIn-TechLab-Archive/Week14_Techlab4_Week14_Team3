@@ -310,8 +310,18 @@ LRESULT FWindow::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 		FInputSystem::OnMouseUp(EMouseButton::Left);
 		break;
 	case WM_RBUTTONDOWN:
+	{
+		POINT Press{
+			static_cast<short>(LOWORD(lParam)),
+			static_cast<short>(HIWORD(lParam))
+		};
+
+		if (::ClientToScreen(hWnd, &Press))
+			FMouseCapture::RecordRightPress(hWnd, Press);
+
 		FInputSystem::OnMouseDown(EMouseButton::Right);
 		break;
+	}
 	case WM_RBUTTONUP:
 		FInputSystem::OnMouseUp(EMouseButton::Right);
 		break;

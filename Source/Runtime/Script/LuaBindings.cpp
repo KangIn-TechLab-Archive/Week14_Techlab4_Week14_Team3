@@ -3,6 +3,7 @@
 #include "LuaBindingsInternal.h"
 
 #include "GameFramework/Actor.h"
+#include "GameFramework/Pawn.h"
 #include "Script/LuaActorRef.h"
 #include "Script/LuaWidgetRef.h"
 #include "Script/CoroutineScheduler.h"
@@ -81,6 +82,34 @@ namespace LuaBindingsDetail
 		// 실제 전환은 다음 Tick 시작. 호출한 뒤의 코드도 이번 프레임에는 그대로 실행된다.
 		Lua.set_function("OpenLevel", [](sol::this_environment ThisEnv, const FString& LevelName) {
 			UGameplayStatics::OpenLevel(WorldFromEnv(ThisEnv, "OpenLevel"), LevelName);
+			});
+		// 마우스 모드
+		Lua.new_enum(
+			"PlayerMouseMode",
+			"Default", EPlayerMouseMode::Default,
+			"RightDragLook", EPlayerMouseMode::RightDragLook);
+
+		Lua.set_function(
+			"SetPlayerMouseMode",
+			[](sol::this_environment Env, EPlayerMouseMode Mode) -> bool
+			{
+				if (Mode != EPlayerMouseMode::Default &&
+					Mode != EPlayerMouseMode::RightDragLook)
+				{
+					return false;
+				}
+
+				AActor* Owner = OwnerFromEnv(Env);
+				UWorld* World = Owner ? Owner->GetWorld() : nullptr;
+				if (!World || !World->IsGameWorld())
+					return false;
+
+				APlayerController* PC = World->GetPlayerController();
+				if (!PC || PC->GetPawn() != Owner)
+					return false;
+
+				PC->SetPlayerMouseMode(Mode);
+				return true;
 			});
 		// 커서 잠금 모드
 		Lua.new_enum("CursorMode", "Free", ECursorMode::Free, "Locked", ECursorMode::Locked);
