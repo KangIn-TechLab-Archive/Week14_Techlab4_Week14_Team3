@@ -8,6 +8,7 @@
 #include "Serialization/StructuredArchive.h"
 
 #include <optional>
+#include <array>
 
 class UWorld;
 struct FNavMeshData;
@@ -26,6 +27,7 @@ struct FNavMeshDebugGeometry
 {
 	TArray<FVector> FaceVertices;
 	TArray<FVector> BoundaryVertices;
+	std::array<uint64, 64> AreaPolygonCounts{};
 };
 
 enum class ENavPathStatus : uint8

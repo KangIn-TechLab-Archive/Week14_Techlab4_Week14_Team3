@@ -1,6 +1,7 @@
 #include "EnginePCh.h"
-#include "Navigation/NavigationSystem.h"
+#include "Navigation/NavAreaDefinition.h"
 #include "Navigation/NavGeometry.h"
+#include "Navigation/NavigationSystem.h"
 #include "Navigation/RecastNavMesh.h"
 
 #include "Components/CapsuleComponent.h"
@@ -10,12 +11,15 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor/MyCharacter.h"
 #include "GameFramework/Pawn.h"
-#include "Math/EngineMath.h"
-#include "Math/Box.h"
-#include "Render/Mesh.h"
-#include "Serialization/StructuredArchiveSlots.h"
+#include "Landscape/LandscapeComponent.h"
 #include "Landscape/LandscapeDataAccess.h"
 #include "Landscape/LandscapeHeightfieldCollisionComponent.h"
+#include "Landscape/LandscapeLayerInfoObject.h"
+#include "Math/Box.h"
+#include "Math/EngineMath.h"
+#include "Math/IntPoint.h"
+#include "Render/Mesh.h"
+#include "Serialization/StructuredArchiveSlots.h"
 
 #include <DetourAlloc.h>
 #include <DetourCommon.h>
@@ -25,15 +29,16 @@
 #include <Recast.h>
 
 #include <algorithm>
+#include <array>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <vector>
-#include <utility>
-#include <chrono>
-#include <cctype>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -58,11 +63,16 @@ namespace
 	{
 		const FStaticMeshData* StaticLOD0 = nullptr;
 		const ULandscapeHeightfieldCollisionComponent* Landscape = nullptr;
+		const ULandscapeComponent* LandscapeRender = nullptr;
+
 		FMatrix LocalToWorld = FMatrix::Identity;
 		FMatrix WorldToLocal = FMatrix::Identity;
+		FMatrix WorldToLayerLocal = FMatrix::Identity;
+
 		FBox RecastBounds{};
 		float SampleSpacing = 1.0f;
 		bool bMirrored = false;
+		bool bHasPaintedCustomArea = false;
 	};
 
 	bool IsFiniteMatrix(const FMatrix& Matrix)
@@ -201,6 +211,22 @@ namespace
 
 				Source.bMirrored = Determinant < 0.0f;
 
+				if (const auto* Render = Landscape->GetRenderComponent())
+				{
+					const FMatrix LayerToWorld = Render->GetWorldMatrix();
+					const float LayerDeterminant = LayerToWorld.Determinant();
+					if (IsFiniteMatrix(LayerToWorld) &&
+						std::isfinite(LayerDeterminant) && LayerDeterminant != 0.0f)
+					{
+						const FMatrix LayerInverse = LayerToWorld.Inverse();
+						if (IsFiniteMatrix(LayerInverse))
+						{
+							Source.LandscapeRender = Render;
+							Source.WorldToLayerLocal = LayerInverse;
+						}
+					}
+				}
+
 				const auto [Lowest, Highest] = std::minmax_element(
 					Landscape->CollisionHeightData.begin(),
 					Landscape->CollisionHeightData.end());
@@ -217,9 +243,22 @@ namespace
 		return !OutSources.IsEmpty();
 	}
 
-	Navigation::FRecastGeometry ConvertLandscapeSlice(
-		const FNavBuildSource& Source, const FBox& RasterBounds)
+	struct FLandscapeSliceRange
 	{
+		int32 X0 = 0;
+		int32 Y0 = 0;
+		int32 X1 = 0;
+		int32 Y1 = 0;
+	};
+
+	Navigation::FRecastGeometry ConvertLandscapeSlice(
+		const FNavBuildSource& Source,
+		const FBox& RasterBounds,
+		FLandscapeSliceRange* OutRange = nullptr)
+	{
+		if (OutRange)
+			*OutRange = {};
+
 		Navigation::FRecastGeometry Out;
 		const auto& Landscape = *Source.Landscape;
 		const int32 Quads = Landscape.CollisionSizeQuads;
@@ -244,6 +283,9 @@ namespace
 
 		if (X0 >= X1 || Y0 >= Y1)
 			return Out;
+
+		if (OutRange)
+			*OutRange = { X0, Y0, X1, Y1 };
 
 		const int32 SliceStride = X1 - X0 + 1;
 		Out.Vertices.Reserve(3 * SliceStride * (Y1 - Y0 + 1));
@@ -289,6 +331,537 @@ namespace
 		}
 
 		return Out;
+	}
+
+	bool IsNavigationPaintLayer(const ULandscapeLayerInfoObject* Info)
+	{
+		return Info &&
+			(!Info->bNoWeightBlend || Info->bUseNoWeightBlendForNavigation);
+	}
+
+	bool ValidateLandscapeAreaMappings(
+		TArray<FNavBuildSource>& Sources,
+		const Navigation::FNavAreaRegistry& Registry)
+	{
+		for (FNavBuildSource& Source : Sources)
+		{
+			const auto* Render = Source.LandscapeRender;
+			if (!Render || Render->ComponentSizeQuads <= 0)
+				continue;
+
+			const int64 Size = static_cast<int64>(Render->ComponentSizeQuads) + 1;
+			const int64 VertexCount = Size * Size;
+
+			for (const auto& Layer : Render->LayerWeights)
+			{
+				const auto* Info = Layer.LayerInfo;
+				if (!IsNavigationPaintLayer(Info) ||
+					Info->NavigationAreaId == Navigation::DefaultAreaId ||
+					!std::any_of(Layer.Weights.begin(), Layer.Weights.end(),
+						[](uint8 Weight) { return Weight != 0; }))
+				{
+					continue;
+				}
+
+				if (Layer.Weights.Num() != VertexCount ||
+					!Registry.Find(Info->NavigationAreaId))
+				{
+					KRS_LOG(Warning,
+						"Navigation: invalid painted area mapping on layer '{}' (area {}) in {}",
+						Info->GetAssetPath(), Info->NavigationAreaId, Render->GetName());
+					return false;
+				}
+
+				Source.bHasPaintedCustomArea = true;
+			}
+		}
+
+		return true;
+	}
+
+	uint8 SampleDominantLandscapeArea(
+		const FNavBuildSource& Source,
+		const FVector& SurfacePoint)
+	{
+		const auto* Render = Source.LandscapeRender;
+		if (!Source.bHasPaintedCustomArea || !Render)
+			return Navigation::DefaultAreaId;
+
+		const FVector Local = Source.WorldToLayerLocal.TransformPosition(
+			Navigation::FromRecast(SurfacePoint));
+
+		if (!std::isfinite(Local.X) || !std::isfinite(Local.Y))
+			return Navigation::DefaultAreaId;
+
+		const int32 Quads = Render->ComponentSizeQuads;
+		const int32 Size = Quads + 1;
+		const int64 VertexCount = static_cast<int64>(Size) * Size;
+
+		const double X = std::clamp(double(Local.X), 0.0, double(Quads));
+		const double Y = std::clamp(double(Local.Y), 0.0, double(Quads));
+		const int32 X0 = static_cast<int32>(std::floor(X));
+		const int32 Y0 = static_cast<int32>(std::floor(Y));
+		const int32 X1 = std::min(X0 + 1, Quads);
+		const int32 Y1 = std::min(Y0 + 1, Quads);
+		const double TX = X - X0;
+		const double TY = Y - Y0;
+
+		int32 BestWeight = 0;
+		int32 BestArea = Navigation::DefaultAreaId;
+
+		for (const auto& Layer : Render->LayerWeights)
+		{
+			const auto* Info = Layer.LayerInfo;
+			if (!IsNavigationPaintLayer(Info) || Layer.Weights.Num() != VertexCount)
+				continue;
+
+			const auto Weight = [&](int32 Column, int32 Row)
+				{
+					return double(Layer.Weights[Row * Size + Column]);
+				};
+
+			// 각 레이어의 4개 샘플을 bi-linear 보간하여 weight를 구하고, 가장 큰 weight를 가진 레이어의 NavigationAreaId를 반환한다.
+			const double A = std::lerp(Weight(X0, Y0), Weight(X1, Y0), TX);
+			const double B = std::lerp(Weight(X0, Y1), Weight(X1, Y1), TX);
+			const int32 Value = static_cast<int32>(
+				std::lround(std::lerp(A, B, TY) * 256.0));
+
+			if (Value > BestWeight ||
+				(Value > 0 && Value == BestWeight && Info->NavigationAreaId < BestArea))
+			{
+				BestWeight = Value;
+				BestArea = Info->NavigationAreaId;
+			}
+		}
+
+		return static_cast<uint8>(BestArea);
+	}
+
+	using FNavScratchHeightfield =
+		std::unique_ptr<rcHeightfield, decltype(&rcFreeHeightField)>;
+
+	FNavScratchHeightfield CreateNavScratchHeightfield(
+		rcContext& Context, const rcConfig& Config)
+	{
+		FNavScratchHeightfield Field(rcAllocHeightfield(), &rcFreeHeightField);
+		if (Field && !rcCreateHeightfield(
+			&Context, *Field, Config.width, Config.height,
+			Config.bmin, Config.bmax, Config.cs, Config.ch))
+		{
+			Field.reset();
+		}
+		return Field;
+	}
+
+	bool RasterizeNavGeometry(
+		rcContext& Context,
+		const rcConfig& Config,
+		const Navigation::FRecastGeometry& Geometry,
+		rcHeightfield& Field,
+		std::vector<uint8>& OutTriangleAreas)
+	{
+		const int TriangleCount = Geometry.Triangles.Num() / 3;
+		OutTriangleAreas.assign(TriangleCount, RC_NULL_AREA);
+		if (TriangleCount == 0)
+			return true;
+
+		const int VertexCount = Geometry.Vertices.Num() / 3;
+		rcMarkWalkableTriangles(&Context, Config.walkableSlopeAngle,
+			Geometry.Vertices.GetData(), VertexCount,
+			Geometry.Triangles.GetData(), TriangleCount, OutTriangleAreas.data());
+
+		return rcRasterizeTriangles(&Context,
+			Geometry.Vertices.GetData(), VertexCount,
+			Geometry.Triangles.GetData(), OutTriangleAreas.data(), TriangleCount,
+			Field, Config.walkableClimb);
+	}
+
+	template<class FVisitor>
+	void VisitMatchingNavSpanTops(
+		const rcHeightfield& Raster, const rcCompactHeightfield& Compact,
+		FVisitor&& Visit)
+	{
+		for (int Z = 0; Z < Compact.height; ++Z)
+		{
+			for (int32 X = 0; X < Compact.width; ++X)
+			{
+				const int32 Column = X + Z * Compact.width;
+				const auto& Cell = Compact.cells[Column];
+				const rcSpan* RasterSpan = Raster.spans[Column];
+				const int32 End = static_cast<int32>(Cell.index + Cell.count);
+
+				for (int32 Index = static_cast<int32>(Cell.index);
+					Index < End && RasterSpan; ++Index)
+				{
+					const auto Floor = Compact.spans[Index].y;
+					while (RasterSpan && RasterSpan->smax < Floor)
+						RasterSpan = RasterSpan->next;
+
+					if (RasterSpan && RasterSpan->smax == Floor)
+						Visit(X, Z, Index, *RasterSpan);
+				}
+			}
+		}
+	}
+
+	using FNavClippedPolygon = std::array<FVector, 12>;
+
+	// Recast X 또는 Z 경계로 다각형을 잘라 지정한 쪽의 정점을 남긴다.
+	// 변이 경계를 가로지르면 높이까지 보간한 교차점을 추가한다.
+	// 결과를 Output에 기록하고 남은 정점 수를 반환한다.
+	int32 ClipNavPolygon(
+		const FNavClippedPolygon& Input, int32 Count, FNavClippedPolygon& Output,
+		int32 Axis, float Boundary, bool bKeepGreater)
+	{
+		if (Count == 0)
+			return 0;
+
+		const auto Distance = [&](const FVector& Point)
+			{
+				const float Value = (Axis == 0 ? Point.X : Point.Z) - Boundary;
+				return bKeepGreater ? Value : -Value;
+			};
+
+		int32 OutputCount = 0;
+		FVector Previous = Input[Count - 1];
+		float PreviousDistance = Distance(Previous);
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			const FVector& Current = Input[Index];
+			const float CurrentDistance = Distance(Current);
+			const bool bPreviousInside = PreviousDistance >= 0.0f;
+			const bool bCurrentInside = CurrentDistance >= 0.0f;
+
+			if (bPreviousInside != bCurrentInside &&
+				PreviousDistance != 0.0f && CurrentDistance != 0.0f)
+			{
+				const float T = PreviousDistance / (PreviousDistance - CurrentDistance);
+				FVector Intersection = Previous + (Current - Previous) * T;
+				(Axis == 0 ? Intersection.X : Intersection.Z) = Boundary;
+				Output[OutputCount++] = Intersection;
+			}
+			if (bCurrentInside)
+				Output[OutputCount++] = Current;
+
+			Previous = Current;
+			PreviousDistance = CurrentDistance;
+		}
+
+		return OutputCount;
+	}
+
+	double CrossNavXZ(const FVector& A, const FVector& B)
+	{
+		return double(A.X) * B.Z - double(A.Z) * B.X;
+	}
+
+	struct FNavTerrainSample
+	{
+		FVector Point = FVector::ZeroVector;
+		float TopY = 0.0f;
+		bool bContainsCellCenter = false;
+	};
+
+	bool TrySampleNavTriangleInCell(
+		const std::array<FVector, 3>& Triangle, const rcConfig& Config,
+		float MinX, float MinZ, int Floor, FNavTerrainSample& Out)
+	{
+		const float MaxX = MinX + Config.cs;
+		const float MaxZ = MinZ + Config.cs;
+		FNavClippedPolygon A;
+		FNavClippedPolygon B;
+
+		std::copy(Triangle.begin(), Triangle.end(), A.begin());
+
+		// 셀의 XZ 경계 네 개로 지형 삼각형을 잘라 셀 내부에 놓인 표면을 구한다.
+		// 셀 중심을 덮지 않는 삼각형도 겹친 표면 안에서 샘플을 고를 수 있다.
+		int32 Count = ClipNavPolygon(A, 3, B, 0, MinX, true);
+		Count = ClipNavPolygon(B, Count, A, 0, MaxX, false);
+		Count = ClipNavPolygon(A, Count, B, 2, MinZ, true);
+		Count = ClipNavPolygon(B, Count, A, 2, MaxZ, false);
+		if (Count < 3)
+			return false;
+
+		double Area2 = 0.0;
+		for (int32 Index = 1; Index + 1 < Count; ++Index)
+			Area2 += CrossNavXZ(A[Index] - A[0], A[Index + 1] - A[0]);
+
+		if (Area2 == 0.0)
+			return false;
+
+		float LowY = A[0].Y;
+		float HighY = A[0].Y;
+		FVector Center = FVector::ZeroVector;
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			LowY = std::min(LowY, A[Index].Y);
+			HighY = std::max(HighY, A[Index].Y);
+			Center += A[Index];
+		}
+
+		const float RelativeLow = std::max(0.0f, LowY - Config.bmin[1]);
+		const float RelativeHigh = std::min(
+			Config.bmax[1] - Config.bmin[1], HighY - Config.bmin[1]);
+
+		if (RelativeHigh < RelativeLow)
+			return false;
+
+		const float InverseHeight = 1.0f / Config.ch;
+		const int32 MinVoxel = std::clamp(
+			static_cast<int32>(std::floor(RelativeLow * InverseHeight)),
+			0, RC_SPAN_MAX_HEIGHT);
+		if (MinVoxel >= RC_SPAN_MAX_HEIGHT)
+			return false;
+
+		const int32 MaxVoxel = std::clamp(
+			static_cast<int32>(std::ceil(RelativeHigh * InverseHeight)),
+			MinVoxel + 1, RC_SPAN_MAX_HEIGHT);
+		if (MaxVoxel != Floor)
+			return false;
+
+		Out.Point = Center / static_cast<float>(Count);
+		Out.TopY = HighY;
+		Out.bContainsCellCenter = false;
+
+		const FVector EdgeAB = Triangle[1] - Triangle[0];
+		const FVector EdgeAC = Triangle[2] - Triangle[0];
+		const FVector CellCenter(
+			MinX + Config.cs * 0.5f, 0.0f, MinZ + Config.cs * 0.5f);
+		const FVector Offset = CellCenter - Triangle[0];
+		const double Denominator = CrossNavXZ(EdgeAB, EdgeAC);
+		if (Denominator != 0.0)
+		{
+			const double U = CrossNavXZ(Offset, EdgeAC) / Denominator;
+			const double V = CrossNavXZ(EdgeAB, Offset) / Denominator;
+			if (U >= 0.0 && V >= 0.0 && U + V <= 1.0)
+			{
+				Out.Point = Triangle[0] + EdgeAB * static_cast<float>(U) +
+					EdgeAC * static_cast<float>(V);
+				Out.bContainsCellCenter = true;
+			}
+		}
+
+		return true;
+	}
+
+	bool FindNavTerrainSample(
+		const FNavBuildSource& Source, const FLandscapeSliceRange& Slice,
+		const Navigation::FRecastGeometry& Geometry,
+		const std::vector<unsigned char>& TriangleAreas,
+		const rcConfig& Config, int32 X, int32 Z, int32 Floor,
+		FNavTerrainSample& Out)
+	{
+		const float MinX = Config.bmin[0] + static_cast<float>(X) * Config.cs;
+		const float MinZ = Config.bmin[2] + static_cast<float>(Z) * Config.cs;
+		const float Y = Config.bmin[1] + static_cast<float>(Floor) * Config.ch;
+
+		// Include the voxel containing the top and one voxel of rounding margin.
+		const FBox Probe{
+			FVector(MinX, Y - 2.0f * Config.ch, MinZ),
+			FVector(MinX + Config.cs, Y + Config.ch, MinZ + Config.cs)
+		};
+		const FBox Local = FromRecastBounds(Probe).GetWorldAABB(Source.WorldToLocal);
+		if (!IsValidBuildBounds(Local) || Slice.X0 >= Slice.X1 || Slice.Y0 >= Slice.Y1)
+			return false;
+
+		const double Spacing = Source.SampleSpacing;
+		const auto ClampQuad = [](double Quad, int32 Min, int32 MaxExclusive)
+			{
+				return static_cast<int32>(
+					std::clamp(Quad, double(Min), double(MaxExclusive - 1)));
+			};
+		const int32 X0 = ClampQuad(std::floor(Local.Min.X / Spacing) - 1,
+			Slice.X0, Slice.X1);
+		const int32 Y0 = ClampQuad(std::floor(Local.Min.Y / Spacing) - 1,
+			Slice.Y0, Slice.Y1);
+		const int32 X1 = ClampQuad(std::ceil(Local.Max.X / Spacing) + 1,
+			Slice.X0, Slice.X1);
+		const int32 Y1 = ClampQuad(std::ceil(Local.Max.Y / Spacing) + 1,
+			Slice.Y0, Slice.Y1);
+
+		const int32 SliceWidth = Slice.X1 - Slice.X0;
+		bool bFound = false;
+		for (int32 QuadY = Y0; QuadY <= Y1; ++QuadY)
+		{
+			for (int32 QuadX = X0; QuadX <= X1; ++QuadX)
+			{
+				const int32 FirstTriangle =
+					2 * ((QuadY - Slice.Y0) * SliceWidth + QuadX - Slice.X0);
+				for (int32 TriangleIndex = FirstTriangle;
+					TriangleIndex < FirstTriangle + 2; ++TriangleIndex)
+				{
+					if (TriangleAreas[TriangleIndex] == RC_NULL_AREA)
+						continue;
+
+					std::array<FVector, 3> Triangle;
+					for (int32 Corner = 0; Corner < 3; ++Corner)
+					{
+						const int32 Vertex =
+							3 * Geometry.Triangles[3 * TriangleIndex + Corner];
+						Triangle[Corner] = FVector(
+							Geometry.Vertices[Vertex],
+							Geometry.Vertices[Vertex + 1],
+							Geometry.Vertices[Vertex + 2]);
+					}
+
+					FNavTerrainSample Candidate;
+					if (!TrySampleNavTriangleInCell(
+						Triangle, Config, MinX, MinZ, Floor, Candidate))
+					{
+						continue;
+					}
+
+					if (!bFound || Candidate.TopY > Out.TopY ||
+						(Candidate.TopY == Out.TopY &&
+							Candidate.bContainsCellCenter && !Out.bContainsCellCenter))
+					{
+						Out = Candidate;
+						bFound = true;
+					}
+				}
+			}
+		}
+
+		return bFound;
+	}
+
+	struct FNavSpanAreaCandidate
+	{
+		const AActor* Owner = nullptr;
+		FIntPoint Section;
+		int64 HeightRank = 0;
+		uint8 AreaId = Navigation::DefaultAreaId;
+		bool bHasTerrain = false;
+		bool bHasStaticTop = false;
+		bool bAmbiguous = false;
+	};
+
+	bool ClassifyNavLandscapeSpans(
+		rcContext& Context, const rcConfig& Config, const FBox& RasterBounds,
+		const TArray<const FNavBuildSource*>& Sources,
+		const rcCompactHeightfield& Compact, std::vector<uint8>& OutAreas)
+	{
+		OutAreas.clear();
+		if (!std::any_of(Sources.begin(), Sources.end(),
+			[](const auto* Source) { return Source->bHasPaintedCustomArea; }))
+		{
+			return true;
+		}
+
+		std::vector<FNavSpanAreaCandidate> Candidates(Compact.spanCount);
+		std::vector<unsigned char> TriangleAreas;
+
+		// All static meshes share one scratch raster. Any coincident static top
+		// owns the compact span conservatively, including a non-walkable top.
+		{
+			FNavScratchHeightfield StaticRaster(nullptr, &rcFreeHeightField);
+			for (const auto* Source : Sources)
+			{
+				if (!Source->StaticLOD0)
+					continue;
+
+				if (!StaticRaster)
+					StaticRaster = CreateNavScratchHeightfield(Context, Config);
+				if (!StaticRaster)
+					return false;
+
+				const auto Geometry = Navigation::ConvertStaticMesh(
+					*Source->StaticLOD0, Source->LocalToWorld);
+				if (!RasterizeNavGeometry(
+					Context, Config, Geometry, *StaticRaster, TriangleAreas))
+				{
+					return false;
+				}
+			}
+
+			if (StaticRaster)
+			{
+				VisitMatchingNavSpanTops(*StaticRaster, Compact,
+					[&](int32, int32, int32 Index, const rcSpan&)
+					{
+						Candidates[Index].bHasStaticTop = true;
+					});
+			}
+		}
+
+		// Use one scratch raster at a time. Unmapped landscapes still take
+		// part in ownership selection and contribute the default Area.
+		for (const auto* Source : Sources)
+		{
+			const auto* Landscape = Source->Landscape;
+			if (!Landscape)
+				continue;
+
+			FLandscapeSliceRange Range;
+			const auto Geometry = ConvertLandscapeSlice(*Source, RasterBounds, &Range);
+			if (Geometry.Triangles.IsEmpty())
+				continue;
+
+			auto TerrainRaster = CreateNavScratchHeightfield(Context, Config);
+			if (!TerrainRaster || !RasterizeNavGeometry(
+				Context, Config, Geometry, *TerrainRaster, TriangleAreas))
+			{
+				return false;
+			}
+
+			const AActor* Owner = Landscape->GetOwner();
+			const FIntPoint Section{ Landscape->SectionBaseX, Landscape->SectionBaseY };
+
+			VisitMatchingNavSpanTops(*TerrainRaster, Compact,
+				[&](int32 X, int32 Z, int32 Index, const rcSpan& RasterSpan)
+				{
+					auto& Current = Candidates[Index];
+					if (Current.bHasStaticTop || RasterSpan.area == RC_NULL_AREA)
+						return;
+
+					FNavTerrainSample Sample;
+					if (!FindNavTerrainSample(
+						*Source, Range, Geometry, TriangleAreas, Config,
+						X, Z, Compact.spans[Index].y, Sample))
+					{
+						return;
+					}
+
+					const int64 HeightRank = static_cast<int64>(std::llround(
+						(double(Sample.TopY) - Config.bmin[1]) /
+						Config.ch * 65536.0));
+
+					if (Current.bHasTerrain && HeightRank < Current.HeightRank)
+						return;
+
+					if (Current.bHasTerrain && HeightRank == Current.HeightRank)
+					{
+						if (Owner != Current.Owner)
+						{
+							Current.bAmbiguous = true;
+							return;
+						}
+
+						if (!(Section < Current.Section))
+							return;
+					}
+					else
+					{
+						Current.bAmbiguous = false;
+					}
+
+					Current.Owner = Owner;
+					Current.Section = Section;
+					Current.HeightRank = HeightRank;
+					Current.AreaId = SampleDominantLandscapeArea(*Source, Sample.Point);
+					Current.bHasTerrain = true;
+				});
+		}
+
+		OutAreas.assign(Compact.spanCount, Navigation::DefaultAreaId);
+		for (int32 Index = 0; Index < Compact.spanCount; ++Index)
+		{
+			const auto& Candidate = Candidates[Index];
+			if (Candidate.bHasTerrain && !Candidate.bHasStaticTop && !Candidate.bAmbiguous)
+				OutAreas[Index] = Candidate.AreaId;
+		}
+
+		return true;
 	}
 
 	FNavAgentProperties ReadBuildAgent(const ULevel& Level)
@@ -427,6 +1000,7 @@ namespace
 		int32 TileX, int32 TileY,
 		const FNavAgentProperties& Agent,
 		const FNavBuildSettings& Settings,
+		const Navigation::FNavAreaRegistry& AreaRegistry,
 		TArray<uint8>& OutBytes,
 		FNavMeshBuildDebugData* Debug,
 		bool* OutHasCoreSpans)
@@ -543,30 +1117,15 @@ namespace
 			return Fail("heightfield");
 		}
 
-		std::vector<unsigned char> Areas;
+		std::vector<uint8> TriangleAreas;
 		for (const FNavBuildSource* Source : TileSources)
 		{
 			const auto Geometry = Source->Landscape
 				? ConvertLandscapeSlice(*Source, RasterBounds)
 				: Navigation::ConvertStaticMesh(*Source->StaticLOD0, Source->LocalToWorld);
 
-			const int VertexCount = Geometry.Vertices.Num() / 3;
-			const int TriangleCount = Geometry.Triangles.Num() / 3;
-			if (TriangleCount == 0)
-				continue;
-
-			Areas.assign(TriangleCount, RC_NULL_AREA);
-			rcMarkWalkableTriangles(&Context, Config.walkableSlopeAngle,
-				Geometry.Vertices.GetData(), VertexCount,
-				Geometry.Triangles.GetData(), TriangleCount, Areas.data());
-
-			if (!rcRasterizeTriangles(&Context,
-				Geometry.Vertices.GetData(), VertexCount,
-				Geometry.Triangles.GetData(), Areas.data(), TriangleCount,
-				*Solid, Config.walkableClimb))
-			{
+			if (!RasterizeNavGeometry(Context, Config, Geometry, *Solid, TriangleAreas))
 				return Fail("rasterization");
-			}
 		}
 
 		if (OutHasCoreSpans)
@@ -601,8 +1160,30 @@ namespace
 		Solid.reset();
 
 		/* 5. 에이전트 반지름에 따른 보행 영역 침식 */
-		if (!rcErodeWalkableArea(&Context, Config.walkableRadius, *Compact))
-			return Fail("agent radius erosion");
+		std::vector<uint8> SpanAreaIds;
+		if (!ClassifyNavLandscapeSpans(
+			Context, Config, RasterBounds, TileSources, *Compact, SpanAreaIds))
+		{
+			return Fail("landscape area classification");
+		}
+
+		// Apply cost-area boundaries to the surviving walkable spans.
+		for (int32 Index = 0; Index < static_cast<int32>(SpanAreaIds.size()); ++Index)
+		{
+			if (Compact->areas[Index] != RC_NULL_AREA &&
+				SpanAreaIds[Index] != Navigation::DefaultAreaId)
+			{
+				Compact->areas[Index] = SpanAreaIds[Index];
+			}
+		}
+
+		if (std::none_of(Compact->areas, Compact->areas + Compact->spanCount,
+			[](uint8 Area) { return Area != RC_NULL_AREA; }))
+		{
+			if (Debug)
+				Debug->CaptureCompact(*Compact, false);
+			return ENavTileBuildResult::Empty;
+		}
 
 		// 거리장을 계산해 남은 보행 영역을 여러 구역으로 나누고,
 		// 작은 구역을 정리한다.
@@ -632,16 +1213,20 @@ namespace
 		// 인접한 삼각형들을 가능한 범위에서 병합해 볼록 다각형 생성
 		std::unique_ptr<rcPolyMesh, decltype(&rcFreePolyMesh)>
 			Polys(rcAllocPolyMesh(), &rcFreePolyMesh);
-		if (!Polys || !rcBuildPolyMesh(&Context, *Contours, Config.maxVertsPerPoly, *Polys) ||
-			Polys->npolys == 0 || Polys->nverts >= 0xffff)
+
+		if (!Polys || 
+			!rcBuildPolyMesh(&Context, *Contours, Config.maxVertsPerPoly, *Polys))
 		{
 			return Fail("polygon mesh");
 		}
-		if (Debug) Debug->CapturePolygonMesh(*Polys);
+
 		if (Polys->npolys == 0)
 			return ENavTileBuildResult::Empty;
+
 		if (Polys->nverts >= 0xffff || Polys->npolys > 0x7fff)
 			return Fail("polygon mesh capacity");
+
+		if (Debug) Debug->CapturePolygonMesh(*Polys);
 
 		/* 8. 표면 높이 정밀화 */
 		std::unique_ptr<rcPolyMeshDetail, decltype(&rcFreePolyMeshDetail)>
@@ -652,10 +1237,28 @@ namespace
 			return Fail("detail mesh");
 		}
 
-		// 단일 보행 영역. Detour 기본 필터가 통과할 수 있도록 플래그를 설정한다.
-		// 모든 폴리곤에 보행 플래그를 부여하고, 메시를 Detour 타일 바이트로 변환해 OutBytes에 담는다.
-		std::fill_n(Polys->areas, Polys->npolys, static_cast<unsigned char>(0));
-		std::fill_n(Polys->flags, Polys->npolys, static_cast<unsigned short>(1));
+		static_assert(Navigation::DefaultAreaId == 0);
+		static_assert(Navigation::MaxCustomAreaId < RC_WALKABLE_AREA);
+		static_assert(Navigation::MaxCustomAreaId < DT_MAX_AREAS);
+
+		constexpr uint16 WalkableFlag = 0x0001;
+		for (int32 Index = 0; Index < Polys->npolys; ++Index)
+		{
+			const uint8 RecastArea = Polys->areas[Index];
+			if (RecastArea == RC_WALKABLE_AREA)
+			{
+				Polys->areas[Index] =
+					static_cast<uint8>(Navigation::DefaultAreaId);
+			}
+			else
+			{
+				const auto* Area = AreaRegistry.Find(RecastArea);
+				if (RecastArea == RC_NULL_AREA || !Area || Area->bBakeExcluded)
+					return Fail("invalid polygon area");
+			}
+
+			Polys->flags[Index] = WalkableFlag;
+		}
 
 		/* 9. Recast에서 Detour로 데이터 전달 */
 		dtNavMeshCreateParams Params{};
@@ -757,7 +1360,7 @@ namespace
 
 namespace
 {
-	constexpr FGuid DefaultPresetId{0x6A9B7110, 0xD7DB4A7C, 0x8B15936B, 0x36837E45};
+	constexpr FGuid DefaultPresetId{ 0x6A9B7110, 0xD7DB4A7C, 0x8B15936B, 0x36837E45 };
 
 	auto GuidOrder(const FGuid& Id)
 	{
@@ -875,7 +1478,7 @@ FNavigationSystem::FEntry& FNavigationSystem::GetOrAddEntry(const FGuid& Id)
 	for (auto& Entry : Entries)
 		if (Entry.Id == Id)
 			return Entry;
-	return Entries[Entries.Add(FEntry{Id})];
+	return Entries[Entries.Add(FEntry{ Id })];
 }
 
 void FNavigationSystem::InitializeSettings(const UWorld& World)
@@ -1115,7 +1718,7 @@ bool FNavigationSystem::BuildNavigationForPreset(UWorld& World, const FGuid& Id,
 {
 	InitializeSettings(World);
 	const auto* Preset = FindPreset(Id);
-	return Preset && Preset->bEnabled && BuildPresets(World, {Id}, bCaptureBuildDebug ? Id : FGuid{});
+	return Preset && Preset->bEnabled && BuildPresets(World, { Id }, bCaptureBuildDebug ? Id : FGuid{});
 }
 
 bool FNavigationSystem::BuildPresets(UWorld& World, const TArray<FGuid>& Ids, FGuid CaptureId)
@@ -1126,9 +1729,20 @@ bool FNavigationSystem::BuildPresets(UWorld& World, const TArray<FGuid>& Ids, FG
 	if (Ids.IsEmpty())
 		return ReportNavBuildFailure("no enabled agent presets");
 
+	Navigation::FNavAreaRegistry AreaRegistry;
+	FString AreaError;
+	if (!AreaRegistry.LoadForProject(AreaError))
+	{
+		KRS_LOG(Warning, "Build Navigation: {}", AreaError);
+		return false;
+	}
+
 	TArray<FNavBuildSource> Sources;
 	FBox Bounds{};
 	const bool bHasGeometry = CollectComponents(World, *Level, Sources, Bounds);
+	if (bHasGeometry && !ValidateLandscapeAreaMappings(Sources, AreaRegistry))
+		return ReportNavBuildFailure("landscape area mappings");
+
 	const auto ExistingActors = PersistentNavActors(World);
 	bool bAllSucceeded = true;
 	for (const FGuid& Id : Ids)
@@ -1156,7 +1770,8 @@ bool FNavigationSystem::BuildPresets(UWorld& World, const TArray<FGuid>& Ids, FG
 						TileCapture = MakeUnique<FNavMeshBuildDebugData>();
 					bool bHasCoreSpans = false;
 					TArray<uint8> Bytes;
-					const auto Result = BuildTile(Sources, Grid, X, Y, Bake.Agent, Bake.Settings,
+					const auto Result = BuildTile(
+						Sources, Grid, X, Y, Bake.Agent, Bake.Settings, AreaRegistry,
 						Bytes, TileCapture.get(), Capture ? &bHasCoreSpans : nullptr);
 					if (Capture && bHasCoreSpans)
 						Capture->RecordTile(X, Y, std::move(TileCapture));
@@ -1194,6 +1809,21 @@ bool FNavigationSystem::BuildPresets(UWorld& World, const TArray<FGuid>& Ids, FG
 					Actor->ClearNavMeshData();
 
 			RegisterNavData(*Installed);
+
+			if (const auto* Geometry = Installed->GetDebugGeometry())
+			{
+				for (int32 AreaId = 0; AreaId <= Navigation::MaxCustomAreaId; ++AreaId)
+				{
+					const uint64 Count = Geometry->AreaPolygonCounts[AreaId];
+					if (Count == 0)
+						continue;
+
+					const auto* Area = AreaRegistry.Find(AreaId);
+					KRS_LOG(Info, "Navigation [{}]: Area {} ({}) - {} polygons",
+						Preset.Name, AreaId, Area ? Area->Name.c_str() : "Unknown", Count);
+				}
+			}
+
 			KRS_LOG(Info, "Build Navigation [{}]: {} tiles in {:.3f}s",
 				Preset.Name, TileCount, std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count());
 		}
@@ -1223,12 +1853,12 @@ void FNavigationSystem::RestoreNavigation(const UWorld& World)
 	if (!bHasSettings)
 	{
 		std::sort(Actors.begin(), Actors.end(), [](const ARecastNavMesh* A, const ARecastNavMesh* B)
-		{
-			const FString AName = A->GetName();
-			const FString BName = B->GetName();
-			return std::tuple(AName != "RecastNavMesh-Default", AName) <
-				std::tuple(BName != "RecastNavMesh-Default", BName);
-		});
+			{
+				const FString AName = A->GetName();
+				const FString BName = B->GetName();
+				return std::tuple(AName != "RecastNavMesh-Default", AName) <
+					std::tuple(BName != "RecastNavMesh-Default", BName);
+			});
 
 		const auto LegacyCount = std::count_if(Actors.begin(), Actors.end(),
 			[](const ARecastNavMesh* Actor) { return Actor->bLegacyBake; });
@@ -1347,32 +1977,32 @@ const FNavMeshBuildDebugCapture* FNavigationSystem::GetBuildDebugData(const FGui
 FNavDataResolution FNavigationSystem::ResolveNavData(const FNavAgentSelection& Selection) const
 {
 	if ((Selection.bRequiresAgent && !Selection.Agent) || (Selection.Agent && !IsValidAgent(*Selection.Agent)))
-		return {ENavPathStatus::InvalidAgent};
+		return { ENavPathStatus::InvalidAgent };
 
 	const auto ResolvePreset = [&](const FNavAgentPreset& Preset) -> FNavDataResolution
-	{
-		if (!Preset.bEnabled)
-			return {ENavPathStatus::PresetDisabled};
-		if (Selection.Agent && !FitsAgent(Preset.Agent, *Selection.Agent))
-			return {ENavPathStatus::IncompatiblePreset};
-		const auto* Entry = FindEntry(Preset.Id);
-		if (!Entry || !Entry->Actor)
-			return {ENavPathStatus::PresetNotBuilt};
-		return {ENavPathStatus::Success, {Preset.Id, LevelGeneration, Entry->Generation}};
-	};
+		{
+			if (!Preset.bEnabled)
+				return { ENavPathStatus::PresetDisabled };
+			if (Selection.Agent && !FitsAgent(Preset.Agent, *Selection.Agent))
+				return { ENavPathStatus::IncompatiblePreset };
+			const auto* Entry = FindEntry(Preset.Id);
+			if (!Entry || !Entry->Actor)
+				return { ENavPathStatus::PresetNotBuilt };
+			return { ENavPathStatus::Success,{ Preset.Id, LevelGeneration, Entry->Generation } };
+		};
 
 	if (Selection.ExplicitPreset || !Selection.Agent)
 	{
 		const auto* Preset = FindPreset(Selection.ExplicitPreset.value_or(Settings.DefaultPresetId));
 		if (Selection.ExplicitPreset)
-			return Preset ? ResolvePreset(*Preset) : FNavDataResolution{ENavPathStatus::PresetNotFound};
+			return Preset ? ResolvePreset(*Preset) : FNavDataResolution{ ENavPathStatus::PresetNotFound };
 		if (Preset)
 		{
 			const auto Resolution = ResolvePreset(*Preset);
 			if (Resolution.Status == ENavPathStatus::Success)
 				return Resolution;
 		}
-		return {ENavPathStatus::NoNavMesh};
+		return { ENavPathStatus::NoNavMesh };
 	}
 
 	const FNavAgentPreset* Best = nullptr;
@@ -1387,7 +2017,7 @@ FNavDataResolution FNavigationSystem::ResolveNavData(const FNavAgentSelection& S
 	}
 	if (Best)
 		return ResolvePreset(*Best);
-	return {bHasCompatiblePreset ? ENavPathStatus::PresetNotBuilt : ENavPathStatus::NoCompatiblePreset};
+	return { bHasCompatiblePreset ? ENavPathStatus::PresetNotBuilt : ENavPathStatus::NoCompatiblePreset };
 }
 
 FPathFindingResult FNavigationSystem::FindPath(

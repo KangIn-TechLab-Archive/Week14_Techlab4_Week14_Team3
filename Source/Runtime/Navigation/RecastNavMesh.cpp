@@ -309,6 +309,9 @@ namespace
 		for (int PolyIndex = 0; PolyIndex < Tile.header->detailMeshCount; ++PolyIndex)
 		{
 			const dtPoly& Poly = Tile.polys[PolyIndex];
+			static_assert(DT_MAX_AREAS == 64);
+			++Out.AreaPolygonCounts[Poly.getArea()];
+
 			const dtPolyDetail& Detail = Tile.detailMeshes[PolyIndex];
 
 			for (int TriIndex = 0; TriIndex < Detail.triCount; ++TriIndex)
