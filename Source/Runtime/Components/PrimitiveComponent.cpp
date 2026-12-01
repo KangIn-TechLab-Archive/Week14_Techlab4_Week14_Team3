@@ -80,7 +80,7 @@ void UPrimitiveComponent::MarkRenderStateDirty()
 		SceneProxy->GetScene()->MarkRenderStateDirty(SceneProxy);
 }
 
-bool UPrimitiveComponent::LineTraceComponentLocal(const FRay& LocalRay, float& OutT)
+bool UPrimitiveComponent::LineTraceComponentLocal(const FRay& LocalRay, float& OutT, FVector*)
 {
 	const FStaticMeshData* Mesh = GetMeshData();
 	return Mesh && TraceMeshLocal(LocalRay, *Mesh, OutT);

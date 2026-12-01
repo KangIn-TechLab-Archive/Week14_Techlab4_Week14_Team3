@@ -92,7 +92,7 @@ FTransform USkinnedMeshComponent::GetBoneTransform(int32 BoneIndex, const FTrans
 	return FTransform(ComponentSpaceTransforms[BoneIndex] * LocalToWorld.GetLocalMatrix());
 }
 
-bool USkinnedMeshComponent::LineTraceComponentLocal(const FRay& LocalRay, float& OutT)
+bool USkinnedMeshComponent::LineTraceComponentLocal(const FRay& LocalRay, float& OutT, FVector*)
 {
 	const TArray<FVertex>* Vertices = MeshObject ? MeshObject->GetCPUSkinnedVertices() : nullptr;
 	if (!Vertices || !SkeletalMesh) return false;

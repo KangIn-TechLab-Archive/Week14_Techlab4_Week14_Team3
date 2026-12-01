@@ -92,7 +92,7 @@ public:
 
 	using Super::Serialize;
 	void Serialize(FStructuredArchive::FRecord Record) override;
-	bool LineTraceComponentLocal(const FRay& LocalRay, float& OutT) override;
+	bool LineTraceComponentLocal(const FRay& LocalRay, float& OutT, FVector* OutWorldNormal = nullptr) override;
 	
 protected:
 	void OnRegister() override;

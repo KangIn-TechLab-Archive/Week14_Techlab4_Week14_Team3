@@ -31,7 +31,7 @@ public:
 	FTransform GetBoneTransform(int32 BoneIndex) const;
 	FTransform GetBoneTransform(int32 BoneIndex, const FTransform& LocalToWorld) const;
 
-	virtual bool LineTraceComponentLocal(const FRay& LocalRay, float& Out) override;
+	virtual bool LineTraceComponentLocal(const FRay& LocalRay, float& Out, FVector* OutWorldNormal = nullptr) override;
 
 	// 엔진 전체에 적용한다. 값을 바꾸면 RefreshSkinningMode로 기존 컴포넌트에 반영한다
 	inline static bool bUseGPUSkinning = false;

@@ -19,7 +19,7 @@ FPrimitiveSceneProxy* ULandscapeCDLODComponent::CreateSceneProxy()
 	return new FLandscapeCDLODSceneProxy(this);
 }
 
-bool ULandscapeCDLODComponent::LineTraceComponentLocal(const FRay& LocalRay, float& OutT)
+bool ULandscapeCDLODComponent::LineTraceComponentLocal(const FRay& LocalRay, float& OutT, FVector*)
 {
 	ALandscapeProxy* Landscape = GetLandscapeProxy();
 	if (!Landscape)

@@ -735,6 +735,7 @@ bool UWorld::LineTraceSingle(const FRay& WorldRay, FHitResult& OutHit,
 				if (!RayIntersectsMesh(LocalRay, Mesh->GetMeshData(), T))
 					return false;
 
+				OutHit = FHitResult();
 				OutHit.HitComponent = Proxy->GetComponent();
 				OutHit.Distance = T;
 				OutHit.ImpactPoint = WorldRay.Origin + WorldRay.Direction * T;
@@ -783,6 +784,7 @@ bool UWorld::LineTraceSingle(const FRay& WorldRay, FHitResult& OutHit,
 					return false;
 				}
 
+				OutHit = FHitResult();
 				OutHit.HitComponent = Billboard;
 				OutHit.Distance = T;
 				OutHit.ImpactPoint = WorldRay.Origin + WorldRay.Direction * T;
@@ -797,11 +799,14 @@ bool UWorld::LineTraceSingle(const FRay& WorldRay, FHitResult& OutHit,
 			};
 
 			float T = InOutNearestT;
-			if (!Component->LineTraceComponentLocal(LocalRay, T))
+			FVector WorldNormal = FVector::ZeroVector;
+			if (!Component->LineTraceComponentLocal(LocalRay, T, &WorldNormal))
 			{
 				return false;
 			}
 
+			OutHit = FHitResult();
+			OutHit.ImpactNormal = WorldNormal;
 			OutHit.HitComponent = Component;
 			OutHit.Distance = T;
 			OutHit.ImpactPoint = WorldRay.Origin + WorldRay.Direction * T;

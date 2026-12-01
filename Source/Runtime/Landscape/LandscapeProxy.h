@@ -90,6 +90,8 @@ public:
 	bool bDebugLODColor = false;
 	UPROPERTY(EditAnywhere)
 	bool bDebugSplat = false;
+	UPROPERTY(EditAnywhere)
+	bool bLogTerrainPick = false;
 
 	UPROPERTY(EditAnywhere)
 	ELandscapeSplatSource SplatSource = ELandscapeSplatSource::Auto;

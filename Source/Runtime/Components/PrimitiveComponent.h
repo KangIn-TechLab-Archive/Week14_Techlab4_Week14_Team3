@@ -60,7 +60,7 @@ public:
 	void SetVisible(bool bInVisible) { SetVisibility(bInVisible); }
 
 	virtual bool LineTraceComponent(const FRay& WorldRay, FHitResult& OutHit);
-	virtual bool LineTraceComponentLocal(const FRay& LocalRay, float& OutT);
+	virtual bool LineTraceComponentLocal(const FRay& LocalRay, float& OutT, FVector* OutWorldNormal = nullptr);
 	virtual FBox CalcLocalBounds() const override
 	{
 		const FStaticMeshData* Data = GetMeshData();

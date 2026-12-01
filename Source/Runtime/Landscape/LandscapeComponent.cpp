@@ -353,13 +353,13 @@ void ULandscapeComponent::RecreateRenderState()
 	}
 }
 
-bool ULandscapeComponent::LineTraceComponentLocal(const FRay& LocalRay, float& OutT)
+bool ULandscapeComponent::LineTraceComponentLocal(const FRay& LocalRay, float& OutT, FVector* OutWorldNormal)
 {
 	if (!CollisionComponentRef) return false;
 
 	const FMatrix LocalToWorld = GetWorldMatrix();
 	const FRay WorldRay{ LocalToWorld.TransformPosition(LocalRay.Origin), LocalToWorld.TransformVector(LocalRay.Direction) };
-	return CollisionComponentRef->RaycastHeightfield(WorldRay, OutT);
+	return CollisionComponentRef->RaycastHeightfield(WorldRay, OutT, OutWorldNormal);
 }
 
 void ULandscapeComponent::OnRegister()

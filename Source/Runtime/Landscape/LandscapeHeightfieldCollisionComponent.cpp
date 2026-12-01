@@ -72,7 +72,7 @@ TOptional<float> ULandscapeHeightfieldCollisionComponent::GetHeight(float X, flo
 	return HeightfieldRef->getHeight(Row, Col) * (GetWorldScale3D().Z * LANDSCAPE_ZSCALE);
 }
 
-bool ULandscapeHeightfieldCollisionComponent::RaycastHeightfield(const FRay& WorldRay, float& InOutT) const
+bool ULandscapeHeightfieldCollisionComponent::RaycastHeightfield(const FRay& WorldRay, float& InOutT, FVector* OutWorldNormal) const
 {
 	using namespace physx;
 	const PxRigidActor* Actor = BodyInstance.RigidActor;
@@ -97,6 +97,7 @@ bool ULandscapeHeightfieldCollisionComponent::RaycastHeightfield(const FRay& Wor
 	const float T = Hit.distance / Length;
 	if (T >= InOutT) return false;
 	InOutT = T;
+	if (OutWorldNormal) *OutWorldNormal = P2KVector(Hit.normal);
 	return true;
 }
 

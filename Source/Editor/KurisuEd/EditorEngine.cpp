@@ -1655,7 +1655,21 @@ void UEditorEngine::UpdateGizmoAndPicking()
 	}
 
 	const FVector2 LocalMousePosition = ViewportsPanel->GetLocalMousePosition();
-	ViewClient->UpdateGizmoAndPicking(Gizmo.get(), LocalMousePosition, [this](UPrimitiveComponent* HitComponent, bool bCtrlToggle) {
+	ViewClient->UpdateGizmoAndPicking(Gizmo.get(), LocalMousePosition, [this](const FHitResult& Hit, bool bCtrlToggle) {
+		UPrimitiveComponent* HitComponent = Hit.HitComponent;
+		if (!IsPlaying() && !GLandscapeEdMode.IsLandscapeMode())
+		{
+			const auto* Chunk = Cast<ULandscapeComponent>(HitComponent);
+			const auto* Landscape = Chunk ? Chunk->GetLandscapeProxy() : nullptr;
+			if (Landscape && Landscape->bLogTerrainPick)
+			{
+				const FVector& P = Hit.ImpactPoint;
+				const FVector& N = Hit.ImpactNormal;
+				const float Slope = FMath::RadiansToDegrees(std::acos(FMath::Clamp(N.Z, -1.0f, 1.0f)));
+				KRS_LOG(Info, "[Terrain] {}.{} Position=({:.3f}, {:.3f}, {:.3f}) ImpactNormal=({:.3f}, {:.3f}, {:.3f}) Slope={:.1f} deg",
+					Landscape->GetName(), Chunk->GetName(), P.X, P.Y, P.Z, N.X, N.Y, N.Z, Slope);
+			}
+		}
 		OutlinerPanel->SelectActor(HitComponent ? HitComponent->GetOwner() : nullptr, bCtrlToggle);
 		if (HitComponent && !bCtrlToggle)
 		{

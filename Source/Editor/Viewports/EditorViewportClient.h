@@ -16,7 +16,7 @@
 class UWorld;
 class FGizmo;
 class AActor;
-class UPrimitiveComponent;
+struct FHitResult;
 class FPreviewScene;
 class FRenderer;
 struct FBoxSphereBounds;
@@ -109,7 +109,7 @@ public:
 	// 기즈모 조작과 피킹 처리 (두 번째 인자는 Ctrl 다중 선택 토글 여부)
 	void
 		UpdateGizmoAndPicking(FGizmo* InGizmo, const FVector2& LocalMousePosition,
-			const std::function<void(UPrimitiveComponent*, bool)>& OnPickComponent);
+			const std::function<void(const FHitResult&, bool)>& OnPickComponent);
 
 	// 행렬 계산
 	FMatrix GetViewMatrix() const;
