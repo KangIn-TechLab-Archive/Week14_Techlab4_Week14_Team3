@@ -65,15 +65,18 @@ namespace
         return T * T * (3.0f - 2.0f * T);
     }
 
-    // 액터·컴포넌트·머티리얼에서 렌더에만 쓰이는 값 → 셰이더 파라미터. 생성자, UpdateRenderState, 머티리얼 개정 때 같이 쓴다
-    // 머티리얼 그래프의 레이어 이름(슬롯 순서)을 이 컴포넌트의 웨이트맵 채널 할당과 짝지어 마스크를 만든다 (UE LayerMask_<이름>)
-    void ApplyLandscapeRenderSettings(const ALandscapeProxy* Landscape, const ULandscapeComponent* Component,
-        const UMaterialInterface* Material, FLandscapeShaderParams& Params)
+    // 액터·머티리얼에서 렌더에만 쓰이는 값 → 랜드스케이프 공통 셰이더 파라미터 (모든 섹션이 같은 값).
+    // 레이어 마스크는 랜드스케이프 전체 웨이트맵의 채널 할당(CDLOD 경로와 같은 텍스처)과 머티리얼 그래프 레이어 이름을 짝짓는다 (UE LayerMask_<이름>)
+    void ApplyLandscapeRenderSettings(const ALandscapeProxy* Landscape, const UMaterialInterface* Material, FLandscapeShaderParams& Params)
     {
-        Params.NumWeightmaps = Component ? Component->GetWeightmapTextures().Num() : 0;
         static const TArray<FWeightmapLayerAllocationInfo> NoAllocations{};
-        LandscapeRender::BuildLayerMasks(Component ? Component->WeightmapLayerAllocations : NoAllocations, Material,
-            Params.LayerMasks0, Params.LayerMasks1, Params.ChannelDebugColors);
+        const TArray<FWeightmapLayerAllocationInfo>& Allocations = Landscape ? Landscape->GetCDLODWeightmapAllocations() : NoAllocations;
+        LandscapeRender::BuildLayerMasks(Allocations, Material, Params.LayerMasks0, Params.LayerMasks1, Params.ChannelDebugColors);
+        Params.NumWeightmaps = Landscape
+            ? std::min((Allocations.Num() + 3) / 4, static_cast<int32>(Landscape->GetCDLODWeightmaps().Num()))
+            : 0;
+        Params.HeightmapSizeX = Landscape ? std::max(Landscape->GetHeightmapSize().X, 1) : 1;
+        Params.HeightmapSizeY = Landscape ? std::max(Landscape->GetHeightmapSize().Y, 1) : 1;
 
         Params.DebugLODColor = (Landscape && Landscape->bDebugLODColor) ? 1.0f : 0.0f;
         Params.GeomorphEnabled = (Landscape && Landscape->LODMethod == ELandscapeLODMethod::Geomorph) ? 1.0f : 0.0f;
@@ -479,14 +482,22 @@ FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
     SharedBuffers = FLandscapeSharedBuffers::GetOrCreate(SubsectionSizeVerts);
 
     ALandscapeProxy* Landscape = InComponent->GetLandscapeProxy();
+    assert(Landscape);
 
+    Material = (Landscape && Landscape->LandscapeMaterial) ? Landscape->LandscapeMaterial : UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");
+
+    // 버텍스 팩토리·상수 버퍼·텍스처는 랜드스케이프 하나에 하나 (RenderSystem). 섹션은 데이터 버퍼의 슬롯 하나만 갖는다
     SectionKey = { InComponent->SectionBaseX / InComponent->ComponentSizeQuads,
                    InComponent->SectionBaseY / InComponent->ComponentSizeQuads };
-    if (Landscape)
-    {
-        RenderSystem = FLandscapeRenderSystem::GetOrCreate(Landscape);
-        RenderSystem->RegisterSection(SectionKey, this);
-    }
+    RenderSystem = FLandscapeRenderSystem::GetOrCreate(Landscape);
+    RenderSystem->InitSharedResources(Landscape, *SharedBuffers, InComponent->ComponentSizeQuads);
+    RenderSystem->RefreshSharedParams(Landscape, Material, true);
+    SectionSlot = RenderSystem->RegisterSection(SectionKey, this);
+    RenderSystem->SetSectionStatic(SectionSlot,
+        InComponent->SectionBaseX - Landscape->GetHeightmapOrigin().X,
+        InComponent->SectionBaseY - Landscape->GetHeightmapOrigin().Y,
+        static_cast<float>(InComponent->SectionBaseX),
+        static_cast<float>(InComponent->SectionBaseY));
 
     LODMethod = Landscape ? Landscape->LODMethod : ELandscapeLODMethod::Discrete;
 
@@ -502,33 +513,20 @@ FLandscapeSceneProxy::FLandscapeSceneProxy(ULandscapeComponent* InComponent)
     LogLODDistributionSq = std::log(LODDistribution * LODDistribution);
 
     LastLODScreenSizeSq = LOD1ScreenSizeSq / std::pow(LODDistribution * LODDistribution, static_cast<float>(LastLODIndex - 1));
-
-    FLandscapeShaderParams Params{};
-    Params.SectionSizeQuads = static_cast<float>(InComponent->ComponentSizeQuads);
-    Params.SubsectionSizeVerts = static_cast<float>(SubsectionSizeVerts);
-    Params.SectionLOD = 0.0f;
-    Params.SectionBaseX = static_cast<float>(InComponent->SectionBaseX);
-    Params.SectionBaseY = static_cast<float>(InComponent->SectionBaseY);
-    Params.HeightmapOffsetX = InComponent->SectionBaseX - Landscape->GetHeightmapOrigin().X;
-    Params.HeightmapOffsetY = InComponent->SectionBaseY - Landscape->GetHeightmapOrigin().Y;
-    ParamsBuffer = RenderCommand::CreateConstantBuffer(sizeof(FLandscapeShaderParams));
-
-    Material = (Landscape && Landscape->LandscapeMaterial) ? Landscape->LandscapeMaterial : UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");
-
-    VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(), Landscape->GetHeightMap(), Landscape->GetNormalMap(), InComponent->GetWeightmapTextures(), ParamsBuffer.get());
-    ApplyLandscapeRenderSettings(Landscape, InComponent, Material, Params);
-    CachedMaterialRevision = UMaterialInterface::GetRenderDataRevision();
-
-    RenderCommand::UpdateBufferData(ParamsBuffer.get(), &Params, sizeof(Params));
-    CachedParams = Params;
 }
 
 FLandscapeSceneProxy::~FLandscapeSceneProxy()
 {
     if (RenderSystem)
     {
-        RenderSystem->UnregisterSection(SectionKey, this);
+        RenderSystem->UnregisterSection(SectionKey, this, SectionSlot);
     }
+}
+
+const ALandscapeProxy* FLandscapeSceneProxy::GetLandscape() const
+{
+    const ULandscapeComponent* LandscapeComponent = static_cast<const ULandscapeComponent*>(GetComponent());
+    return LandscapeComponent ? LandscapeComponent->GetLandscapeProxy() : nullptr;
 }
 
 void FLandscapeSceneProxy::OnTransformUpdated()
@@ -545,32 +543,30 @@ void FLandscapeSceneProxy::UpdateRenderState()
     RenderState.reset();
     UpdateCommonFlags();
 
-    const ULandscapeComponent* LandscapeComponent = static_cast<ULandscapeComponent*>(GetComponent());
-    const ALandscapeProxy* Landscape = LandscapeComponent ? LandscapeComponent->GetLandscapeProxy() : nullptr;
-
-    FLandscapeShaderParams Params = CachedParams;
-    ApplyLandscapeRenderSettings(Landscape, LandscapeComponent, Material, Params);
-    if (ParamsBuffer && std::memcmp(&Params, &CachedParams, sizeof(Params)) != 0)
+    // bDebugSplat·LayerTileSize·레이어 매핑 등 액터 설정이 바뀌었다 → 랜드스케이프 공통 파라미터를 다시 만든다 (섹션 수만큼 불려도 바뀐 경우만 올린다)
+    if (RenderSystem)
     {
-        CachedParams = Params;
-        RenderCommand::UpdateBufferData(ParamsBuffer.get(), &Params, sizeof(Params));
+        RenderSystem->RefreshSharedParams(GetLandscape(), Material, true);
     }
 }
 
 void FLandscapeSceneProxy::DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) const
 {
-    if (!PDI || !SharedBuffers || !VertexFactory.IsValid() || !Material)
+    const FLandscapeVertexFactory* VertexFactory = RenderSystem ? RenderSystem->GetVertexFactory() : nullptr;
+    if (!PDI || !SharedBuffers || !VertexFactory || !VertexFactory->IsValid() || !Material)
     {
         return;
     }
 
-    // LOD마다 배치 하나. 캐시된 커맨드는 같은 상수 버퍼(ParamsBuffer)를 가리키므로 섹션 LOD가 바뀌어도 다시 만들 필요가 없다
+    // LOD마다 배치 하나. 모든 섹션이 같은 버텍스 팩토리·상수 버퍼·텍스처를 가리키므로
+    // 같은 LOD의 섹션 커맨드는 상태 버킷이 같아져 SubmitVisibleCommands에서 인스턴스 드로우 하나로 묶인다.
+    // 섹션 LOD가 바뀌어도 섹션 데이터 버퍼만 바뀌므로 캐시된 커맨드를 다시 만들 필요가 없다
     for (int32 LOD = 0; LOD <= LastLODIndex; ++LOD)
     {
         FStaticMeshBatch Batch;
         Batch.PrimitiveSceneProxy = this;
         Batch.PrimitiveIndex = GetPrimitiveId();
-        Batch.VertexFactory = &VertexFactory;
+        Batch.VertexFactory = VertexFactory;
         Batch.Material = Material;
         Batch.LODIndex = static_cast<uint8>(LOD);
         Batch.bCastShadow = bCastsShadow;
@@ -602,60 +598,51 @@ uint32 FLandscapeSceneProxy::GetLODTriangleCount(uint32 LODIndex) const
 
 void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOutLOD) const
 {
-    if (!SharedBuffers || !ParamsBuffer)
+    if (!SharedBuffers || !RenderSystem)
     {
         return;
     }
 
+    // 머티리얼 그래프가 편집되거나(Landscape 노드의 레이어 이름 등) 전체 웨이트맵 채널 할당이 바뀌면 공통 파라미터를 다시 만든다.
+    // 섹션마다 불리지만 개정 번호 비교뿐이라 O(1)
+    RenderSystem->RefreshSharedParams(GetLandscape(), Material, false);
+
     // None: 항상 LOD0 / Discrete: 정수 LOD만 (모핑 없음) / Geomorph: 소수 LOD로 이웃 경계 띠를 모핑
     // CDLOD는 섹션 프록시를 만들지 않는다 (ULandscapeComponent::CreateSceneProxy)
     const bool bUseLOD = LODMethod == ELandscapeLODMethod::Discrete || LODMethod == ELandscapeLODMethod::Geomorph;
-    float SectionLOD = bUseLOD ? ComputeFractionalLOD(View) : 0.0f;
-    FLandscapeShaderParams Params = CachedParams;
+    float SectionLOD = 0.0f;
+    float NeighborLODs[4]{};
 
-    // 머티리얼 그래프가 편집되면(Landscape 노드의 레이어 이름 등) 레이어 슬롯 마스크를 다시 계산한다
-    const uint64 MaterialRevision = UMaterialInterface::GetRenderDataRevision();
-    if (MaterialRevision != CachedMaterialRevision)
+    if (bUseLOD)
     {
-        CachedMaterialRevision = MaterialRevision;
-        const ULandscapeComponent* LandscapeComponent = static_cast<const ULandscapeComponent*>(GetComponent());
-        ApplyLandscapeRenderSettings(LandscapeComponent ? LandscapeComponent->GetLandscapeProxy() : nullptr, LandscapeComponent, Material, Params);
-    }
-
-    if (RenderSystem && bUseLOD)
-    {
+        // 뷰가 같으면 O(1). 섹션 LOD는 RenderSystem이 뷰마다 한 번 전체를 계산해 두었다
         RenderSystem->UpdateLODs(View);
-        RenderSystem->GetSectionLODs(SectionKey, SectionLOD, SectionLOD, Params.NeighborLODs);
-    }
-    else
-    {
-        for (float& NeighborLOD : Params.NeighborLODs) NeighborLOD = SectionLOD;
+        RenderSystem->GetSectionLODs(SectionKey, 0.0f, SectionLOD, NeighborLODs);
     }
     if (LODMethod != ELandscapeLODMethod::Geomorph)
     {
         // 이웃 차이 ≤1 보정은 소수 LOD에서 했으므로 내림해도 차이는 ≤1로 남는다
         SectionLOD = std::floor(SectionLOD);
-        for (float& NeighborLOD : Params.NeighborLODs) NeighborLOD = std::floor(NeighborLOD);
+        for (float& NeighborLOD : NeighborLODs) NeighborLOD = std::floor(NeighborLOD);
     }
-    Params.SectionLOD = SectionLOD;
 
-    if (std::memcmp(&Params, &CachedParams, sizeof(Params)) != 0)
-    {
-        CachedParams = Params;
-        RenderCommand::UpdateBufferData(ParamsBuffer.get(), &Params, sizeof(Params));
-    }
+    // CPU 사본에만 쓴다. 바뀐 값은 다음 버텍스 팩토리 바인드에서 버퍼 하나로 한 번에 올라간다
+    RenderSystem->SetSectionLODs(SectionSlot, SectionLOD, NeighborLODs);
 
     InOutLOD = static_cast<uint8>(std::clamp(static_cast<int32>(SectionLOD), 0, LastLODIndex));
 }
 
 void FLandscapeSceneProxy::DrawSectionSelection(bool bWireframe) const
 {
-    if (!SharedBuffers || !VertexFactory.IsValid()) return;
-    const int32 LOD = std::clamp(static_cast<int32>(CachedParams.SectionLOD), 0, LastLODIndex);
+    const FLandscapeVertexFactory* VertexFactory = RenderSystem ? RenderSystem->GetVertexFactory() : nullptr;
+    if (!SharedBuffers || !VertexFactory || !VertexFactory->IsValid()) return;
+    const int32 LOD = std::clamp(static_cast<int32>(RenderSystem->GetSectionLOD(SectionSlot)), 0, LastLODIndex);
     const uint32 First = SharedBuffers->GetLODFirstIndex(LOD);
     const uint32 TriangleIndexCount = SharedBuffers->GetLODIndexCount(LOD);
     const int32 BaseVertex = SharedBuffers->GetLODVertexOffset(LOD);
-    VertexFactory.Bind();
+    // 외곽선 셰이더는 GPUScene을 쓰지 않으므로 b6의 SelectionOverride로 이 섹션의 슬롯을 직접 알려 준다
+    VertexFactory->Bind();
+    RenderSystem->BindSelectionParams(SectionSlot);
     if (bWireframe)
     {
         RenderCommand::DrawIndexed(TriangleIndexCount, First, BaseVertex);
@@ -707,14 +694,37 @@ TSharedPtr<FLandscapeRenderSystem> FLandscapeRenderSystem::GetOrCreate(const voi
     return Created;
 }
 
-void FLandscapeRenderSystem::RegisterSection(FIntPoint SectionKey, const FLandscapeSceneProxy* Proxy)
+FLandscapeRenderSystem::FLandscapeRenderSystem()
+{
+    VertexFactory.SetOwner(this);
+}
+
+FLandscapeRenderSystem::~FLandscapeRenderSystem() = default;
+
+int32 FLandscapeRenderSystem::RegisterSection(FIntPoint SectionKey, const FLandscapeSceneProxy* Proxy)
 {
     Sections.FindOrAdd(SectionKey) = Proxy;
     bGridDirty = true;
     bDirty = true;
+
+    // 슬롯은 키와 별개로 프록시마다 준다 (같은 키의 새 프록시가 옛 프록시보다 먼저 생겨도 겹치지 않는다)
+    int32 Slot;
+    if (!FreeSlots.IsEmpty())
+    {
+        Slot = FreeSlots.Last();
+        FreeSlots.RemoveLast();
+        SectionData[Slot] = FLandscapeSectionGPUData{};
+    }
+    else
+    {
+        Slot = SectionData.Num();
+        SectionData.Add(FLandscapeSectionGPUData{});
+    }
+    bSectionDataDirty = true;
+    return Slot;
 }
 
-void FLandscapeRenderSystem::UnregisterSection(FIntPoint SectionKey, const FLandscapeSceneProxy* Proxy)
+void FLandscapeRenderSystem::UnregisterSection(FIntPoint SectionKey, const FLandscapeSceneProxy* Proxy, int32 Slot)
 {
     const FLandscapeSceneProxy* const* Found = Sections.Find(SectionKey);
     if (Found && *Found == Proxy)
@@ -722,6 +732,150 @@ void FLandscapeRenderSystem::UnregisterSection(FIntPoint SectionKey, const FLand
         Sections.Remove(SectionKey);
         bGridDirty = true;
         bDirty = true;
+    }
+    if (Slot >= 0 && Slot < SectionData.Num() && !FreeSlots.Contains(Slot))
+    {
+        FreeSlots.Add(Slot);
+    }
+}
+
+void FLandscapeRenderSystem::InitSharedResources(const ALandscapeProxy* Landscape, const FLandscapeSharedBuffers& SharedBuffers, int32 SectionSizeQuads)
+{
+    if (!bSharedResourcesInitialized)
+    {
+        bSharedResourcesInitialized = true;
+        ParamsBuffer = RenderCommand::CreateConstantBuffer(sizeof(FLandscapeShaderParams));
+        SelectionParamsBuffer = RenderCommand::CreateConstantBuffer(sizeof(FLandscapeShaderParams));
+        CachedParams.SectionSizeQuads = static_cast<float>(SectionSizeQuads);
+        CachedParams.SubsectionSizeVerts = static_cast<float>(SectionSizeQuads + 1);
+    }
+
+    // 텍스처는 랜드스케이프 전체에 하나씩 (하이트맵·노멀맵·전체 웨이트맵). 섹션 프록시가 생길 때마다 현재 포인터로 맞춘다
+    VertexFactory.Init(SharedBuffers.GetVertexBuffer(), SharedBuffers.GetIndexBuffer(),
+        Landscape ? Landscape->GetHeightMap() : nullptr, Landscape ? Landscape->GetNormalMap() : nullptr,
+        Landscape ? Landscape->GetCDLODWeightmaps() : TArray<UTexture2D*>{}, ParamsBuffer.get());
+}
+
+void FLandscapeRenderSystem::RefreshSharedParams(const ALandscapeProxy* Landscape, const UMaterialInterface* Material, bool bForce)
+{
+    if (!Landscape || !ParamsBuffer)
+    {
+        return;
+    }
+
+    const uint64 MaterialRevision = UMaterialInterface::GetRenderDataRevision();
+    const uint64 WeightmapRevision = Landscape->GetCDLODWeightmapRevision();
+    if (!bForce && MaterialRevision == CachedMaterialRevision && WeightmapRevision == CachedWeightmapRevision)
+    {
+        return;
+    }
+    const bool bWeightmapsChanged = WeightmapRevision != CachedWeightmapRevision;
+    CachedMaterialRevision = MaterialRevision;
+    CachedWeightmapRevision = WeightmapRevision;
+
+    if (bWeightmapsChanged)
+    {
+        // 전체 웨이트맵은 개수가 바뀔 때 다시 만들어진다 → 버텍스 팩토리가 지금 텍스처를 가리키게 한다
+        VertexFactory.SetWeightmaps(Landscape->GetCDLODWeightmaps());
+    }
+
+    FLandscapeShaderParams Params = CachedParams;
+    ApplyLandscapeRenderSettings(Landscape, Material, Params);
+    Params.SelectionOverride = 0.0f;
+    // 강제 갱신(섹션마다 UpdateRenderState)이어도 값이 같으면 올리지 않는다
+    if (!bParamsUploaded || std::memcmp(&Params, &CachedParams, sizeof(Params)) != 0)
+    {
+        bParamsUploaded = true;
+        CachedParams = Params;
+        RenderCommand::UpdateBufferData(ParamsBuffer.get(), &Params, sizeof(Params));
+    }
+}
+
+void FLandscapeRenderSystem::SetSectionStatic(int32 Slot, int32 HeightmapOffsetX, int32 HeightmapOffsetY, float SectionBaseX, float SectionBaseY)
+{
+    if (Slot < 0 || Slot >= SectionData.Num())
+    {
+        return;
+    }
+    FLandscapeSectionGPUData& Data = SectionData[Slot];
+    Data.HeightmapOffsetX = HeightmapOffsetX;
+    Data.HeightmapOffsetY = HeightmapOffsetY;
+    Data.SectionBaseX = SectionBaseX;
+    Data.SectionBaseY = SectionBaseY;
+    bSectionDataDirty = true;
+}
+
+void FLandscapeRenderSystem::SetSectionLODs(int32 Slot, float SectionLOD, const float (&NeighborLODs)[4])
+{
+    if (Slot < 0 || Slot >= SectionData.Num())
+    {
+        return;
+    }
+    FLandscapeSectionGPUData& Data = SectionData[Slot];
+    if (Data.SectionLOD == SectionLOD && std::memcmp(Data.NeighborLODs, NeighborLODs, sizeof(Data.NeighborLODs)) == 0)
+    {
+        return;
+    }
+    Data.SectionLOD = SectionLOD;
+    std::memcpy(Data.NeighborLODs, NeighborLODs, sizeof(Data.NeighborLODs));
+    bSectionDataDirty = true;
+}
+
+float FLandscapeRenderSystem::GetSectionLOD(int32 Slot) const
+{
+    return (Slot >= 0 && Slot < SectionData.Num()) ? SectionData[Slot].SectionLOD : 0.0f;
+}
+
+void FLandscapeRenderSystem::FlushSectionData() const
+{
+    if (!bSectionDataDirty || SectionData.IsEmpty())
+    {
+        return;
+    }
+
+    const uint32 Count = static_cast<uint32>(SectionData.Num());
+    if (!SectionBuffer || SectionBuffer->GetCapacity() < Count)
+    {
+        // 섹션이 늘면 두 배씩 키운다 (버텍스 팩토리는 바인드할 때마다 이 포인터를 다시 읽는다)
+        uint32 NewCapacity = SectionBuffer ? std::max(SectionBuffer->GetCapacity() * 2u, Count) : Count;
+        SectionBuffer = RenderCommand::CreateDynamicStructuredBuffer(NewCapacity, sizeof(FLandscapeSectionGPUData));
+        if (!SectionBuffer)
+        {
+            return;
+        }
+    }
+
+    // 섹션 1024개 = 48KB. LOD가 바뀐 프레임에 한 번만 통째로 올린다 (섹션마다 상수 버퍼를 Map하던 것을 대신한다)
+    if (void* Mapped = RenderCommand::MapWriteDiscard(SectionBuffer.get()))
+    {
+        std::memcpy(Mapped, SectionData.GetData(), Count * sizeof(FLandscapeSectionGPUData));
+        RenderCommand::Unmap(SectionBuffer.get());
+        bSectionDataDirty = false;
+    }
+}
+
+void FLandscapeRenderSystem::BindSelectionParams(int32 Slot) const
+{
+    if (!SelectionParamsBuffer)
+    {
+        return;
+    }
+    FLandscapeShaderParams Params = CachedParams;
+    Params.SelectionOverride = static_cast<float>(Slot + 1);
+    RenderCommand::UpdateBufferData(SelectionParamsBuffer.get(), &Params, sizeof(Params));
+    RenderCommand::BindConstantBuffer(LandscapeParamsSlot, SelectionParamsBuffer.get(), EShaderBindFlagBits::Vertex | EShaderBindFlagBits::Pixel);
+}
+
+void FLandscapeSectionVertexFactory::Bind() const
+{
+    if (Owner)
+    {
+        Owner->FlushSectionData();
+    }
+    FLandscapeVertexFactory::Bind();
+    if (Owner && Owner->GetSectionBuffer())
+    {
+        RenderCommand::BindShaderResource(LandscapeSectionDataSlot, Owner->GetSectionBuffer(), EShaderBindFlagBits::Vertex | EShaderBindFlagBits::Pixel);
     }
 }
 

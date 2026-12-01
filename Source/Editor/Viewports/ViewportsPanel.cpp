@@ -570,7 +570,8 @@ const FRenderStats& Stats = RenderData.RenderStats;
 		Lines.Add({ "Landscape", TitleColor });
 		Lines.Add({ std::format("  Sections {} / Drawn {} (Culled {})", TotalSections, Stats.LandscapeSectionsDrawn,
 			TotalSections - std::min(TotalSections, Stats.LandscapeSectionsDrawn)), ValueColor });
-		Lines.Add({ std::format("  Draw Calls (Base) {}", Stats.LandscapeSectionsDrawn), ValueColor });
+		// 실제 Base 패스 draw call 수와 섹션(인스턴스) 수. 같은 LOD 섹션은 인스턴스 드로우 하나로 묶인다
+		Lines.Add({ std::format("  Draw Calls (Base) {}  Instances {}", Stats.LandscapeDrawCalls, Stats.LandscapeSectionsDrawn), ValueColor });
 		Lines.Add({ std::format("  LOD0 {}  LOD1 {}  LOD2 {}  LOD3 {}", Stats.LandscapeLODCounts[0],
 			Stats.LandscapeLODCounts[1], Stats.LandscapeLODCounts[2], Stats.LandscapeLODCounts[3]), ValueColor });
 		Lines.Add({ std::format("  Triangles {}", Stats.LandscapeTriangles), ValueColor });

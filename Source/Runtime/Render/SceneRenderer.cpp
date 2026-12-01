@@ -774,7 +774,8 @@ bool FSceneRenderer::AddCorePasses(FRenderGraphBuilder& Graph, FRenderer* Render
 				SCOPED_GPU_STAT(GPUStats::STAT_GPU_ForwardOpaque);
 				SCOPE_CYCLE_COUNTER(STAT_BasePassCPU);
 				Renderer->SubmitVisibleCommands(RenderData.VisibleBasePassCommands, RenderData.GPUSceneBuffer,
-					&RenderData.RenderStats.DrawCalls, &RenderData.RenderStats.ParticleDrawCalls);
+					&RenderData.RenderStats.DrawCalls, &RenderData.RenderStats.ParticleDrawCalls,
+					&RenderData.RenderStats.LandscapeDrawCalls);
 
 				// 언리얼 본 가중치 히트맵: 활성화된 스켈레탈 메시 위에 와이어프레임 오버레이를 한 번 더 그린다.
 				if (!View.bIsWireframe)
@@ -1372,7 +1373,7 @@ void FSceneRenderer::GatherViewVisibilityAndDynamicElements(FScene& Scene, FScen
 
 			if (Proxy->IsLandscape())
 			{
-				// 랜드스케이프는 섹션마다 Base 패스 draw call 1개, 인스턴싱 없음
+				// 랜드스케이프 섹션 = 인스턴스 하나. 같은 LOD 섹션들은 Base 패스에서 draw call 하나로 묶인다 (실제 수는 LandscapeDrawCalls)
 				const uint32 LandscapeTris = Proxy->GetLODTriangleCount(LOD);
 				++RenderStats.LandscapeSectionsDrawn;
 				++RenderStats.LandscapeLODCounts[std::min<uint32>(LOD, 3u)];

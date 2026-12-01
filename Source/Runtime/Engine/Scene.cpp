@@ -350,7 +350,7 @@ void FScene::UpdateGPUScenePrimitiveEntry(uint32 PrimitiveIndex, const FPrimitiv
 	const int32 DebugWeightBone = Proxy->GetDebugWeightBone();
 	const float BoneOffset = DebugWeightBone >= 0 ? static_cast<float>(DebugWeightBone + 1) : 0.0f;
 	GPUScenePrimitives[PrimitiveIndex] = MakePrimitiveSceneData(
-		Proxy->GetLocalToWorld(), Proxy->bReceiveShadow, Proxy->bReceivesDecals, BoneOffset);
+		Proxy->GetLocalToWorld(), Proxy->bReceiveShadow, Proxy->bReceivesDecals, BoneOffset, Proxy->GetGPUSceneUserData());
 	MarkGPUSceneDirty(PrimitiveIndex);
 }
 

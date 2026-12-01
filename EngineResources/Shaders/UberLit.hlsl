@@ -419,8 +419,10 @@ FUberOutput Uber_PS(VS_OUT Input)
 #endif
 	FUberOutput Output;
 #if VF_LANDSCAPE
-    // ResolveMaterialUV가 덮어쓰기 전 섹션 0~1 UV로 웨이트맵을 읽는다. 디버그 뷰와 그래프 Landscape 노드가 같이 쓴다
-    LandscapeLoadWeights(Input.UV);
+    // 이 픽셀의 섹션 (GPUScene Flags.w의 슬롯) → 섹션 시작 텍셀·LOD 등 섹션별 값
+    LandscapeSelectSection(LandscapeSectionIndexFromPrimitive(Prim));
+    // 섹션 로컬 좌표로 랜드스케이프 전체 웨이트맵을 읽는다. 디버그 뷰와 그래프 Landscape 노드가 같이 쓴다
+    LandscapeLoadWeights(Input.MaterialLocalPos.xy);
     // 레이어 타일링은 랜드스케이프 공간(쿼드) 기준 → 액터를 옮기거나 회전해도 텍스처가 지형에 붙어 있다
     const float2 LandscapeXY = LandscapeLayerXY(Input.MaterialLocalPos.xy);
     GLandscapeLayerXY = LandscapeXY;

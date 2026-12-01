@@ -34,9 +34,10 @@ public:
 	void UploadViewConstants(const FMatrix& ViewProjection, const FMatrix& ViewMatrix,
 		const FMatrix& ProjectionMatrix, float TotalTime = 0.0f);
 
+	// OutLandscapeDrawCalls: 랜드스케이프 섹션 버텍스 팩토리로 낸 draw call 수 (stat landscape)
 	void SubmitVisibleCommands(std::span<const FVisibleMeshDrawCommand> Commands,
 		const FStructuredBuffer* GPUSceneBuffer = nullptr, uint32* OutDrawCalls = nullptr,
-		uint32* OutParticleDrawCalls = nullptr);
+		uint32* OutParticleDrawCalls = nullptr, uint32* OutLandscapeDrawCalls = nullptr);
 
 	void InitScenePasses();
 

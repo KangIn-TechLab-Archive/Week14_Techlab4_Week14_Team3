@@ -118,7 +118,7 @@ void FRenderer::UnbindUnusedResources(const TArray<FMeshDrawShaderResource>& Nex
 }
 
 void FRenderer::SubmitVisibleCommands(std::span<const FVisibleMeshDrawCommand> Commands,
-	const FStructuredBuffer* GPUSceneBuffer, uint32* OutDrawCalls, uint32* OutParticleDrawCalls)
+	const FStructuredBuffer* GPUSceneBuffer, uint32* OutDrawCalls, uint32* OutParticleDrawCalls, uint32* OutLandscapeDrawCalls)
 {
 	if (Commands.empty())
 		return;
@@ -189,6 +189,7 @@ void FRenderer::SubmitVisibleCommands(std::span<const FVisibleMeshDrawCommand> C
 	const FMeshDrawCommand* PrevCBCommand = nullptr;
 	TArray<FMeshDrawShaderResource> BoundResources;
 	uint32 ParticleDrawCallCount = 0;
+	uint32 LandscapeDrawCallCount = 0;
 
 	for (const FDrawRun& Run : ScratchDrawRuns)
 	{
@@ -200,6 +201,10 @@ void FRenderer::SubmitVisibleCommands(std::span<const FVisibleMeshDrawCommand> C
 		if (Cmd.bIsParticle)
 		{
 			++ParticleDrawCallCount;
+		}
+		if (Cmd.VertexFactory->GetType() == EVertexFactoryType::Landscape)
+		{
+			++LandscapeDrawCallCount;
 		}
 
 		FShaderProgram* Shader = Vis.ShaderOverride ? Vis.ShaderOverride : Cmd.Pipeline.Shader;
@@ -306,6 +311,11 @@ void FRenderer::SubmitVisibleCommands(std::span<const FVisibleMeshDrawCommand> C
 	if (OutParticleDrawCalls)
 	{
 		*OutParticleDrawCalls += ParticleDrawCallCount;
+	}
+
+	if (OutLandscapeDrawCalls)
+	{
+		*OutLandscapeDrawCalls += LandscapeDrawCallCount;
 	}
 
 	const TArray<FMeshDrawShaderResource> EmptyResources{};

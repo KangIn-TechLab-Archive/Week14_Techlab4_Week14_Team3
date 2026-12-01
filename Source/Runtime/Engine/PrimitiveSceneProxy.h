@@ -23,6 +23,8 @@ public:
 	virtual void DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) const {}
 	virtual void GetDynamicMeshElements(const FViewContext& View, FMeshElementCollector& Collector, uint32 LODIndex = 0) const {}
 	virtual int32 GetDebugWeightBone() const { return -1; }
+	// GPUScene 항목의 Flags.w로 셰이더에 넘길 프록시별 값 (랜드스케이프 섹션: 섹션 데이터 버퍼의 슬롯 번호). 정수는 2^24까지 정확하다
+	virtual float GetGPUSceneUserData() const { return 0.0f; }
 	// 스태틱 프록시가 뷰마다 LOD를 직접 고를 때 (랜드스케이프: 화면 크기 + 이웃 LOD 보정). SelectLODs 결과를 덮어쓴다. 기본은 그대로
 	virtual void ComputeViewLOD(const FViewContext& View, uint8& InOutLOD) const {}
 	// stat landscape용: LOD 하나의 삼각형 수 (RenderState가 없는 프록시)

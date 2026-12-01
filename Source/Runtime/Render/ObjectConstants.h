@@ -58,7 +58,7 @@ struct FViewConstants
 };
 static_assert(sizeof(FViewConstants) == 208);
 
-// Flags x 그림자 수신 여부, y 데칼 수신 여부, z 디버그 웨이트 본 번호 오프셋
+// Flags x 그림자 수신 여부, y 데칼 수신 여부, z 디버그 웨이트 본 번호 오프셋, w 프록시별 데이터 (랜드스케이프: 섹션 슬롯 번호)
 struct FPrimitiveSceneData
 {
 	FMatrix LocalToWorld;
@@ -71,7 +71,8 @@ inline FPrimitiveSceneData MakePrimitiveSceneData(
 	const FMatrix& World,
 	bool bReceiveShadow = true,
 	bool bReceiveDecal = true,
-	float DebugWeightBoneOffset = 0.0f)
+	float DebugWeightBoneOffset = 0.0f,
+	float UserData = 0.0f)
 {
 	FPrimitiveSceneData Result{};
 	Result.LocalToWorld = World;
@@ -79,6 +80,7 @@ inline FPrimitiveSceneData MakePrimitiveSceneData(
 	Result.Flags.X = bReceiveShadow ? 1.0f : 0.0f;
 	Result.Flags.Y = bReceiveDecal ? 1.0f : 0.0f;
 	Result.Flags.Z = DebugWeightBoneOffset;
+	Result.Flags.W = UserData;
 	return Result;
 }
 
