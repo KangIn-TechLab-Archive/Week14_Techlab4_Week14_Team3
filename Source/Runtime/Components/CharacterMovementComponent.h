@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PawnMovementComponent.h"
+#include "Navigation/NavAgentPreset.h"
 
 #include <optional>
 
@@ -86,6 +87,7 @@ public:
 	bool IsLaunchActive() const { return bLaunchActive; }
 	void StopMovementImmediately() override;
 	std::optional<FVector> GetNavigationFeetLocation() const;
+	std::optional<FNavAgentProperties> GetNavigationAgentProperties() const;
 	float GetWalkableFloorAngle() const;
 	bool IsWalkable(const FHitResult& Hit) const;
 

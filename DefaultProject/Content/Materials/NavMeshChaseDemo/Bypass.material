@@ -1,0 +1,73 @@
+{
+  "Class": "UMaterial",
+  "Object": {
+    "BaseColor": {
+      "X": 0.96,
+      "Y": 0.37,
+      "Z": 0.08,
+      "W": 1
+    },
+    "BlendState": "Opaque",
+    "EmissiveColor": {
+      "X": 0,
+      "Y": 0,
+      "Z": 0
+    },
+    "EmissiveFactor": 1,
+    "ExpressionConnections": [],
+    "ExpressionNodes": [
+      {
+        "CoordinateIndex": 0,
+        "Id": 1,
+        "ParameterGroup": "Default",
+        "ParameterName": "",
+        "Position": [
+          650,
+          150
+        ],
+        "ScalarValue": 0,
+        "TexturePath": "",
+        "Type": 12,
+        "VectorValue": {
+          "W": 0,
+          "X": 0,
+          "Y": 0,
+          "Z": 0
+        }
+      }
+    ],
+    "FlipNormalY": false,
+    "OutputNodeId": 1,
+    "OverrideShadingModel": false,
+    "PSOType": 0,
+    "Properties": {},
+    "SamplerState": "LinearClamp",
+    "ShadingModel": 2,
+    "Shininess": 32,
+    "SpecularColor": {
+      "X": 1,
+      "Y": 1,
+      "Z": 1
+    },
+    "SpecularFactor": 0.2,
+    "Textures": [
+      "WhiteTexture",
+      "FlatNormalTexture"
+    ],
+    "UVScrollSpeed": [
+      0,
+      0
+    ],
+    "UVTiling": [
+      1,
+      1
+    ],
+    "UsageFlags": 3,
+    "WorldUVLocalSpace": false,
+    "WorldUVTileSize": [
+      0,
+      0
+    ]
+  },
+  "Version": 1
+}

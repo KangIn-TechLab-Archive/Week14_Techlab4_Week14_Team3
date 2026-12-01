@@ -307,6 +307,34 @@ void UCharacterMovementComponent::StopMovementImmediately()
 	bLaunchActive = false;
 }
 
+std::optional<FNavAgentProperties> UCharacterMovementComponent::GetNavigationAgentProperties() const
+{
+	const auto* Capsule = Cast<UCapsuleComponent>(UpdatedComponent);
+	if (!Capsule)
+		return std::nullopt;
+
+	FNavAgentProperties Agent;
+	Agent.AgentRadius = Capsule->GetScaledCapsuleRadius();
+	Agent.AgentHeight = 2.0f * Capsule->GetScaledCapsuleHalfHeight();
+	if (!std::isfinite(Agent.AgentRadius) || Agent.AgentRadius < 0.0f ||
+		!std::isfinite(Agent.AgentHeight) || Agent.AgentHeight <= 0.0f)
+		return std::nullopt;
+
+	if (UsesPhysXGroundMovement())
+	{
+		Agent.MaxStepHeight = GetStepHeightWorld();
+		Agent.WalkbleFloorAngle = GetWalkableFloorAngle();
+	}
+	else
+	{
+		Agent.MaxStepHeight = 0.0f;
+		Agent.WalkbleFloorAngle = std::isfinite(WalkableFloorZ)
+			? std::acos(std::clamp(WalkableFloorZ, 0.0f, 1.0f)) * (180.0f / PI)
+			: 0.0f;
+	}
+	return Agent;
+}
+
 std::optional<FVector> UCharacterMovementComponent::GetNavigationFeetLocation() const
 {
 	const auto* Capsule = Cast<UCapsuleComponent>(UpdatedComponent);

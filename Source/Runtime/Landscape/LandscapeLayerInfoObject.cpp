@@ -17,7 +17,15 @@ bool ULandscapeLayerInfoObject::Save() const
 		KRS_LOG(Warning, "[Landscape] Layer info '{}' has no file path, not saved", LayerName);
 		return false;
 	}
-	return FJsonArchive::SaveObject(const_cast<ULandscapeLayerInfoObject*>(this), FilePath);
+	TArray<uint8> Bytes;
+	if (!FJsonArchive::SaveObjectToBytes(const_cast<ULandscapeLayerInfoObject*>(this), Bytes))
+		return false;
+	FString Error;
+	if (FAssetUtils::WriteFileAtomically(FPaths::FromUtf8(FilePath),
+		{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}, true, Error))
+		return true;
+	KRS_LOG(Warning, "[Landscape] Could not save layer info: {}", Error);
+	return false;
 }
 
 bool LandscapeLayerInfoFile::IsLayerInfoPath(const FString& Path)

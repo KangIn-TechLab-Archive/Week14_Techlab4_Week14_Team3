@@ -18,6 +18,13 @@ public:
 	UPROPERTY(EditAnywhere)
 	bool bNoWeightBlend = false;
 
+	// 0이면 default 네비게이션 영역, 1~62이면 커스텀 네비게이션 영역
+	UPROPERTY(EditAnywhere)
+	int32 NavigationAreaId = 0;
+
+	UPROPERTY(EditAnywhere)
+	bool bUseNoWeightBlendForNavigation = false;
+
 	// Splat(레이어 사용) 디버그 뷰에서 이 레이어를 칠하는 색
 	UPROPERTY(EditAnywhere)
 	FLinearColor LayerUsageDebugColor{ 1.0f, 1.0f, 1.0f, 1.0f };

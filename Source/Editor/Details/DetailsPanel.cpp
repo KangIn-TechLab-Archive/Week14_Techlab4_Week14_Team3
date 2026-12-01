@@ -20,6 +20,9 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/AmbientLightComponent.h"
+#include "Components/PathFollowingComponent.h"
+#include "Editor/NavigationEditor/NavigationEditorWidgets.h"
+#include "Engine/World.h"
 
 #include "Components/RotatingMovementComponent.h"
 #include "Components/ScriptComponent.h"
@@ -59,6 +62,94 @@
 
 namespace
 {
+	bool DrawNavFollowerSettings(UObject* Owner, void* Value, const UScriptStruct&, const FPropertyMeta&, ImFont*)
+	{
+		auto* Follower = Cast<UPathFollowingComponent>(Owner);
+		if (!Follower)
+			return false;
+		auto& Settings = *static_cast<FNavFollowerSettings*>(Value);
+		const UWorld* World = Follower->GetWorld();
+		const auto* Navigation = World ? &World->GetNavigationSystem() : nullptr;
+		const auto Collision = Follower->GetCollisionAgent();
+
+		const char* Modes[] = {"Auto Match", "Explicit Preset"};
+		int Mode = Settings.SelectionMode == ENavAgentSelectionMode::ExplicitPreset ? 1 : 0;
+		bool bChanged = ImGui::Combo("Selection Mode", &Mode, Modes, IM_ARRAYSIZE(Modes));
+		if (bChanged)
+			Settings.SelectionMode = static_cast<ENavAgentSelectionMode>(Mode);
+
+		if (Settings.SelectionMode == ENavAgentSelectionMode::ExplicitPreset)
+		{
+			FGuid Id;
+			FNavAgentPreset::ParseId(Settings.PresetId, Id);
+			const auto* Selected = Navigation ? Navigation->FindPreset(Id) : nullptr;
+			const char* Label = Selected ? Selected->Name.c_str() :
+				Settings.PresetId.empty() ? "None" : "Missing Preset";
+			if (ImGui::BeginCombo("Agent Preset", Label))
+			{
+				if (ImGui::Selectable("None", Settings.PresetId.empty()))
+				{
+					Settings.PresetId.clear();
+					bChanged = true;
+				}
+				if (Navigation)
+				{
+					for (const auto& Preset : Navigation->GetSettings().Presets)
+					{
+						const FString PresetId = Preset.Id.ToString();
+						ImGui::PushID(PresetId.c_str());
+						if (ImGui::Selectable(Preset.Name.c_str(), Preset.Id == Id))
+						{
+							Settings.PresetId = PresetId;
+							bChanged = true;
+						}
+						ImGui::PopID();
+					}
+				}
+				ImGui::EndCombo();
+			}
+		}
+
+		if (ImGui::Checkbox("Update With Collision", &Settings.bUpdateWithCollision))
+		{
+			if (!Settings.bUpdateWithCollision && Collision)
+			{
+				Settings.AgentRadius = Collision->AgentRadius;
+				Settings.AgentHeight = Collision->AgentHeight;
+			}
+			bChanged = true;
+		}
+		if (Settings.bUpdateWithCollision)
+		{
+			if (Collision)
+			{
+				ImGui::Text("Radius (m)   %.3f", Collision->AgentRadius);
+				ImGui::Text("Height (m)   %.3f", Collision->AgentHeight);
+			}
+		}
+		else
+		{
+			bChanged |= ImGui::DragFloat("Radius (m)", &Settings.AgentRadius, 0.01f);
+			bChanged |= ImGui::DragFloat("Height (m)", &Settings.AgentHeight, 0.01f);
+		}
+
+		const auto Resolution = Follower->GetResolvedNavData();
+		const auto* Resolved = Navigation ? Navigation->FindPreset(Resolution.Handle.PresetId) : nullptr;
+		ImGui::Text("Resolved Agent Preset   %s", Resolved ? Resolved->Name.c_str() : "None");
+		if (Resolution.Status != ENavPathStatus::Success)
+			ImGui::TextDisabled("%s", GetNavPathStatusName(Resolution.Status));
+		bChanged |= NavigationEditorWidgets::DrawFilterPicker("Query Filter", Settings.DefaultQueryFilter);
+		if (Navigation && Resolved)
+		{
+			FNavResolvedQueryFilter Filter;
+			if (Navigation->ResolveQueryFilter(Resolved->Id, {}, Settings.DefaultQueryFilter, Filter))
+				ImGui::TextDisabled("Effective Filter   %s", Filter.EffectiveFilter.c_str());
+			else if (Settings.DefaultQueryFilter.IsEmpty())
+				ImGui::TextWrapped("%s", Filter.Error.c_str());
+		}
+		return bChanged;
+	}
+
 	float GDetailsNameColumnRatio = 0.42f;
 	int32 GPropertyGridDepth = 0;
 	int32 GStructIndentLevel = 0;
@@ -3923,6 +4014,7 @@ void FDetailsPanel::DrawPhysicsAssetSettings(USkeletalMesh& Mesh)
 
 bool FDetailsPanel::Init()
 {
+	FPropertyEditor::RegisterStructDrawer(FNavFollowerSettings::StaticStruct(), &DrawNavFollowerSettings);
 	ImGuiIO& io = ImGui::GetIO();
 
 	// 기본 폰트도 배율에 맞춰 다시 래스터화할 수 있도록 벡터 폰트를 명시한다.

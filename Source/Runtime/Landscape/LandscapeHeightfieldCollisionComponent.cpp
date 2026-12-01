@@ -149,6 +149,9 @@ void ULandscapeHeightfieldCollisionComponent::CreateCollisionObject()
 
 void ULandscapeHeightfieldCollisionComponent::RebuildHeightfield()
 {
+	if (UWorld* World = GetWorld())
+		World->GetNavigationSystem().MarkBakeInputsDirty();
+
 	// PhysX는 PxHeightField를 참조 카운트로 관리한다. 여기서 우리 참조를 먼저 놓아도
 	// 기존 셰이프가 아직 잡고 있으므로, 아래에서 옛 바디가 지워질 때 함께 해제된다
 	HeightfieldRef.reset();
@@ -180,6 +183,8 @@ void ULandscapeHeightfieldCollisionComponent::OnRegister()
 {
 	if (const auto* Proxy = GetLandscapeProxy()) bGenerateOverlapEvents = Proxy->bGenerateOverlapEvents;
 	Super::OnRegister();
+	if (UWorld* World = GetWorld())
+		World->GetNavigationSystem().MarkBakeInputsDirty();
 	if (ULandscapeInfo* Info = GetLandscapeInfo())
 	{
 		Info->RegisterCollisionComponent(this);
@@ -188,6 +193,8 @@ void ULandscapeHeightfieldCollisionComponent::OnRegister()
 
 void ULandscapeHeightfieldCollisionComponent::OnUnregister()
 {
+	if (UWorld* World = GetWorld())
+		World->GetNavigationSystem().MarkBakeInputsDirty();
 	if (ULandscapeInfo* Info = GetLandscapeInfo())
 	{
 		Info->UnregisterCollisionComponent(this);
@@ -205,6 +212,8 @@ bool ULandscapeHeightfieldCollisionComponent::ShouldCreatePhysicsState() const
 
 void ULandscapeHeightfieldCollisionComponent::OnTransformDirty(ETeleportType TeleportType)
 {
+	if (UWorld* World = GetWorld())
+		World->GetNavigationSystem().MarkBakeInputsDirty();
 	// The render component handles visual bounds. A heightfield scale change also changes geometry.
 	RecreatePhysicsState();
 }

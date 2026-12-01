@@ -74,6 +74,9 @@ struct FEditorSettings
 	bool bShowParticles = true;
 
 	bool bShowNavigation = false;
+	bool bShowNavigationPath = true;
+	ENavDebugAgentSelection NavigationAgentSelection = ENavDebugAgentSelection::Default;
+	FGuid NavigationPresetId;
 	ENavMeshDrawMode NavigationDrawMode = ENavMeshDrawMode::FinalNavMesh;
 	float NavigationPathWidthPx = FSceneRenderOptions::DefaultNavigationPathWidthPx;
 

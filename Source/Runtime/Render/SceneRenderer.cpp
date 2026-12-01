@@ -26,6 +26,7 @@
 #include "Render/GPUStats.h"
 #include "Core/EngineTimer.h"
 #include "Asset/LOD/StaticMeshLODSelector.h"
+#include "Asset/AssetManager.h"
 
 #include <cmath>
 #include <algorithm>
@@ -1139,47 +1140,80 @@ bool FSceneRenderer::AddViewportPasses(FRenderGraphBuilder& Graph, FRenderer* Re
 	FNavigationDebugOverlayRenderer* NavigationOverlay = Renderer->GetNavigationDebugOverlay();
 	if (Options.bShowNavigation && NavigationOverlay)
 	{
-		FNavigationSystem& Navigation = World->GetNavigationSystem();
-		const ENavMeshDrawMode Mode = Options.NavigationDrawMode;
-		FNavMeshBuildDebugData* Capture = Navigation.GetBuildDebugData();
+		const auto& Navigation = World->GetNavigationSystem();
+		const bool bAll = Options.NavigationAgentSelection == ENavDebugAgentSelection::All;
+		const FGuid SelectedId = Options.NavigationAgentSelection == ENavDebugAgentSelection::Default
+			? Navigation.GetSettings().DefaultPresetId : Options.NavigationPresetId;
 
-		if (Mode != ENavMeshDrawMode::FinalNavMesh && Capture && Capture->HasStage(Mode))
+		TArray<const FNavAgentPreset*> DrawPresets;
+		if (bAll)
+		{
+			for (const auto& Preset : Navigation.GetSettings().Presets)
+				if (Navigation.GetNavData(Preset.Id))
+					DrawPresets.Add(&Preset);
+			std::sort(DrawPresets.begin(), DrawPresets.end(), [](const auto* A, const auto* B)
+			{
+				return A->Id.ToString() < B->Id.ToString();
+			});
+		}
+		else if (const auto* Preset = Navigation.FindPreset(SelectedId))
+		{
+			DrawPresets.Add(Preset);
+		}
+
+		const ENavMeshDrawMode Mode = Options.NavigationDrawMode;
+		const bool bFinalAreaColors = Mode == ENavMeshDrawMode::FinalAreaColors;
+		const auto& QueryCatalog = UAssetManager::GetNavigationQueryCatalog();
+		const auto* Areas = QueryCatalog.GetAreas();
+		const auto* Capture = !bAll ? Navigation.GetBuildDebugData(SelectedId) : nullptr;
+		if (Mode != ENavMeshDrawMode::FinalNavMesh && !bFinalAreaColors && Capture && Capture->HasStage(Mode))
 		{
 			if (!AddOverlayPass(Graph, "NavigationBuildDebug", FinalColor, Depth,
-				[this, NavigationOverlay, Capture, Mode]
+				[this, NavigationOverlay, Capture, Mode, Areas, PaletteRevision = QueryCatalog.GetRevision()]
 				{
-					NavigationOverlay->DrawNavigationBuildDebug(
-						Capture->GetOverlay(Mode), View.ViewProjectionMatrix);
+					for (const FNavMeshTileBuildDebug& Tile : Capture->GetTiles())
+						if (Tile.Data->HasStage(Mode))
+							NavigationOverlay->DrawNavigationBuildDebug(
+								Tile.Data->GetOverlay(Mode, Areas, PaletteRevision), View.ViewProjectionMatrix);
 				}))
-			{
 				return false;
-			}
 		}
-		else if (const auto* Debug = Navigation.GetDebugGeometry())
+		else if (!DrawPresets.IsEmpty())
 		{
 			if (!AddOverlayPass(Graph, "Navigation", FinalColor, Depth,
-				[this, NavigationOverlay, Debug]
+				[this, NavigationOverlay, &Navigation, DrawPresets, bAll, bFinalAreaColors, Areas]
 				{
-					NavigationOverlay->DrawNavigation(*Debug, View.ViewProjectionMatrix);
+					float Offset = 0.02f;
+					for (const auto* Preset : DrawPresets)
+					{
+						if (const auto* Debug = Navigation.GetDebugGeometry(Preset->Id))
+							NavigationOverlay->DrawNavigation(*Debug, View.ViewProjectionMatrix,
+								Preset->DebugColor, !bAll || bFinalAreaColors, Offset, bFinalAreaColors ? Areas : nullptr);
+						Offset += 0.003f;
+					}
 				}))
-			{
 				return false;
-			}
 		}
-		if (const auto* Path = Navigation.GetPathDebugData())
+
+		if (Options.bShowNavigationPath)
 		{
-			const uint32 ViewportWidth = Targets.Depth->GetWidth();
-			const uint32 ViewportHeight = Targets.Depth->GetHeight();
-			if (!AddOverlayPass(Graph, "NavigationPath", FinalColor, Depth,
-				[this, NavigationOverlay, Path, ViewportWidth, ViewportHeight,
-					PathWidthPx = Options.NavigationPathWidthPx]
-				{
-					NavigationOverlay->DrawNavigationPath(*Path, View.ViewProjectionMatrix,
-						ViewportWidth, ViewportHeight, PathWidthPx, World->LineBatcher.get());
-				}))
+			TArray<const FNavPathDebugData*> Paths;
+			for (const auto* Preset : DrawPresets)
 			{
-				return false;
+				const auto* Path = Navigation.GetPathDebugData(Preset->Id);
+				if (Path && (Options.NavigationAgentSelection != ENavDebugAgentSelection::SelectedCharacter ||
+					Path->FollowerId == Options.NavigationFollowerId))
+					Paths.Add(Path);
 			}
+			if (!Paths.IsEmpty() && !AddOverlayPass(Graph, "NavigationPath", FinalColor, Depth,
+				[this, NavigationOverlay, Paths, ViewportWidth = Targets.Depth->GetWidth(),
+					ViewportHeight = Targets.Depth->GetHeight(), PathWidthPx = Options.NavigationPathWidthPx]
+				{
+					for (const auto* Path : Paths)
+						NavigationOverlay->DrawNavigationPath(*Path, View.ViewProjectionMatrix,
+							ViewportWidth, ViewportHeight, PathWidthPx, World->LineBatcher.get());
+				}))
+				return false;
 		}
 	}
 	if (!AddOverlayPass(Graph, "EditorLines", FinalColor, Depth, Overlay.EditorLines) ||

@@ -2,6 +2,7 @@
 #include "Navigation/NavMeshBuildDebug.h"
 
 #include "Navigation/NavGeometry.h"
+#include "Navigation/NavAreaDefinition.h"
 #include "Render/Buffer.h"
 #include "Render/RenderCommand.h"
 #include "Render/Vertex.h"
@@ -9,11 +10,12 @@
 #include <Recast.h>
 
 #include <unordered_map>
+#include <utility>
 
 namespace
 {
-	constexpr size_t RasterCaptureBudget = 2560 * 1024;
-	constexpr size_t CompactCaptureBudget = 4 * 1024 * 1024;
+	constexpr size_t RasterCaptureBudget = 512 * 1024;
+	constexpr size_t CompactCaptureBudget = 512 * 1024;
 	constexpr size_t BitsPerWord = 32;
 	constexpr uint8 WalkableBeforeFilter = 1;
 	constexpr uint8 WalkableAfterFilter = 2;
@@ -63,12 +65,13 @@ namespace
 	};
 
 	template <class FReadColumn, class FStoreRun>
-	bool CaptureVoxelRows(int Width, int Height, FReadColumn&& ReadColumn, FStoreRun&& StoreRun)
+	bool CaptureVoxelRows(int Width, int Height, int BorderSize,
+		FReadColumn&& ReadColumn, FStoreRun&& StoreRun)
 	{
 		FVoxelRow Row;
-		for (int Z = 0; Z < Height; ++Z)
+		for (int Z = BorderSize; Z < Height - BorderSize; ++Z)
 		{
-			for (int X = 0; X < Width; ++X)
+			for (int X = BorderSize; X < Width - BorderSize; ++X)
 				ReadColumn(Row, X, Z);
 
 			for (const FVoxelRowRun& Run : Row.GetRuns())
@@ -232,23 +235,49 @@ bool FNavMeshBuildDebugData::IsVoxelPreviewLimited() const
 	return bVoxelCaptureTruncated;
 }
 
-void FNavMeshBuildDebugData::CaptureBeforeFilter(const rcHeightfield& Field)
+TUniquePtr<FNavMeshBuildDebugData> FNavMeshBuildDebugData::CloneForWorld() const
 {
+	auto Copy = MakeUnique<FNavMeshBuildDebugData>();
+	Copy->RasterGrid = RasterGrid;
+	Copy->CompactGrid = CompactGrid;
+	Copy->TileBorderSize = TileBorderSize;
+	Copy->RasterSingletons = RasterSingletons;
+	Copy->RasterRuns = RasterRuns;
+	Copy->CompactRuns = CompactRuns;
+	Copy->Contours = Contours;
+	Copy->PolygonVertices = PolygonVertices;
+	Copy->PolygonIndices = PolygonIndices;
+	Copy->Polygons = Polygons;
+	Copy->CapturedStages = CapturedStages;
+	Copy->bVoxelCaptureTruncated = bVoxelCaptureTruncated;
+
+	// The destination world lazily creates its own overlay buffers.
+	return Copy;
+}
+
+void FNavMeshBuildDebugData::CaptureBeforeFilter(const rcHeightfield& Field, int32 BorderSize)
+{
+	TileBorderSize = BorderSize;
 	RasterGrid = {
 		FVector(Field.bmin[0], Field.bmin[1], Field.bmin[2]),
 		Field.cs, Field.ch
 	};
 
 	size_t SpanIndex = 0;
-	for (int Cell = 0; Cell < Field.width * Field.height; ++Cell)
+	// Match CaptureFiltered's traversal so the span ordinals stay aligned.
+	for (int Z = TileBorderSize; Z < Field.height - TileBorderSize; ++Z)
 	{
-		for (const rcSpan* Span = Field.spans[Cell]; Span; Span = Span->next, ++SpanIndex)
+		for (int X = TileBorderSize; X < Field.width - TileBorderSize; ++X)
 		{
-			const size_t Bit = SpanIndex % BitsPerWord;
-			if (Bit == 0)
-				RasterWalkabilityBeforeFilter.Add(0);
-			if (Span->area != RC_NULL_AREA)
-				RasterWalkabilityBeforeFilter.Last() |= uint32{1} << Bit;
+			for (const rcSpan* Span = Field.spans[X + Z * Field.width];
+				Span; Span = Span->next, ++SpanIndex)
+			{
+				const size_t Bit = SpanIndex % BitsPerWord;
+				if (Bit == 0)
+					RasterWalkabilityBeforeFilter.Add(0);
+				if (Span->area != RC_NULL_AREA)
+					RasterWalkabilityBeforeFilter.Last() |= uint32{1} << Bit;
+			}
 		}
 	}
 }
@@ -258,7 +287,7 @@ void FNavMeshBuildDebugData::CaptureFiltered(const rcHeightfield& Field)
 	// The filters change area flags in place, so span ordinals still match the bit array.
 	size_t SpanIndex = 0;
 	size_t StoredBytes = 0;
-	const bool bComplete = CaptureVoxelRows(Field.width, Field.height,
+	const bool bComplete = CaptureVoxelRows(Field.width, Field.height, TileBorderSize,
 		[&](FVoxelRow& Row, int X, int Z)
 		{
 			for (const rcSpan* Span = Field.spans[X + Z * Field.width];
@@ -302,7 +331,7 @@ void FNavMeshBuildDebugData::CaptureCompact(const rcCompactHeightfield& Field, b
 	};
 
 	size_t StoredBytes = 0;
-	const bool bComplete = CaptureVoxelRows(Field.width, Field.height,
+	const bool bComplete = CaptureVoxelRows(Field.width, Field.height, TileBorderSize,
 		[&](FVoxelRow& Row, int X, int Z)
 		{
 			const rcCompactCell& Cell = Field.cells[X + Z * Field.width];
@@ -310,7 +339,7 @@ void FNavMeshBuildDebugData::CaptureCompact(const rcCompactHeightfield& Field, b
 			for (uint32 Index = Cell.index; Index < End; ++Index)
 			{
 				const rcCompactSpan& Span = Field.spans[Index];
-				Row.Add(X, 0, Span.y, bHasRegions ? Span.reg : uint16{0}, Field.areas[Index] != RC_NULL_AREA);
+				Row.Add(X, 0, Span.y, bHasRegions ? Span.reg : uint16{0}, Field.areas[Index]);
 			}
 		},
 		[&](uint16 Z, const FVoxelRowRun& Run)
@@ -318,13 +347,14 @@ void FNavMeshBuildDebugData::CaptureCompact(const rcCompactHeightfield& Field, b
 			if (sizeof(FCompactRun) > CompactCaptureBudget - StoredBytes)
 				return false;
 
-			CompactRuns.Add(FCompactRun{Run.StartX, Z, Run.LengthX, Run.Top, Run.Region, Run.State != 0});
+			CompactRuns.Add(FCompactRun{Run.StartX, Z, Run.LengthX, Run.Top, Run.Region, Run.State});
 			StoredBytes += sizeof(FCompactRun);
 			return true;
 		});
 
 	bVoxelCaptureTruncated |= !bComplete;
 	MarkCaptured(ENavMeshDrawMode::AgentRadiusErosion);
+	MarkCaptured(ENavMeshDrawMode::CompactAreas);
 	if (bHasRegions)
 		MarkCaptured(ENavMeshDrawMode::Regions);
 }
@@ -380,16 +410,18 @@ void FNavMeshBuildDebugData::CapturePolygonMesh(const rcPolyMesh& Mesh)
 
 		const int32 Count = PolygonIndices.Num() - FirstIndex;
 		if (Count >= 3)
-			Polygons.Add(FPolygon(FirstIndex, Count, Mesh.regs[Index]));
+			Polygons.Add(FPolygon{FirstIndex, Count, Mesh.regs[Index], Mesh.areas[Index]});
 	}
 
 	MarkCaptured(ENavMeshDrawMode::PolygonMesh);
+	MarkCaptured(ENavMeshDrawMode::PolygonAreas);
 }
 
 const FNavMeshBuildDebugOverlay& FNavMeshBuildDebugData::GetOverlay(
-	ENavMeshDrawMode Mode)
+	ENavMeshDrawMode Mode, const Navigation::FNavAreaRegistry* Areas, uint64 PaletteRevision)
 {
-	if (CachedOverlay && CachedMode == Mode)
+	const bool bAreaColors = Mode == ENavMeshDrawMode::CompactAreas || Mode == ENavMeshDrawMode::PolygonAreas;
+	if (CachedOverlay && CachedMode == Mode && (!bAreaColors || CachedPaletteRevision == PaletteRevision))
 		return *CachedOverlay;
 
 	CachedOverlay.reset();
@@ -401,6 +433,17 @@ const FNavMeshBuildDebugOverlay& FNavMeshBuildDebugData::GetOverlay(
 	const FVector4 Blocked(0.48f, 0.52f, 0.56f, 0.30f);
 	const FVector4 Filtered(1.00f, 0.22f, 0.17f, 0.62f);
 	const FVector4 Eroded(1.00f, 0.64f, 0.12f, 0.65f);
+	const auto AreaColor = [&](uint16 RecastArea)
+	{
+		if (RecastArea == RC_NULL_AREA)
+			return Eroded;
+		const int32 Id = RecastArea == RC_WALKABLE_AREA ? Navigation::DefaultAreaId : RecastArea;
+		const auto* Area = Areas ? Areas->Find(Id) : nullptr;
+		if (!Area)
+			return Walkable;
+		const auto& Color = Area->DebugColor;
+		return FVector4(Color.X, Color.Y, Color.Z, Color.W * 0.48f);
+	};
 
 	const auto AddRectangleTop = [&](const FGrid& Grid, const FVoxelRectangle& Rectangle,
 		const FVector4& Color)
@@ -465,17 +508,19 @@ const FNavMeshBuildDebugOverlay& FNavMeshBuildDebugData::GetOverlay(
 	}
 	case ENavMeshDrawMode::AgentRadiusErosion:
 	case ENavMeshDrawMode::Regions:
+	case ENavMeshDrawMode::CompactAreas:
 	{
 		const bool bDrawRegions = Mode == ENavMeshDrawMode::Regions;
 		DrawMergedVoxelRows(CompactRuns, [&](const FCompactRun& Run)
 		{
-			const uint16 State = bDrawRegions ? Run.Region : static_cast<uint16>(
-				Run.bWalkableAfterErosion ? EVoxelDisplayState::Walkable : EVoxelDisplayState::Eroded);
+			const uint16 State = bAreaColors ? Run.RecastArea : bDrawRegions ? Run.Region : static_cast<uint16>(
+				Run.RecastArea != RC_NULL_AREA ? EVoxelDisplayState::Walkable : EVoxelDisplayState::Eroded);
 			return FVoxelDisplayRun{Run.StartX, Run.Z, Run.LengthX, Run.Floor, State};
 		}, [&](const FVoxelRectangle& Rectangle)
 		{
 			const uint16 State = Rectangle.FirstRun.State;
-			AddRectangleTop(CompactGrid, Rectangle, bDrawRegions ? RegionColor(State) : StateColor(State));
+			AddRectangleTop(CompactGrid, Rectangle, bAreaColors ? AreaColor(State)
+				: bDrawRegions ? RegionColor(State) : StateColor(State));
 		});
 		break;
 	}
@@ -488,6 +533,7 @@ const FNavMeshBuildDebugOverlay& FNavMeshBuildDebugData::GetOverlay(
 		break;
 
 	case ENavMeshDrawMode::PolygonMesh:
+	case ENavMeshDrawMode::PolygonAreas:
 		for (const FPolygon& Poly : Polygons)
 		{
 			const auto Vertex = [&](int32 Corner) -> const FVector&
@@ -495,7 +541,7 @@ const FNavMeshBuildDebugOverlay& FNavMeshBuildDebugData::GetOverlay(
 					return PolygonVertices[PolygonIndices[Poly.FirstIndex + Corner]];
 				};
 
-			const FVector4 Fill = RegionColor(Poly.Region);
+			const FVector4 Fill = bAreaColors ? AreaColor(Poly.RecastArea) : RegionColor(Poly.Region);
 			const FVector4 Edge(Fill.X, Fill.Y, Fill.Z, 1.0f);
 
 			// rcPolyMesh의 보행 폴리곤은 볼록하므로 fan으로 그릴 수 있다.
@@ -511,14 +557,58 @@ const FNavMeshBuildDebugOverlay& FNavMeshBuildDebugData::GetOverlay(
 		break;
 
 	case ENavMeshDrawMode::FinalNavMesh:
+	case ENavMeshDrawMode::FinalAreaColors:
 		break; // 최종 표시는 기존 DrawNavigation() 경로에서 처리한다.
 	}
 
 	CachedOverlay = MakeUnique<FNavMeshBuildDebugOverlay>();
+	CachedPaletteRevision = PaletteRevision;
 	CachedOverlay->Faces = UploadVertices(Faces);
 	CachedOverlay->Lines = UploadVertices(Lines);
 	CachedOverlay->FaceVertexCount = static_cast<uint32>(Faces.Num());
 	CachedOverlay->LineVertexCount = static_cast<uint32>(Lines.Num());
 	CachedMode = Mode;
 	return *CachedOverlay;
+}
+
+void FNavMeshBuildDebugCapture::RecordTile(
+	int32 TileX, int32 TileY, TUniquePtr<FNavMeshBuildDebugData> Data)
+{
+	++TilesWithGeometry;
+	if (CanCaptureTile() && Data && Data->HasStage(ENavMeshDrawMode::RasterizedVoxels))
+		Tiles.Add(FNavMeshTileBuildDebug{TileX, TileY, std::move(Data)});
+}
+
+bool FNavMeshBuildDebugCapture::HasStage(ENavMeshDrawMode Mode) const
+{
+	for (const FNavMeshTileBuildDebug& Tile : Tiles)
+	{
+		if (Tile.Data->HasStage(Mode))
+			return true;
+	}
+	return false;
+}
+
+bool FNavMeshBuildDebugCapture::IsVoxelPreviewLimited() const
+{
+	for (const FNavMeshTileBuildDebug& Tile : Tiles)
+	{
+		if (Tile.Data->IsVoxelPreviewLimited())
+			return true;
+	}
+	return false;
+}
+
+TUniquePtr<FNavMeshBuildDebugCapture> FNavMeshBuildDebugCapture::CloneForWorld() const
+{
+	auto Copy = MakeUnique<FNavMeshBuildDebugCapture>();
+	Copy->TilesWithGeometry = TilesWithGeometry;
+	Copy->bFinishedTileScan = bFinishedTileScan;
+	Copy->Tiles.Reserve(Tiles.Num());
+	for (const FNavMeshTileBuildDebug& Tile : Tiles)
+	{
+		Copy->Tiles.Add(FNavMeshTileBuildDebug{
+			Tile.TileX, Tile.TileY, Tile.Data->CloneForWorld()});
+	}
+	return Copy;
 }

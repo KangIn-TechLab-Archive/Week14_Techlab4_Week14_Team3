@@ -409,7 +409,12 @@ namespace
 			if (!Shape || Shape->getFlags().isSet(PxShapeFlag::eTRIGGER_SHAPE))
 				return PxQueryHitType::eNONE;
 
-			return Shape->getGeometry().getType() == PxGeometryType::eTRIANGLEMESH
+			const auto& GeometryType = Shape->getGeometry().getType();
+			const bool bIsGroundShape = 
+				GeometryType == PxGeometryType::eTRIANGLEMESH ||
+				GeometryType == PxGeometryType::eHEIGHTFIELD;
+
+			return bIsGroundShape
 				? PxQueryHitType::eBLOCK
 				: PxQueryHitType::eNONE;
 		}

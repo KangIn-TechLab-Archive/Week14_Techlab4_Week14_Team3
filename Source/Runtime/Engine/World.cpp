@@ -177,6 +177,7 @@ void UWorld::Tick(float RealDeltaTime)
 		Scene.UpdateAllTransforms();
 	}
 
+	NavigationSystem.RefreshBakeInputs(*this);
 	if (IsGameWorld())
 	{
 		GameWorldTick(DeltaTime);
@@ -341,6 +342,7 @@ void UWorld::ClearWorld()
 	FlushPendingDestroyActors();
 
 	NavigationSystem.ResetNavigation();
+	NavigationSystem.ClearSceneSettings();
 
 	EndPlay();
 
@@ -978,7 +980,9 @@ UWorld* UWorld::GetDuplicatedWorldForPIE(UWorld* InWorld)
 	Params.PortFlags = EPropertyPortFlags::PPF_DuplicateForPIE;
 
 	StaticDuplicateObjectEx(Params);
-	PIEWorld->GetNavigationSystem().RestoreNavigation(*PIEWorld);
+	FNavigationSystem& PIENavigation = PIEWorld->GetNavigationSystem();
+	PIENavigation.RestoreNavigation(*PIEWorld);
+	PIENavigation.CopyBuildDebugFrom(InWorld->GetNavigationSystem());
 
 	return PIEWorld;
 }
@@ -1016,9 +1020,11 @@ void UWorld::PostDuplicate(bool bDuplicateForPIE)
 
 void UWorld::Serialize(FStructuredArchive::FRecord Record)
 {
+	if (Record.GetUnderlyingArchive().IsSaving())
+		NavigationSystem.RefreshBakeInputs(*this);
 	Super::Serialize(Record);   // "Properties"
 
-	FArchive& Ar = Record.GetUnderlyingArchive();
+	NavigationSystem.SerializeSettings(Record);
 	PersistentLevel->Serialize(Record.EnterRecord("PersistentLevel"));
 }
 

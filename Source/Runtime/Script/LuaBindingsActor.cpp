@@ -91,7 +91,16 @@ namespace LuaBindingsDetail
 			"StartProjectionFailed", ENavPathStatus::StartProjectionFailed,
 			"GoalProjectionFailed", ENavPathStatus::GoalProjectionFailed,
 			"PartialPath", ENavPathStatus::PartialPath,
-			"QueryFailed", ENavPathStatus::QueryFailed);
+			"QueryFailed", ENavPathStatus::QueryFailed,
+			"InvalidAgent", ENavPathStatus::InvalidAgent,
+			"NoCompatiblePreset", ENavPathStatus::NoCompatiblePreset,
+			"PresetNotBuilt", ENavPathStatus::PresetNotBuilt,
+			"PresetNotFound", ENavPathStatus::PresetNotFound,
+			"PresetDisabled", ENavPathStatus::PresetDisabled,
+			"IncompatiblePreset", ENavPathStatus::IncompatiblePreset,
+			"InvalidQueryFilter", ENavPathStatus::InvalidQueryFilter,
+			"StartAreaExcluded", ENavPathStatus::StartAreaExcluded,
+			"GoalAreaExcluded", ENavPathStatus::GoalAreaExcluded);
 
 		Lua.new_usertype<FLuaActorRef>("Actor",
 			sol::no_constructor, // 액터는 Lua에서 생성할 수 없음
@@ -108,12 +117,33 @@ namespace LuaBindingsDetail
 			},
 			"UUID", sol::property([](const FLuaActorRef& Ref) { return Ref.UUID; }),
 			"IsValid", [](const FLuaActorRef& Ref) { return Ref.Get() != nullptr; },
-			"MoveToLocation", [](const FLuaActorRef& Ref, const FVector& Goal)
-			{
-				auto* Character = Cast<ACharacter>(Ref.Get());
-				auto* Follower = Character ? Character->GetPathFollowingComponent() : nullptr;
-				return Follower ? Follower->RequestMoveTo(Goal) : ENavPathStatus::QueryFailed;
-			},
+			"MoveToLocation", sol::overload(
+				[](const FLuaActorRef& Ref, const FVector& Goal)
+				{
+					auto* Character = Cast<ACharacter>(Ref.Get());
+					auto* Follower = Character ? Character->GetPathFollowingComponent() : nullptr;
+					return Follower ? Follower->RequestMoveTo(Goal) : ENavPathStatus::QueryFailed;
+				},
+				[](const FLuaActorRef& Ref, const FVector& Goal, const FString& FilterPath)
+				{
+					auto* Character = Cast<ACharacter>(Ref.Get());
+					auto* Follower = Character ? Character->GetPathFollowingComponent() : nullptr;
+					if (!Follower)
+						return ENavPathStatus::QueryFailed;
+
+					FNavMoveRequest Request;
+					Request.Goal = Goal;
+					if (FilterPath == "--area-defaults")
+					{
+						Request.FilterSelection.Mode = ENavQueryFilterMode::UseAreaDefaults;
+					}
+					else
+					{
+						Request.FilterSelection.Mode = ENavQueryFilterMode::UseAsset;
+						Request.FilterSelection.Asset.AssetPath = FilterPath;
+					}
+					return Follower->RequestMoveTo(Request);
+				}),
 			"CancelNavigationMove", [](const FLuaActorRef& Ref)
 			{
 				if (auto* Character = Cast<ACharacter>(Ref.Get()))

@@ -10,6 +10,7 @@
 #include "Components/SpotLightComponent.h"
 #include "Components/ParticleSystemComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/PathFollowingComponent.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/Actor/DecalActor.h"
 #include "GameFramework/Actor/PointLightActor.h"
@@ -76,12 +77,18 @@ void FLevelEditorViewportClient::Draw(FRenderer* Renderer)
 		EngineShowFlags.bDecalBVHCulling = S.bDecalBVHCulling;
 		EngineShowFlags.bDecalOBBTree = S.bDecalOBBTree;
 		EngineShowFlags.bShowNavigation = S.bShowNavigation;
+		EngineShowFlags.bShowNavigationPath = S.bShowNavigationPath;
+		EngineShowFlags.NavigationAgentSelection = S.NavigationAgentSelection;
+		EngineShowFlags.NavigationPresetId = S.NavigationPresetId;
+		EngineShowFlags.NavigationFollowerId = 0;
+		if (S.NavigationAgentSelection == ENavDebugAgentSelection::SelectedCharacter)
+		{
+			const auto* Follower = GEditor->GetSelectedNavigationFollower(GetWorld());
+			EngineShowFlags.NavigationPresetId = Follower ? Follower->GetResolvedNavData().Handle.PresetId : FGuid{};
+			EngineShowFlags.NavigationFollowerId = Follower ? Follower->GetUUID() : 0;
+		}
 		EngineShowFlags.NavigationPathWidthPx = S.NavigationPathWidthPx;
-		const UWorld* ViewWorld = GetWorld();
-		EngineShowFlags.NavigationDrawMode =
-			ViewWorld && ViewWorld->GetWorldType() == EWorldType::Editor
-			? S.NavigationDrawMode
-			: ENavMeshDrawMode::FinalNavMesh;
+		EngineShowFlags.NavigationDrawMode = S.NavigationDrawMode;
 
 		// 이 뷰포트의 뷰 모드에서 나오는 설정
 		EngineShowFlags.bEnableFog = ViewportMode == EViewportMode::Solid || ViewportMode == EViewportMode::Unlit;

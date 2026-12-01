@@ -1,9 +1,12 @@
 #include "EnginePCH.h"
 #include "Asset/AssetUtils.h"
 #include "Core/Misc/Paths.h"
+#include "Core/Misc/Guid.h"
 #include <algorithm>
 #include <cctype>
+#include <fstream>
 #include <string_view>
+#include <system_error>
 
 namespace
 {
@@ -77,4 +80,28 @@ FString FAssetUtils::GetAssetKey(const FString& Path)
     if (RelativeInside(File, FPaths::EngineResourcesDir(), Relative)) return FString(FPaths::EngineContentPrefix) + FPaths::ToUtf8(Relative);
     if (RelativeInside(File, FPaths::ProjectContentDir(), Relative)) return FPaths::ToUtf8(Relative);
     return Resolved;
+}
+
+bool FAssetUtils::WriteFileAtomically(const fs::path& Path, std::string_view Bytes,
+    bool bReplaceExisting, FString& OutError)
+{
+    OutError.clear();
+    fs::path Temporary = Path;
+    Temporary += FPaths::FromUtf8("." + FGuid::NewGuid().ToString() + ".tmp");
+    std::ofstream File(Temporary, std::ios::binary | std::ios::trunc);
+    if (File)
+        File.write(Bytes.data(), static_cast<std::streamsize>(Bytes.size()));
+    File.close();
+
+    DWORD Flags = MOVEFILE_WRITE_THROUGH;
+    if (bReplaceExisting)
+        Flags |= MOVEFILE_REPLACE_EXISTING;
+    if (File && MoveFileExW(Temporary.c_str(), Path.c_str(), Flags))
+        return true;
+
+    const DWORD Error = File ? GetLastError() : ERROR_WRITE_FAULT;
+    std::error_code Ignore;
+    fs::remove(Temporary, Ignore);
+    OutError = FPaths::ToUtf8(Path) + " - " + std::system_category().message(Error);
+    return false;
 }

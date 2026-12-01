@@ -1,0 +1,29 @@
+{
+    "Class": "UNavQueryFilterAsset",
+    "Object": {
+        "Properties": {
+            "AssetId": "2A4174B7723C48B2C25308E21A8DC2D6",
+            "Rules": [
+                {
+                    "AreaId": 0,
+                    "TravelCost": 500.0,
+                    "bExcluded": false,
+                    "bOverrideTravelCost": true
+                },
+                {
+                    "AreaId": 2,
+                    "TravelCost": 2.0,
+                    "bExcluded": false,
+                    "bOverrideTravelCost": false
+                },
+                {
+                    "AreaId": 1,
+                    "TravelCost": 500.0,
+                    "bExcluded": false,
+                    "bOverrideTravelCost": true
+                }
+            ]
+        }
+    },
+    "Version": 1
+}
