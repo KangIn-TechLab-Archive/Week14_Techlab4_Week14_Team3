@@ -823,9 +823,13 @@ void UEditorEngine::Tick(const float DeltaTime)
 	if (bRequestEndPlayMapQueued) { bRequestEndPlayMapQueued = false; EndPlayMap(); }
 	StartQueuedPlaySessionRequest();
 	// PIE 중 OpenLevel 요청 처리. 월드 Tick 전에 해야 지운 월드를 Tick하지 않는다.
+	bool bPIEShowingLoadingScreen = false;
 	if (PlayWorld)
 		if (FWorldContext* PIEContext = GetWorldContextFromWorld(PlayWorld))
+		{
 			TickWorldTravel(*PIEContext);
+			bPIEShowingLoadingScreen = PIEContext->bShowingLoadingScreen;
+		}
 
 	// 패키징 진행, 통계 표시, 패널에 넘길 DeltaTime을 갱신하고 Delete 키를 처리한다.
 	Packager.Tick();
@@ -1178,7 +1182,7 @@ void UEditorEngine::Tick(const float DeltaTime)
 			GetActiveWorld()->SetPaused(true);
 			bStepRequested = false;
 		}
-		else if (!bIsPaused)
+		else if (!bIsPaused && !bPIEShowingLoadingScreen)
 			GetActiveWorld()->Tick(DeltaTime);
 
 	}
@@ -1292,7 +1296,7 @@ void UEditorEngine::Tick(const float DeltaTime)
 			const uint32 Height = GameClient->GetHeight();
 			if (Width > 0 && Height > 0)
 			{
-				GameClient->Draw(Renderer, UIRenderer.get());
+				DrawPIEGameClient(*Context);
 
 				CopyPIEWindowToBackbuffer();
 			}
@@ -1385,6 +1389,21 @@ void UEditorEngine::PostLoadMap(FWorldContext& Context)
 	OnActiveWorldChanged();
 }
 
+// PIE 게임 화면을 게임 뷰포트의 컬러 타깃에 그린다. 패널 View와 별도 창 모두 이 타깃을 화면에 옮긴다.
+// 맵 전환 대기 프레임이면 씬 대신 로딩 화면을 그린다(standalone의 UGameEngine::DrawLoadingScreen과 같은 역할).
+void UEditorEngine::DrawPIEGameClient(FWorldContext& Context)
+{
+	FGameViewportClient* GameClient = Context.GameViewport.get();
+	if (!GameClient) return;
+	if (Context.bShowingLoadingScreen)
+	{
+		if (UIRenderer)
+			GetLoadingScreen().Draw(GameClient->GetColorTarget(), *UIRenderer);
+		return;
+	}
+	GameClient->Draw(Renderer, UIRenderer.get());
+}
+
 // View 하나를 그린다. PIE를 시작한 View는 게임 뷰포트로, 나머지는 에디터 뷰포트로 그린다.
 // UE의 UEditorEngine::UpdateSingleViewportClient와 같은 자리다. UE처럼 어느 쪽이든 뷰포트 클라이언트의 Draw가 그린다.
 void UEditorEngine::UpdateSingleViewportClient(FEditorViewportClient* ViewClient, int32 ViewIndex)
@@ -1423,7 +1442,7 @@ void UEditorEngine::UpdateSingleViewportClient(FEditorViewportClient* ViewClient
 				GameClient->Resize(
 					static_cast<uint32>(std::max(ViewRect.Width, 1.0f)),
 					static_cast<uint32>(std::max(ViewRect.Height, 1.0f)));
-				GameClient->Draw(Renderer, UIRenderer.get());
+				DrawPIEGameClient(WorldContextlist[WorldIdx]);
 
 				break;
 			}

@@ -55,6 +55,7 @@
 #include "Audio/AudioDevice.h"
 #include "Core/SplashScreen.h"
 #include "Core/Misc/Paths.h"
+#include "Engine/GameSettings.h"
 #include "Editor/EditorUI/EditorTitleBar.h"
 #include <imgui_internal.h>
 
@@ -482,6 +483,12 @@ void UEditorEngine::StartPlayInEditorSession(bool bSimulate)
 	else
 		// 지금 편집 중인 View 하나만 PIE 월드를 보여준다.
 		PIEViewIndex = PIEStartEditorViewIndex;
+
+	if (FPaths::HasProject())
+	{
+		const FGameSettings GameSettings = FGameSettings::Load(FPaths::ToUtf8(FPaths::ProjectDir() / L"Config/DefaultGame.ini"));
+		GetLoadingScreen().SetImagePath(GameSettings.LoadingScreenImage);
+	}
 
 	FWorldContext& PIEContext = CreateNewWorldContext(EWorldType::PIE);
 	PIEContext.PIEInstance = 0;

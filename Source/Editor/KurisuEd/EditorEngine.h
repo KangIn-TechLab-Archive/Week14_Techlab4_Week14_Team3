@@ -148,6 +148,8 @@ private:
 
 	// View 하나를 그린다. UE의 UEditorEngine::UpdateSingleViewportClient에 해당한다.
 	void UpdateSingleViewportClient(FEditorViewportClient* ViewClient, int32 ViewIndex);
+	// PIE 게임 화면(또는 맵 전환 중이면 로딩 화면)을 게임 뷰포트 컬러 타깃에 그린다.
+	void DrawPIEGameClient(FWorldContext& Context);
 	// PIE View를 게임 카메라 상태와 동기화한다.
 	void UpdatePIEViewCamera();
 	void TickFreeCursorPIEInput(

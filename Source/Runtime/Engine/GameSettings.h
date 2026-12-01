@@ -10,6 +10,7 @@
 struct FGameSettings
 {
 	FString StartupMap = "Content/Scenes/Main.scene";   // [Game] GameDefaultMap
+	FString LoadingScreenImage;                         // [Game] LoadingScreenImage. 비어 있으면 검은 화면
 
 	std::wstring WindowTitle = L"Kurisu Engine";
 	uint32 Width = 1600;

@@ -31,6 +31,7 @@ private:
 	void DispatchInput(FGameViewportClient& Viewport, float DeltaTime);
 	// 게임 뷰포트를 다시 그린다. UE의 UGameEngine::RedrawViewports에 해당한다.
 	void RedrawViewports(FGameViewportClient& Viewport);
+	void DrawLoadingScreen();
 
 	// GetConfig(클래스 기본 객체에서 const로 불린다)와 Init이 각각 읽는다.
 	mutable FGameSettings Settings;
