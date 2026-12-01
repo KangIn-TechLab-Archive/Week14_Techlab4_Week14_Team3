@@ -50,6 +50,8 @@ bool UGameEngine::Init()
 	UIRenderer = MakeUnique<FUIRenderer>();
 	UIRenderer->Init();
 
+	GetLoadingScreen().SetImagePath(Settings.LoadingScreenImage);
+
 	return true;
 }
 
@@ -74,6 +76,12 @@ void UGameEngine::Tick(float DeltaTime)
 
 	// 지난 프레임에 요청된 맵 전환을 월드 Tick 전에 처리한다.
 	TickWorldTravel(*Context);
+	if (Context->bShowingLoadingScreen)
+	{
+		DrawLoadingScreen();
+		FStatRegistry::EndFrame();
+		return;
+	}
 	if (!Context->World() || !Context->GameViewport)
 		return;
 	FGameViewportClient& Viewport = *Context->GameViewport;
@@ -219,6 +227,13 @@ void UGameEngine::RedrawViewports(FGameViewportClient& Viewport)
 		Backbuffer->GetWidth() != SceneColor->GetWidth() || Backbuffer->GetHeight() != SceneColor->GetHeight())
 		return;
 	FRenderDevice::Get()->GetContext()->CopyResource(Backbuffer->GetRawPtr(), SceneColor->GetRawPtr());
+}
+
+void UGameEngine::DrawLoadingScreen()
+{
+	FSwapchain* Swapchain = GetEngineLoop().GetSwapchain();
+	if (!UIRenderer || !Swapchain) return;
+	GetLoadingScreen().Draw(Swapchain->GetBackbuffer(), *UIRenderer);
 }
 
 // UObject 일괄 삭제와 Device 해제 전에 월드와 GPU 자원을 먼저 정리한다.

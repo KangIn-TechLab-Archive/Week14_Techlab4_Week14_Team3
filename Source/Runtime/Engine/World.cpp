@@ -117,6 +117,13 @@ AActor* UWorld::DuplicateActor(AActor* Source)
 
 AActor* UWorld::SpawnActor(UClass* Class, FName InName, const FTransform* Transform)
 {
+	AActor* NewActor = SpawnActorDeferred(Class, InName, Transform);
+	if (NewActor) FinishSpawningActor(NewActor);
+	return NewActor;
+}
+
+AActor* UWorld::SpawnActorDeferred(UClass* Class, FName InName, const FTransform* Transform)
+{
 	if (!Class) return nullptr;
 	if (!Class->IsChildOf(AActor::StaticClass())) return nullptr;
 
@@ -141,14 +148,23 @@ AActor* UWorld::SpawnActor(UClass* Class, FName InName, const FTransform* Transf
 		NewActor->GetRootComponent()->SetTransform(SpawnTransform);
 	}
 
-	// 4. Level->Actors에 등록한 뒤 컴포넌트를 월드에 연결한다.
+	// 4. Level->Actors에 넣는다. 컴포넌트 등록은 FinishSpawningActor에서 한다.
 	PersistentLevel->AddActor(NewActor);
-	NewActor->RegisterAllComponents();
-
-	// 월드가 재생 중일 때 생성된 액터만 별도 BeginPlay 대기열에 넣는다.
-	if (bBegunPlay) BeginPlayList.Enqueue(NewActor);
+	NewActor->bComponentRegistrationDeferred = true;
 
 	return NewActor;
+}
+
+void UWorld::FinishSpawningActor(AActor* Actor)
+{
+	if (!Actor || !Actor->bComponentRegistrationDeferred) return;
+	Actor->bComponentRegistrationDeferred = false;
+
+	// 컴포넌트를 월드에 연결한다. 이때 바디·씬 프록시가 현재 Transform으로 만들어진다.
+	Actor->RegisterAllComponents();
+
+	// 월드가 재생 중일 때 생성된 액터만 별도 BeginPlay 대기열에 넣는다.
+	if (bBegunPlay) BeginPlayList.Enqueue(Actor);
 }
 
 void UWorld::Tick(float RealDeltaTime)

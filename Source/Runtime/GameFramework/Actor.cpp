@@ -405,7 +405,9 @@ UActorComponent* AActor::AddComponent(UClass* ComponentClass, FName Name)
 
 	NewComponent->SetOwner(this);
 	Components.Add(NewComponent);
-	NewComponent->RegisterComponent();
+	// 지연 스폰 중이면 FinishSpawningActor의 RegisterAllComponents가 한꺼번에 등록한다
+	if (!bComponentRegistrationDeferred)
+		NewComponent->RegisterComponent();
 
 	return NewComponent;
 }

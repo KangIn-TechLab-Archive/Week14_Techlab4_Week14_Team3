@@ -1,0 +1,23 @@
+{
+  "Properties": {},
+  "Version": 1,
+  "PreviewMesh": "FBX/blitzcrank/blitzcrank.fbx.bin",
+  "Samples": [
+    {
+      "Animation": "FBX/blitzcrank/blitzcrank_Skeleton_Idle1.anim.bin",
+      "SampleValue": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0
+      }
+    },
+    {
+      "Animation": "FBX/blitzcrank/blitzcrank_Skeleton_Run.anim.bin",
+      "SampleValue": {
+        "X": 500.0,
+        "Y": 0.0,
+        "Z": 0.0
+      }
+    }
+  ]
+}

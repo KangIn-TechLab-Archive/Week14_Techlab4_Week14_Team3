@@ -7,6 +7,7 @@
 
 #include "Engine/World.h"
 #include "EngineTypes.h"
+#include "Engine/LoadingScreen.h"
 
 #include "Asset/AssetManager.h"
 #include "Engine.generated.h"
@@ -24,6 +25,7 @@ struct FWorldContext
 	TSharedPtr<FGameViewportClient> GameViewport;
 
 	FString TravelURL;
+	bool bShowingLoadingScreen = false;
 
 	void SetCurrentWorld(UWorld* World);
 
@@ -97,6 +99,7 @@ public:
 	// 월드 Tick 도중 월드를 지우지 않도록 요청만 기록하고 다음 Tick 시작에 연다.
 	void SetClientTravel(UWorld* InWorld, const FString& MapPath);
 	void TickWorldTravel(FWorldContext& Context);
+	FLoadingScreen& GetLoadingScreen() { return LoadingScreen; }
 	// 컨텍스트와 게임 인스턴스는 두고 월드만 씬 파일로 바꾼다. 읽기에 실패하면 지금 월드를 유지한다.
 	bool LoadMap(FWorldContext& Context, const FString& MapPath);
 	// 월드 하나를 정리하고 지운다. DestroyWorldContext와 LoadMap이 같이 쓴다.
@@ -115,6 +118,8 @@ protected:
 	virtual void PostLoadMap(FWorldContext& Context) {}
 
 	FAudioDevice* MainAudioDevice = nullptr;
+
+	FLoadingScreen LoadingScreen;
 
 	TIndirectArray<FWorldContext> WorldContextlist;
 	//UWorld* World = nullptr;

@@ -147,9 +147,19 @@ void UEngine::SetClientTravel(UWorld* InWorld, const FString& MapPath)
 
 void UEngine::TickWorldTravel(FWorldContext& Context)
 {
-	if (Context.TravelURL.empty()) return;
+	if (Context.TravelURL.empty())
+	{
+		Context.bShowingLoadingScreen = false;
+		return;
+	}
+	if (!Context.bShowingLoadingScreen)
+	{
+		Context.bShowingLoadingScreen = true;
+		return;
+	}
 	const FString MapPath = Context.TravelURL;
 	Context.TravelURL.clear();
+	Context.bShowingLoadingScreen = false;
 	LoadMap(Context, MapPath);
 }
 

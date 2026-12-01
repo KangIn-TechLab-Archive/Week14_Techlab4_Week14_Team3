@@ -368,6 +368,8 @@ void ALandscapeProxy::Serialize(FStructuredArchive::FRecord Record)
 		// Only pre-weightmap scenes auto-bake. An explicitly empty array is painted data.
 		bBakeSplatPending = std::all_of(LandscapeComponents.begin(), LandscapeComponents.end(),
 			[](const ULandscapeComponent* Component) { return !Component || !Component->HasSerializedLayerWeights(); });
+		if (!IsComponentRegistrationDeferred())
+			RegisterAllComponents();
 		RegisterAllComponents();
 	}
 }
