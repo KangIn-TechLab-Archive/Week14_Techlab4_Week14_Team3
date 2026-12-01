@@ -20,6 +20,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Character.h"
+#include "Asset/AssetManager.h"
 
 #include "Navigation/NavGeometry.h"
 
@@ -108,21 +109,6 @@ namespace
 		return false;
 	}
 
-#if !defined(ENGINE_SHIPPING)
-	const char* GetNavPathStatusName(ENavPathStatus Status)
-	{
-		switch (Status)
-		{
-		case ENavPathStatus::Success:				return "Success";
-		case ENavPathStatus::NoNavMesh:				return "NoNavMesh";
-		case ENavPathStatus::StartProjectionFailed:	return "StartProjectionFailed";
-		case ENavPathStatus::GoalProjectionFailed:	return "GoalProjectionFailed";
-		case ENavPathStatus::PartialPath:			return "PartialPath";
-		case ENavPathStatus::QueryFailed:			return "QueryFailed";
-		default: return "Unknown";
-		}
-	}
-#endif
 }
 
 static int TextEditCallbackStub(ImGuiInputTextCallbackData* data)
@@ -920,10 +906,52 @@ void FOutputLogPanel::RegisterCommands()
 			Navigation::RunNavigationSmokeTest();
 			return true; // 명령을 처리했음을 뜻하며, 테스트 결과는 로그에 출력한다.
 		});
-	Add("NAV", "nav test sx sy sz gx gz",
+	Add("NavBuild", "NavBuild [preset-guid]", [](const TArray<FString>& Args, const FString&)
+		{
+			FGuid PresetId;
+			if (Args.Num() > 2 || (Args.Num() == 2 &&
+				(!FNavAgentPreset::ParseId(Args[1], PresetId) || !PresetId.IsValid())))
+				return false;
+
+			UWorld* World = GEditor ? GEditor->GetEditorWorld() : nullptr;
+			if (GEditor && GEditor->IsPlaying())
+			{
+				const auto* Context = GEditor->GetWorldContextFromPIEInstance(0);
+				World = Context ? Context->World() : nullptr;
+			}
+			if (!World)
+			{
+				FLog::Log(ELogVerbosity::Warning, "NavBuild: no active world");
+				return true;
+			}
+
+			auto& Navigation = World->GetNavigationSystem();
+			const bool bSucceeded = PresetId.IsValid()
+				? Navigation.BuildNavigationForPreset(*World, PresetId)
+				: Navigation.BuildNavigation(*World);
+			FLog::Log(ELogVerbosity::Info, "NavBuild: {}", bSucceeded ? "Succeeded" : "Failed");
+			return true;
+		});
+	Add("NavReloadFilters", "NavReloadFilters",
 		[](const TArray<FString>& Args, const FString&)
 		{
-			if (Args.Num() != 8 || !EqualsIgnoreCase(Args[1], "test"))
+			if (Args.Num() != 1)
+				return false;
+
+			FString Error;
+			if (!UAssetManager::ReloadNavigationQueryAssets(Error))
+			{
+				FLog::Log(ELogVerbosity::Warning, "NavReloadFilters: {}", Error);
+				return true;
+			}
+
+			FLog::Log(ELogVerbosity::Info, "Navigation query assets reloaded");
+			return true;
+		});
+	Add("NAV", "nav test sx sy sz gx gy gz [preset-guid] [--filter path | --area-defaults]",
+		[](const TArray<FString>& Args, const FString&)
+		{
+			if (Args.Num() < 8 || !EqualsIgnoreCase(Args[1], "test"))
 				return false;
 
 			float Coordinates[6]{};
@@ -936,40 +964,84 @@ void FOutputLogPanel::RegisterCommands()
 				}
 			}
 
+			FPathFindingQuery Request{
+				FVector(Coordinates[0], Coordinates[1], Coordinates[2]),
+				FVector(Coordinates[3], Coordinates[4], Coordinates[5])
+			};
+
+			for (int32 Index = 8; Index < Args.Num(); ++Index)
+			{
+				const auto& Argument = Args[Index];
+				if (EqualsIgnoreCase(Argument, "--filter"))
+				{
+					if (Request.FilterSelection.Mode != ENavQueryFilterMode::Inherit ||
+						Index + 1 >= Args.Num())
+					{
+						return false;
+					}
+					Request.FilterSelection.Mode = ENavQueryFilterMode::UseAsset;
+					Request.FilterSelection.Asset.AssetPath = Args[++Index];
+				}
+				else if (EqualsIgnoreCase(Argument, "--area-defaults"))
+				{
+					if (Request.FilterSelection.Mode != ENavQueryFilterMode::Inherit)
+						return false;
+					Request.FilterSelection.Mode = ENavQueryFilterMode::UseAreaDefaults;
+				}
+				else
+				{
+					FGuid Id;
+					if (Request.Selection.ExplicitPreset ||
+						!FNavAgentPreset::ParseId(Argument, Id) || !Id.IsValid())
+					{
+						return false;
+					}
+					Request.Selection.ExplicitPreset = Id;
+				}
+			}
+
 			UWorld* World = GEditor ? GEditor->GetEditorWorld() : nullptr;
 			if (GEditor && GEditor->IsPlaying())
 			{
 				const auto* Context = GEditor->GetWorldContextFromPIEInstance(0);
 				World = Context ? Context->World() : nullptr;
 			}
-
 			if (!World)
 			{
 				FLog::Log(ELogVerbosity::Warning, "nav test: no active world");
 				return true;
 			}
 
-			const FPathFindingQuery Request{
-				FVector(Coordinates[0], Coordinates[1], Coordinates[2]),
-				FVector(Coordinates[3], Coordinates[4], Coordinates[5])
-			};
-
 			auto& Navigation = World->GetNavigationSystem();
 			auto Result = Navigation.FindPath(Request);
 
+			FString Corridor;
+			for (uint8 Area : Result.CorridorAreas)
+			{
+				if (!Corridor.empty())
+					Corridor += ",";
+				Corridor += std::to_string(static_cast<int32>(Area));
+			}
+
 			FLog::Log(ELogVerbosity::Info,
-				"nav test: {}, {} corner(s), NavMesh version {}",
-				GetNavPathStatusName(Result.Status),
-				Result.Corners.Num(),
-				Result.NavMeshVersion);
+				"nav test: {}, filter '{}', start area {}, goal area {}, "
+				"corridor [{}], {} corner(s), preset {}, mesh generation {}",
+				GetNavPathStatusName(Result.Status), Result.EffectiveFilter,
+				Result.StartArea ? static_cast<int32>(*Result.StartArea) : -1,
+				Result.GoalArea ? static_cast<int32>(*Result.GoalArea) : -1,
+				Corridor, Result.Corners.Num(), Result.NavData.PresetId.ToString(),
+				Result.NavData.MeshGeneration);
+
+			if (!Result.FilterError.empty())
+				FLog::Log(ELogVerbosity::Warning, "nav test: {}", Result.FilterError);
 
 			Navigation.SetPathDebugData({ Request, std::move(Result) });
 			return true;
 		});
-	Add("NavMove", "NavMove gx gy gz",
+	Add("NavMove", "NavMove gx gy gz [filter-path | --area-defaults]",
 		[](const TArray<FString>& Args, const FString&)
 		{
-			if (Args.Num() != 4)
+			if (Args.Num() != 4 && Args.Num() != 5)
 				return false;
 
 			float Goal[3]{};
@@ -993,7 +1065,22 @@ void FOutputLogPanel::RegisterCommands()
 				return true;
 			}
 
-			const auto Status = Follower->RequestMoveTo(FVector(Goal[0], Goal[1], Goal[2]));
+			FNavMoveRequest Request;
+			Request.Goal = FVector(Goal[0], Goal[1], Goal[2]);
+			if (Args.Num() == 5)
+			{
+				if (EqualsIgnoreCase(Args[4], "--area-defaults"))
+				{
+					Request.FilterSelection.Mode = ENavQueryFilterMode::UseAreaDefaults;
+				}
+				else
+				{
+					Request.FilterSelection.Mode = ENavQueryFilterMode::UseAsset;
+					Request.FilterSelection.Asset.AssetPath = Args[4];
+				}
+			}
+
+			const auto Status = Follower->RequestMoveTo(Request);
 			FLog::Log(ELogVerbosity::Info, "NavMove: {}", GetNavPathStatusName(Status));
 			return true;
 		});

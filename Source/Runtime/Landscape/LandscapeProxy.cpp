@@ -327,12 +327,12 @@ void ALandscapeProxy::Serialize(FStructuredArchive::FRecord Record)
 		EnsureCDLODComponent();
 		UnregisterAllComponents();
 		RebuildComponentReferences();
-		// 가중치가 하나도 저장되지 않은 옛 씬이면 예전처럼 로드할 때 한 번 굽는다
+		// Only pre-weightmap scenes auto-bake. An explicitly empty array is painted data.
 		bBakeSplatPending = std::all_of(LandscapeComponents.begin(), LandscapeComponents.end(),
-			[](const ULandscapeComponent* Component) { return !Component || Component->LayerWeights.IsEmpty(); });
-		// 레벨 로드(지연 스폰) 중이면 FinishSpawningActor가 등록한다. 여기서 또 하면 파생 데이터를 두 번 만든다.
+			[](const ULandscapeComponent* Component) { return !Component || !Component->HasSerializedLayerWeights(); });
 		if (!IsComponentRegistrationDeferred())
 			RegisterAllComponents();
+		RegisterAllComponents();
 	}
 }
 

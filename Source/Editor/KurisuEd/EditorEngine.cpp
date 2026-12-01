@@ -1,4 +1,6 @@
 #include "EnginePCH.h"
+#include "Components/PathFollowingComponent.h"
+#include "GameFramework/Character.h"
 
 #include "Editor/KurisuEd/EditorEngine.h"
 #include "Landscape/LandscapeComponent.h"
@@ -293,8 +295,11 @@ void UEditorEngine::InitLevelEditorTab()
 	LevelEditorTab->SetIsPackagingQuery([this]() { return Packager.IsRunning(); });
 	LevelEditorTab->OnBuildNavigation.Add([this](bool bCaptureBuildDebug)
 		{
-			if (EditorWorld)
-				EditorWorld->GetNavigationSystem().BuildNavigation(*EditorWorld, bCaptureBuildDebug);
+			if (EditorWorld && !IsPlaying())
+			{
+				const FGuid CapturePreset = WorldSettingsPanel ? WorldSettingsPanel->GetSelectedNavPreset() : FGuid{};
+				EditorWorld->GetNavigationSystem().BuildNavigation(*EditorWorld, bCaptureBuildDebug, CapturePreset);
+			}
 		});
 
 	OutputLogPanel = LevelEditorTab->AddPanel<FOutputLogPanel>();
@@ -402,6 +407,7 @@ void UEditorEngine::InitPanels()
 
 	// StaticMesh / SkeletalMesh Viewer 열기
 	ContentDrawerPanel->SetOpenMeshCallback([this](const FString& Path) { EditorManager->OpenEditor(Path); });
+	ContentDrawerPanel->SetOpenNavigationFilterCallback([this](const FString& Path) { EditorManager->OpenEditor(Path); });
 
 	// .scene 더블클릭 → 레벨 에디터에 그 씬을 연다
 	ContentDrawerPanel->SetOpenSceneCallback([this](const FString& Path) { OpenSceneFromPath(Path); });
@@ -1264,6 +1270,16 @@ void UEditorEngine::Tick(const float DeltaTime)
 					ShowFlags.bShowSkeletalMesh = S.bShowSkeletalMesh;
 					ShowFlags.bShowParticles = S.bShowParticles;
 					ShowFlags.bShowNavigation = S.bShowNavigation;
+					ShowFlags.bShowNavigationPath = S.bShowNavigationPath;
+					ShowFlags.NavigationAgentSelection = S.NavigationAgentSelection;
+					ShowFlags.NavigationPresetId = S.NavigationPresetId;
+					ShowFlags.NavigationFollowerId = 0;
+					if (S.NavigationAgentSelection == ENavDebugAgentSelection::SelectedCharacter)
+					{
+						const auto* Follower = GetSelectedNavigationFollower(Context->World());
+						ShowFlags.NavigationPresetId = Follower ? Follower->GetResolvedNavData().Handle.PresetId : FGuid{};
+						ShowFlags.NavigationFollowerId = Follower ? Follower->GetUUID() : 0;
+					}
 					ShowFlags.NavigationDrawMode = S.NavigationDrawMode;
 					ShowFlags.NavigationPathWidthPx = S.NavigationPathWidthPx;
 				}
@@ -2323,6 +2339,13 @@ void UEditorEngine::SaveSceneAs()
 		return;
 	}
 	if (FEditorFileUtils::SaveSceneAs(EditorWorld)) QueueProjectThumbnail();
+}
+
+const UPathFollowingComponent* UEditorEngine::GetSelectedNavigationFollower(const UWorld* World) const
+{
+	const auto* Character = OutlinerPanel ? Cast<ACharacter>(OutlinerPanel->GetSelectedActor()) : nullptr;
+	return Character && Character->GetWorld() == World && World && !World->IsPendingDestroy(Character)
+		? Character->GetPathFollowingComponent() : nullptr;
 }
 
 void UEditorEngine::QueueProjectThumbnail(bool bOnlyIfMissing)

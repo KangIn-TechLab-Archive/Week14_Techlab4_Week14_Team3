@@ -3,33 +3,33 @@
 #include "Containers/Array.h"
 #include "Core/Types.h"
 #include "Math/Vector.h"
+#include "Navigation/NavAgentPreset.h"
 #include "Navigation/NavMeshBuildDebug.h"
+#include "Serialization/StructuredArchive.h"
 
 #include <optional>
+#include <array>
 
 class UWorld;
 struct FNavMeshData;
 class AActor;
 class ARecastNavMesh;
 
-struct FNavAgentProperties
+struct FNavMeshBake
 {
-	float AgentRadius = 0.50f;
-	float AgentHeight = 2.00f;
-	float WalkbleFloorAngle = 45.0f;
-	float MaxStepHeight = 0.45f;
-};
-
-struct FNavBuildSettings
-{
-	float CellSize = 0.10f;
-	float CellHeight = 0.025f;
+	FVector Origin = FVector::ZeroVector; // Recast 좌표계
+	FNavBuildSettings Settings;
+	FNavAgentProperties Agent;
+	TArray<TArray<uint8>> Tiles;
+	FString AreaInputSignature;
 };
 
 struct FNavMeshDebugGeometry
 {
 	TArray<FVector> FaceVertices;
+	TArray<uint8> FaceAreas;
 	TArray<FVector> BoundaryVertices;
+	std::array<uint64, 64> AreaPolygonCounts{};
 };
 
 enum class ENavPathStatus : uint8
@@ -40,21 +40,67 @@ enum class ENavPathStatus : uint8
 	GoalProjectionFailed,
 	PartialPath,
 	QueryFailed,
+	InvalidAgent,
+	NoCompatiblePreset,
+	PresetNotBuilt,
+	PresetNotFound,
+	PresetDisabled,
+	IncompatiblePreset,
+	InvalidQueryFilter,
+	StartAreaExcluded,
+	GoalAreaExcluded,
+};
+
+const char* GetNavPathStatusName(ENavPathStatus Status);
+
+struct FNavAgentSelection
+{
+	std::optional<FNavAgentProperties> Agent;
+	// An engaged optional with an invalid GUID represents an explicit selection with no valid ID.
+	std::optional<FGuid> ExplicitPreset;
+	bool bRequiresAgent = false;
+
+	bool operator==(const FNavAgentSelection&) const = default;
+};
+
+struct FNavDataResolution
+{
+	ENavPathStatus Status = ENavPathStatus::NoNavMesh;
+	FNavDataHandle Handle;
 };
 
 struct FPathFindingQuery
 {
 	FVector Start = FVector::ZeroVector;
 	FVector Goal = FVector::ZeroVector;
+	FNavAgentSelection Selection;
+
+	FNavQueryFilterSelection FilterSelection;
+	FNavQueryFilterReference ComponentDefaultFilter;
 };
 
 struct FPathFindingResult
 {
 	ENavPathStatus Status = ENavPathStatus::QueryFailed;
-	uint64 NavMeshVersion = 0;
+	FNavDataHandle NavData;
 	std::optional<FVector> ProjectedStart;
 	std::optional<FVector> ProjectedGoal;
 	TArray<FVector> Corners;
+
+	FString EffectiveFilter;
+	FString FilterError;
+	uint64 ExcludedAreaMask = 0;
+	std::optional<uint8> StartArea;
+	std::optional<uint8> GoalArea;
+	TArray<uint8> CorridorAreas;
+};
+
+struct FNavResolvedQueryFilter
+{
+	std::array<float, 64> AreaCosts{};
+	uint64 ExcludedAreaMask = 0;
+	FString EffectiveFilter;
+	FString Error;
 };
 
 struct FNavPathDebugData
@@ -70,40 +116,74 @@ struct FNavPathDebugData
 class FNavigationSystem
 {
 public:
-	//FNavigationSystem();
-	//~FNavigationSystem();
-
-	// 월드의 현재 레벨에서 지오메트리와 에이전트 설정을 읽어 NavMesh를 빌드하고 활성화한다.
-	// 빌드에 실패하면 기존 데이터도 비우고 false를 반환한다.
-	bool BuildNavigation(UWorld& World, bool bCaptureBuildDebug = false);
+	bool BuildNavigation(UWorld& World, bool bCaptureBuildDebug = false, FGuid CapturePreset = {});
+	bool BuildNavigationForPreset(UWorld& World, const FGuid& PresetId, bool bCaptureBuildDebug = false);
 
 	void RestoreNavigation(const UWorld& World);
+	void MarkBakeInputsDirty() { bBakeInputsDirty = true; }
+	void RefreshBakeInputs(const UWorld& World);
+	void CopyBuildDebugFrom(const FNavigationSystem& Source);
 	void UnregisterNavData(const AActor* Actor);
-
-	// 활성 NavMesh, 쿼리, 디버그 지오메트리를 해제한다.
-	// 활성 데이터가 있었을 때만 버전을 올린다.
 	void ResetNavigation();
+	void ClearSceneSettings();
+	void SerializeSettings(FStructuredArchive::FRecord Record);
 
-	const ARecastNavMesh* GetMainNavData() const { return MainNavData; }
-	const FNavMeshDebugGeometry* GetDebugGeometry() const;
-	uint64 GetNavMeshVersion() const { return NavMeshVersion; }
+	const FNavWorldSettings& GetSettings() const { return Settings; }
+	void InitializeSettings(const UWorld& World);
+	FGuid AddPreset(const UWorld& World, const FGuid& DuplicateId = {});
+	bool UpdatePreset(UWorld& World, const FNavAgentPreset& Preset);
+	void RemovePreset(UWorld& World, const FGuid& PresetId);
+	void SetDefaultPreset(const FGuid& PresetId);
+	const FNavAgentPreset* FindPreset(const FGuid& PresetId) const;
+	ENavBuildState GetBuildState(const FGuid& PresetId) const;
+	int32 GetTileCount(const FGuid& PresetId) const;
 
-	FNavMeshBuildDebugData* GetBuildDebugData() { return BuildDebugData.get(); }
-	const FNavMeshBuildDebugData* GetBuildDebugData() const { return BuildDebugData.get(); }
+	const ARecastNavMesh* GetMainNavData() const { return GetNavData(Settings.DefaultPresetId); }
+	const ARecastNavMesh* GetNavData(const FGuid& PresetId) const;
+	bool IsNavDataCurrent(const FNavDataHandle& Handle) const;
+	uint64 GetLevelGeneration() const { return LevelGeneration; }
+	uint64 GetRegistryRevision() const { return RegistryRevision; }
+	const FNavMeshDebugGeometry* GetDebugGeometry(const FGuid& PresetId) const;
+	const FNavMeshBuildDebugCapture* GetBuildDebugData(const FGuid& PresetId) const;
 
-	// 월드 스레드에서 동기 호출한다.
+	FNavDataResolution ResolveNavData(const FNavAgentSelection& Selection) const;
 	FPathFindingResult FindPath(const FPathFindingQuery& Request) const;
 	void SetPathDebugData(FNavPathDebugData Data);
-	const FNavPathDebugData* GetPathDebugData() const;
-	
+	const FNavPathDebugData* GetPathDebugData(const FGuid& PresetId) const;
 	void MarkPathBlocked(uint32 FollowerId, uint64 MoveRequestId, const FVector& Position);
 
-private:
+	uint64 GetQueryAssetRevision() const;
+
+	bool ResolveQueryFilter(
+		const FGuid& PresetId,
+		const FNavQueryFilterSelection& Selection,
+		const FNavQueryFilterReference& ComponentDefault,
+		FNavResolvedQueryFilter& Out) const;
 
 private:
-	ARecastNavMesh* MainNavData = nullptr;
-	uint64 NavMeshVersion = 0;
+	struct FEntry
+	{
+		FGuid Id;
+		ARecastNavMesh* Actor = nullptr;
+		uint64 Generation = 0;
+		ENavBuildState State = ENavBuildState::NeedsRebuild;
+		std::optional<FNavPathDebugData> LastPath;
+	};
 
-	TUniquePtr<FNavMeshBuildDebugData> BuildDebugData;
-	std::optional<FNavPathDebugData> LastPathDebug;
+	const FEntry* FindEntry(const FGuid& Id) const;
+	FEntry& GetOrAddEntry(const FGuid& Id);
+	void RegisterNavData(ARecastNavMesh& Actor);
+	void InvalidatePreset(const UWorld& World, const FGuid& Id, ENavBuildState State);
+	bool BuildPresets(UWorld& World, const TArray<FGuid>& PresetIds, FGuid CaptureId);
+
+	FNavWorldSettings Settings;
+	bool bHasSettings = false;
+	bool bBakeInputsDirty = false;
+	uint64 CheckedBakeInputRevision = 0;
+	TArray<FEntry> Entries;
+	uint64 LevelGeneration = 1;
+	uint64 RegistryRevision = 1;
+	uint64 NextMeshGeneration = 0;
+	FGuid CapturedPreset;
+	TUniquePtr<FNavMeshBuildDebugCapture> BuildDebugData;
 };

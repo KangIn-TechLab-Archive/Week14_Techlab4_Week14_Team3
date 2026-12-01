@@ -32,6 +32,7 @@ public:
 	void SetCreateMaterialInstanceCallback(std::function<void(const FString&, const FString&)> InCallback) { OnCreateMaterialInstance = std::move(InCallback); }
 	// OBJ 또는 베이크된 FBX 메시를 더블클릭하면 Viewer를 엽니다.
 	void SetOpenMeshCallback(std::function<void(const FString&)> InCallback) { OnOpenMesh = std::move(InCallback); }
+	void SetOpenNavigationFilterCallback(std::function<void(const FString&)> InCallback) { OnOpenNavigationFilter = std::move(InCallback); }
 	// .scene 파일을 더블클릭하면 레벨 에디터가 그 씬을 연다.
 	void SetOpenSceneCallback(std::function<void(const FString&)> InCallback) { OnOpenScene = std::move(InCallback); }
 	void SetOpenLevelSequenceCallback(std::function<void(const FString&)> InCallback) { OnOpenLevelSequence = std::move(InCallback); }
@@ -68,6 +69,7 @@ private:
 	std::function<void(const FString&)> OnCreateMaterial;
 	std::function<void(const FString&, const FString&)> OnCreateMaterialInstance;
 	std::function<void(const FString&)> OnOpenMesh;
+	std::function<void(const FString&)> OnOpenNavigationFilter;
 	std::function<void(const FString&)> OnOpenScene;
 	std::function<void(const FString&)> OnOpenLevelSequence;
 	std::function<void(EFbxImportMode)> OnImportFbx;
@@ -82,6 +84,8 @@ private:
 	bool bOpenCreateScene = false;
 	bool bOpenCreateParticleSystem = false;
 	bool bOpenCreateLandscapeLayerInfo = false;
+	bool bOpenCreateNavigationFilter = false;
+	FString NavigationFilterToDuplicate;
 	bool bOpenCreateMaterial = false;
 	bool bOpenCreateMaterialInstance = false;
 	bool bOpenCreateBlendSpace = false;

@@ -4,6 +4,7 @@
 #include "Editor/LandscapeEditor/LandscapeEdMode.h"
 #include "Editor/EditorUI/EditorStyle.h"
 #include "Editor/KurisuEd/EditorDragDrop.h"
+#include "Editor/NavigationEditor/NavigationEditorWidgets.h"
 #include "Editor/Viewports/ViewportToolbarWidgets.h"
 #include "Landscape/LandscapeProxy.h"
 #include "Landscape/LandscapeComponent.h"
@@ -12,6 +13,7 @@
 #include "Asset/AssetManager.h"
 #include "Render/Texture2D.h"
 #include "Core/Misc/Paths.h"
+#include "Engine/World.h"
 #include "imgui_internal.h"
 #include <algorithm>
 #include "Landscape/LandscapeDataAccess.h"
@@ -742,10 +744,34 @@ void FLandscapeModePanel::DrawTargetLayers(ALandscapeProxy* Landscape)
 			{
 				Info->Save();
 			}
-			if (ImGui::Checkbox("No Weight Blend", &Info->bNoWeightBlend))
+			const int32 OldArea = Info->NavigationAreaId;
+			const bool bOldNoWeightBlend = Info->bNoWeightBlend;
+			const bool bOldUseIndependentWeight = Info->bUseNoWeightBlendForNavigation;
+			bool bNavigationChanged = ImGui::Checkbox("No Weight Blend", &Info->bNoWeightBlend);
+			bNavigationChanged |= NavigationEditorWidgets::DrawAreaPicker("Navigation Area", Info->NavigationAreaId);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("Saved on the layer asset and shared by all Landscapes using it.");
+			if (Info->bNoWeightBlend)
+				bNavigationChanged |= ImGui::Checkbox("Use for Navigation", &Info->bUseNoWeightBlendForNavigation);
+			if (bNavigationChanged)
 			{
-				Info->Save();
-				PendingLayerRebuildLandscape = Landscape; // 정규화 대상이 바뀌었다
+				if (Info->Save())
+				{
+					UAssetManager::NotifyLandscapeNavigationMappingChanged();
+					if (UWorld* World = Landscape->GetWorld())
+						World->GetNavigationSystem().RefreshBakeInputs(*World);
+					if (Info->bNoWeightBlend != bOldNoWeightBlend)
+						PendingLayerRebuildLandscape = Landscape;
+					LayerActionMessage.clear();
+				}
+				else
+				{
+					Info->NavigationAreaId = OldArea;
+					Info->bNoWeightBlend = bOldNoWeightBlend;
+					Info->bUseNoWeightBlendForNavigation = bOldUseIndependentWeight;
+					LayerActionMessage = "Could not save the Landscape Layer Info asset.";
+					bLayerActionError = true;
+				}
 			}
 			ImGui::Unindent();
 		}

@@ -12,6 +12,7 @@
 #include "LandscapeDataAccess.h"
 #include "Engine/PrimitiveSceneProxy.h"
 #include "Engine/Scene.h"
+#include "Engine/World.h"
 #include <cstring>
 #include <algorithm>
 
@@ -188,6 +189,8 @@ void ULandscapeComponent::Serialize(FStructuredArchive::FRecord Record)
 
 	// 예전 씬에는 이 필드가 없다 → 그대로 두면 BuildDerivedData가 Auto/PNG로 만든다
 	TOptional<FStructuredArchive::FSlot> Slot = Record.TryEnterField("LayerWeightData", true);
+	if (Ar.IsLoading())
+		bHasSerializedLayerWeights = Slot.IsSet();
 	if (!Slot.IsSet())
 	{
 		return;
@@ -260,6 +263,9 @@ int32 ULandscapeComponent::FindOrAddLayerWeightsIndex(ULandscapeLayerInfoObject*
 
 void ULandscapeComponent::UpdateWeightmapsFromLayerWeights()
 {
+	if (UWorld* World = GetWorld())
+		World->GetNavigationSystem().MarkBakeInputsDirty();
+
 	const int32 Size = ComponentSizeQuads + 1;
 	const int32 NumVerts = Size * Size;
 

@@ -2,6 +2,9 @@
 
 #include "Core/EngineString.h"
 
+#include <filesystem>
+#include <string_view>
+
 class FAssetUtils
 {
 public:
@@ -17,4 +20,7 @@ public:
 	// 콘텐츠 상대 키 또는 파일 경로를 절대 파일 경로로 해석한다.
 	// 내장 키 및 빈 입력은 파일이 없으므로 빈 문자열을 반환한다.
 	static FString ResolveAssetFilePath(const FString& Path);
+
+	static bool WriteFileAtomically(const std::filesystem::path& Path,
+		std::string_view Bytes, bool bReplaceExisting, FString& OutError);
 };

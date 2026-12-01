@@ -4,6 +4,9 @@
 #include "Editor/Settings/EditorSettings.h"
 #include "Editor/Viewports/ViewportToolbarWidgets.h"
 #include "Components/SkinnedMeshComponent.h"
+#include "Components/PathFollowingComponent.h"
+#include "Asset/AssetManager.h"
+#include "Editor/KurisuEd/Editor.h"
 #include "Core/StatOverlay.h"
 #include "Engine/World.h"
 
@@ -31,6 +34,9 @@ void FViewportsPanel::DrawShowMenu()
         Settings.bShowVignette = Defaults.bShowVignette;
         Settings.bShowCameraOverlay = Defaults.bShowCameraOverlay;
 		Settings.bShowNavigation = Defaults.bShowNavigation;
+		Settings.bShowNavigationPath = Defaults.bShowNavigationPath;
+		Settings.NavigationAgentSelection = Defaults.NavigationAgentSelection;
+		Settings.NavigationPresetId = {};
 		Settings.NavigationDrawMode = Defaults.NavigationDrawMode;
 		Settings.NavigationPathWidthPx = Defaults.NavigationPathWidthPx;
     }
@@ -95,21 +101,72 @@ void FViewportsPanel::DrawShowMenu()
     if (BeginShowIconMenu("Navigation", "Navigation"))
     {
         Flag(nullptr, "Show Navigation", Settings.bShowNavigation);
+        Flag(nullptr, "Show Path", Settings.bShowNavigationPath);
+
+        const auto* Navigation = World ? &World->GetNavigationSystem() : nullptr;
+        FGuid DisplayPreset;
+        const char* AgentLabel = "Default";
+        switch (Settings.NavigationAgentSelection)
+        {
+        case ENavDebugAgentSelection::Default:
+            if (Navigation)
+                DisplayPreset = Navigation->GetSettings().DefaultPresetId;
+            break;
+        case ENavDebugAgentSelection::Preset:
+            DisplayPreset = Settings.NavigationPresetId;
+            if (const auto* Preset = Navigation ? Navigation->FindPreset(DisplayPreset) : nullptr)
+                AgentLabel = Preset->Name.c_str();
+            else
+                AgentLabel = "Missing Preset";
+            break;
+        case ENavDebugAgentSelection::All:
+            AgentLabel = "All";
+            break;
+        case ENavDebugAgentSelection::SelectedCharacter:
+            AgentLabel = "Selected Character";
+            if (const auto* Follower = GEditor ? GEditor->GetSelectedNavigationFollower(World) : nullptr)
+                DisplayPreset = Follower->GetResolvedNavData().Handle.PresetId;
+            break;
+        }
+        if (ImGui::BeginCombo("Agent", AgentLabel))
+        {
+            const auto Option = [&](const char* Label, ENavDebugAgentSelection Mode)
+            {
+                if (ImGui::Selectable(Label, Mode == Settings.NavigationAgentSelection))
+                    Settings.NavigationAgentSelection = Mode;
+            };
+            Option("Default", ENavDebugAgentSelection::Default);
+            Option("All", ENavDebugAgentSelection::All);
+            Option("Selected Character", ENavDebugAgentSelection::SelectedCharacter);
+            if (Navigation)
+            {
+                ImGui::Separator();
+                for (const auto& Preset : Navigation->GetSettings().Presets)
+                {
+                    ImGui::PushID(Preset.Id.ToString().c_str());
+                    if (ImGui::Selectable(Preset.Name.c_str(), Settings.NavigationAgentSelection ==
+                        ENavDebugAgentSelection::Preset && Settings.NavigationPresetId == Preset.Id))
+                    {
+                        Settings.NavigationAgentSelection = ENavDebugAgentSelection::Preset;
+                        Settings.NavigationPresetId = Preset.Id;
+                    }
+                    ImGui::PopID();
+                }
+            }
+            ImGui::EndCombo();
+        }
+
         ImGui::SetNextItemWidth(EditorStyle::Scale(120.0f));
         ImGui::SliderFloat("Path Width", &Settings.NavigationPathWidthPx,
             FSceneRenderOptions::MinNavigationPathWidthPx, FSceneRenderOptions::MaxNavigationPathWidthPx,
             "%.1f px", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Separator();
 
-        const UWorld* DisplayWorld = World;
-        const auto* Capture = DisplayWorld &&
-            DisplayWorld->GetWorldType() == EWorldType::Editor
-            ? DisplayWorld->GetNavigationSystem().GetBuildDebugData()
-            : nullptr;
+        const auto* Capture = Navigation && DisplayPreset.IsValid() ? Navigation->GetBuildDebugData(DisplayPreset) : nullptr;
 
         const auto HasMode = [Capture](ENavMeshDrawMode Mode)
             {
-                return Mode == ENavMeshDrawMode::FinalNavMesh ||
+                return Mode == ENavMeshDrawMode::FinalNavMesh || Mode == ENavMeshDrawMode::FinalAreaColors ||
                     (Capture && Capture->HasStage(Mode));
             };
 
@@ -125,12 +182,15 @@ void FViewportsPanel::DrawShowMenu()
 
         constexpr FModeItem Items[] = {
             { "Final NavMesh", ENavMeshDrawMode::FinalNavMesh },
+            { "Final NavMesh by Area", ENavMeshDrawMode::FinalAreaColors },
             { "Rasterized Voxels", ENavMeshDrawMode::RasterizedVoxels },
             { "Walkability Filter", ENavMeshDrawMode::WalkabilityFilter },
             { "Agent Radius Erosion", ENavMeshDrawMode::AgentRadiusErosion },
             { "Regions", ENavMeshDrawMode::Regions },
+            { "Compact Spans by Area", ENavMeshDrawMode::CompactAreas },
             { "Contours", ENavMeshDrawMode::Contours },
             { "Polygon Mesh", ENavMeshDrawMode::PolygonMesh },
+            { "Polygon Mesh by Area", ENavMeshDrawMode::PolygonAreas },
         };
 
         for (const FModeItem& Item : Items)
@@ -141,10 +201,46 @@ void FViewportsPanel::DrawShowMenu()
             ImGui::EndDisabled();
         }
 
-        if (!Capture || !Capture->HasStage(ENavMeshDrawMode::RasterizedVoxels))
+        const ENavMeshDrawMode SelectedMode = Settings.NavigationDrawMode;
+        if (HasMode(SelectedMode) && (SelectedMode == ENavMeshDrawMode::FinalAreaColors ||
+            SelectedMode == ENavMeshDrawMode::CompactAreas || SelectedMode == ENavMeshDrawMode::PolygonAreas))
+        {
+            if (const auto* Areas = UAssetManager::GetNavigationQueryCatalog().GetAreas())
+            {
+                ImGui::Separator();
+                for (const auto& Area : Areas->GetDefinitions())
+                {
+                    if (!Area || Area->bRetired)
+                        continue;
+                    ImGui::PushID(Area->Id);
+                    const auto& Color = Area->DebugColor;
+                    ImGui::ColorButton("##AreaLegend", ImVec4(Color.X, Color.Y, Color.Z, Color.W), ImGuiColorEditFlags_NoTooltip);
+                    ImGui::SameLine();
+                    ImGui::Text("%d  %s", Area->Id, Area->Name.c_str());
+                    ImGui::PopID();
+                }
+            }
+        }
+
+        if (!Capture)
+        {
             ImGui::TextDisabled("Enable Build > Capture Build Debug, then build.");
-        else if (Capture->IsVoxelPreviewLimited())
-            ImGui::TextDisabled("Voxel preview shows a subset of the spans.");
+        }
+        else
+        {
+            const int32 Captured = Capture->GetTiles().Num();
+            const int32 Eligible = Capture->GetTilesWithGeometry();
+            ImGui::TextDisabled(
+                "Captured %d of %d tiles with raster geometry", Captured, Eligible);
+
+            if (!Capture->HasFinishedTileScan())
+                ImGui::TextDisabled("Build stopped before all tiles were processed.");
+            if (Eligible > Captured)
+                ImGui::TextDisabled("Capture is limited to %d tiles.",
+                    FNavMeshBuildDebugCapture::MaxCapturedTiles);
+            if (Capture->IsVoxelPreviewLimited())
+                ImGui::TextDisabled("Some captured tiles show a subset of voxel spans.");
+        }
 
         ImGui::EndMenu();
     }

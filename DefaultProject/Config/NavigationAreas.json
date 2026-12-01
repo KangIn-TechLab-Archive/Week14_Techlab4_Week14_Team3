@@ -1,0 +1,44 @@
+{
+  "Areas": [
+    {
+      "BakeExcluded": false,
+      "DebugColor": [
+        0.10000000149011612,
+        0.8500000238418579,
+        0.2800000011920929,
+        1.0
+      ],
+      "DefaultTravelCost": 1.0,
+      "Id": 0,
+      "Name": "Default",
+      "Retired": false
+    },
+    {
+      "BakeExcluded": false,
+      "DebugColor": [
+        0.5600000023841858,
+        0.5600000023841858,
+        0.6200000047683716,
+        1.0
+      ],
+      "DefaultTravelCost": 1.0,
+      "Id": 1,
+      "Name": "Rock",
+      "Retired": false
+    },
+    {
+      "BakeExcluded": false,
+      "DebugColor": [
+        0.6499999761581421,
+        0.8600000143051147,
+        1.0,
+        1.0
+      ],
+      "DefaultTravelCost": 2.0,
+      "Id": 2,
+      "Name": "Snow",
+      "Retired": false
+    }
+  ],
+  "Version": 1
+}

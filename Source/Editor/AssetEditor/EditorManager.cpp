@@ -1,5 +1,6 @@
 #include "EnginePCH.h"
 #include "Editor/AssetEditor/EditorManager.h"
+#include "Editor/NavigationEditor/NavQueryFilterEditor.h"
 #include "Editor/StaticMeshEditor/StaticMeshEditor.h"
 #include "Editor/SkeletalMeshEditor/SkeletalMeshEditor.h"
 #include "Editor/PhysicsAssetEditor/PhysicsAssetEditor.h"
@@ -171,6 +172,33 @@ FAssetEditor* FEditorManager::FindEditor(const FString& Path) const
 
 void FEditorManager::CreateEditor(const FString& AssetPath)
 {
+	if (NavQueryFilterFile::IsFilterPath(AssetPath))
+	{
+		const auto& Catalog = UAssetManager::GetNavigationQueryCatalog();
+		const auto* Asset = Catalog.FindByPath(AssetPath);
+		if (!Asset)
+		{
+			FString Error;
+			if (!UAssetManager::ReloadNavigationQueryAssets(Error))
+				KRS_LOG(Warning, "Navigation query assets: {}", Error);
+			Asset = Catalog.FindByPath(AssetPath);
+		}
+		if (!Asset || Catalog.FindUniqueById(Asset->Reference.AssetId) != Asset)
+		{
+			KRS_LOG(Warning, "Cannot open navigation query filter '{}': missing file or invalid/duplicate AssetId", AssetPath);
+			return;
+		}
+		if (auto* Existing = FindEditor(FNavQueryFilterEditor::MakeDocumentKey(Asset->Reference.AssetId)))
+		{
+			Existing->Activate();
+			return;
+		}
+		auto Editor = MakeUnique<FNavQueryFilterEditor>(EditorEngine, *this, *Asset);
+		if (Editor->Initialize())
+			Editors.Add(std::move(Editor));
+		return;
+	}
+
 	// 이미 열려 있는 에디터가 있으면 활성화
 	if (FAssetEditor* Existing = FindEditor(AssetPath))
 	{

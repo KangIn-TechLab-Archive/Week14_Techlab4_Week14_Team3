@@ -1,6 +1,15 @@
 #pragma once
 
 #include "Render/RenderEnums.h"
+#include "Core/Misc/Guid.h"
+
+enum class ENavDebugAgentSelection : uint8
+{
+	Default,
+	Preset,
+	All,
+	SelectedCharacter,
+};
 
 // 뷰 하나의 씬 렌더링 옵션. 에디터와 게임 뷰포트가 같은 설정을 전달한다.
 struct FSceneRenderOptions
@@ -37,6 +46,10 @@ struct FSceneRenderOptions
 	bool bUsePreviewSkybox = false;
 
 	bool bShowNavigation = false;
+	bool bShowNavigationPath = true;
+	ENavDebugAgentSelection NavigationAgentSelection = ENavDebugAgentSelection::Default;
+	FGuid NavigationPresetId;
+	uint32 NavigationFollowerId = 0;
 	ENavMeshDrawMode NavigationDrawMode = ENavMeshDrawMode::FinalNavMesh;
 	static constexpr float MinNavigationPathWidthPx = 1.0f;
 	static constexpr float DefaultNavigationPathWidthPx = 3.0f;

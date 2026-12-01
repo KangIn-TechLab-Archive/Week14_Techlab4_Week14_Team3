@@ -32,6 +32,28 @@ namespace
 			<= HorizontalTolerance * HorizontalTolerance
 			&& std::abs(Feet.Z - Target.Z) <= HeightTolerance;
 	}
+
+	bool HasPassedCorner(
+		const FVector& Feet,
+		const FVector& SegmentStart,
+		const FVector& Corner)
+	{
+		const FVector SegmentDirection =
+			HorizontalOffset(SegmentStart, Corner).GetSafeNormal();
+
+		if (SegmentDirection.SizeSquared() <= SMALL_NUMBER ||
+			std::abs(Feet.Z - Corner.Z) > HeightTolerance)
+		{
+			return false;
+		}
+
+		const FVector CornerToFeet = HorizontalOffset(Corner, Feet);
+		const float AlongSegment = CornerToFeet.Dot(SegmentDirection);
+		const FVector LateralOffset = CornerToFeet - SegmentDirection * AlongSegment;
+
+		return AlongSegment >= 0.0f &&
+			LateralOffset.SizeSquared() <= CornerTolerance * CornerTolerance;
+	}
 }
 
 const FVector& UPathFollowingComponent::FActivePath::GetCurrentTarget() const
@@ -42,18 +64,44 @@ const FVector& UPathFollowingComponent::FActivePath::GetCurrentTarget() const
 	return Corners[NextCornerIndex];
 }
 
+float UPathFollowingComponent::FActivePath::GetRemainingHorizontalDistance(
+	const FVector& Feet) const
+{
+	const int32 LastCornerIndex = Corners.Num() - 1;
+	float RemainingDistance = HorizontalOffset(Feet, GetCurrentTarget()).Size();
+
+	for (int32 Index = NextCornerIndex; Index < LastCornerIndex; ++Index)
+	{
+		const FVector& SegmentEnd = (Index + 1 == LastCornerIndex)
+			? ProjectedGoal
+			: Corners[Index + 1];
+
+		RemainingDistance += HorizontalOffset(Corners[Index], SegmentEnd).Size();
+	}
+
+	return RemainingDistance;
+}
+
 void UPathFollowingComponent::FActivePath::AdvanceReachedCorners(
 	const FVector& Feet)
 { 
-	const int32 PreviousCorner = NextCornerIndex;
+	const int32 PreviousCornerIndex = NextCornerIndex;
+	const int32 LastCornerIndex = Corners.Num() - 1;
 
-	while (NextCornerIndex < Corners.Num() - 1
-		&& IsWithinTolerance(Feet, Corners[NextCornerIndex], CornerTolerance))
+	while (NextCornerIndex < LastCornerIndex)
 	{
+		const FVector& Corner = Corners[NextCornerIndex];
+		const bool bReached = IsWithinTolerance(Feet, Corner, CornerTolerance);
+		const bool bPassed = NextCornerIndex > 0 &&
+			HasPassedCorner(Feet, Corners[NextCornerIndex - 1], Corner);
+
+		if (!bReached && !bPassed)
+			break;
+
 		++NextCornerIndex;
 	}
 
-	if (NextCornerIndex != PreviousCorner)
+	if (NextCornerIndex != PreviousCornerIndex)
 	{
 		ProgressReferenceDistance =
 			HorizontalOffset(Feet, GetCurrentTarget()).Size();
@@ -68,8 +116,71 @@ UPathFollowingComponent::ResolveCharacterMovement() const
 	return Character ? Character->GetCharacterMovement() : nullptr;
 }
 
+std::optional<FNavAgentProperties> UPathFollowingComponent::GetCollisionAgent() const
+{
+	const auto* Movement = ResolveCharacterMovement();
+	return Movement ? Movement->GetNavigationAgentProperties() : std::nullopt;
+}
+
+FNavAgentSelection UPathFollowingComponent::GetAgentSelection(
+	const std::optional<FNavAgentProperties>& CollisionAgent) const
+{
+	FNavAgentSelection Selection;
+	Selection.bRequiresAgent = true;
+	Selection.Agent = CollisionAgent;
+	if (Navigation.SelectionMode == ENavAgentSelectionMode::ExplicitPreset)
+	{
+		FGuid Id;
+		FNavAgentPreset::ParseId(Navigation.PresetId, Id);
+		Selection.ExplicitPreset = Id;
+	}
+	if (Selection.Agent && !Navigation.bUpdateWithCollision)
+	{
+		if (!std::isfinite(Navigation.AgentRadius) || !std::isfinite(Navigation.AgentHeight) ||
+			Navigation.AgentRadius < Selection.Agent->AgentRadius ||
+			Navigation.AgentHeight < Selection.Agent->AgentHeight)
+		{
+			Selection.Agent.reset();
+		}
+		else
+		{
+			Selection.Agent->AgentRadius = Navigation.AgentRadius;
+			Selection.Agent->AgentHeight = Navigation.AgentHeight;
+		}
+	}
+	return Selection;
+}
+
+FNavDataResolution UPathFollowingComponent::GetResolvedNavData() const
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+		return {};
+
+	const auto& System = World->GetNavigationSystem();
+	const auto Selection = GetAgentSelection(GetCollisionAgent());
+	if (ActivePath && ActivePath->Selection == Selection && System.IsNavDataCurrent(ActivePath->NavData))
+		return {ENavPathStatus::Success, ActivePath->NavData};
+
+	if (CachedRegistryRevision != System.GetRegistryRevision() || CachedSelection != Selection)
+	{
+		CachedRegistryRevision = System.GetRegistryRevision();
+		CachedSelection = Selection;
+		CachedResolution = System.ResolveNavData(Selection);
+	}
+	return CachedResolution;
+}
 ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 {
+	FNavMoveRequest Request;
+	Request.Goal = Goal;
+	return RequestMoveTo(Request);
+}
+
+ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FNavMoveRequest& Request)
+{
+	// Request can refer to ActivePath, which CancelMove clears.
+	const FNavMoveRequest Requested = Request;
 	CancelMove();
 
 	UWorld* World = GetWorld();
@@ -82,14 +193,19 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 		return ENavPathStatus::QueryFailed;
 	}
 
+	const auto Collision = Movement->GetNavigationAgentProperties();
+	const auto Selection = GetAgentSelection(Collision);
 	const auto Feet = Movement->GetNavigationFeetLocation();
 	if (!Feet)
-		return ENavPathStatus::QueryFailed;
+		return ENavPathStatus::InvalidAgent;
 
-	FNavigationSystem& Navigation = World->GetNavigationSystem();
-	const FPathFindingQuery Query{ *Feet, Goal };
-	FPathFindingResult Result = Navigation.FindPath(Query);
+	auto& System = World->GetNavigationSystem();
+	const FPathFindingQuery Query{
+		*Feet, Requested.Goal, Selection,
+		Requested.FilterSelection, Navigation.DefaultQueryFilter
+	};
 
+	FPathFindingResult Result = System.FindPath(Query);
 	if (Result.Status == ENavPathStatus::Success &&
 		(!Result.ProjectedGoal || Result.Corners.IsEmpty()))
 	{
@@ -98,20 +214,27 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 
 	const uint64 RequestId =
 		Result.Status == ENavPathStatus::Success ? ++LastRequestId : 0;
-	Navigation.SetPathDebugData({ Query, Result, GetUUID(), RequestId });
+	System.SetPathDebugData({ Query, Result, GetUUID(), RequestId });
 	if (Result.Status != ENavPathStatus::Success)
 		return Result.Status;
 
 	FActivePath& Path = ActivePath.emplace();
 	Path.Corners = std::move(Result.Corners);
 	Path.ProjectedGoal = *Result.ProjectedGoal;
-	Path.NavMeshVersion = Result.NavMeshVersion;
-	Path.RequestId = ++LastRequestId;
+	Path.NavData = Result.NavData;
+	Path.Selection = Selection;
+	Path.CollisionAgent = Collision;
+	Path.Request = Requested;
+	Path.ComponentFilterAtLastCheck = Query.ComponentDefaultFilter;
+	Path.ExcludedAreaMask = Result.ExcludedAreaMask;
+	Path.QueryAssetRevision = System.GetQueryAssetRevision();
+	Path.NavRegistryRevision = System.GetRegistryRevision();
+	Path.RequestId = RequestId;
 	Path.AdvanceReachedCorners(*Feet);
 	Path.ProgressReferenceDistance =
 		HorizontalOffset(*Feet, Path.GetCurrentTarget()).Size();
 	MoveState = ENavMoveState::Following;
-	
+
 	return ENavPathStatus::Success;
 }
 
@@ -122,8 +245,7 @@ std::optional<FPathMoveIntent> UPathFollowingComponent::PrepareMove(
 		return std::nullopt;
 
 	const UWorld* World = GetWorld();
-	if (!World ||
-		World->GetNavigationSystem().GetNavMeshVersion() != ActivePath->NavMeshVersion)
+	if (!World || World->GetNavigationSystem().GetLevelGeneration() != ActivePath->NavData.LevelGeneration)
 	{
 		FinishMove(ENavMoveState::Cancelled);
 		return std::nullopt;
@@ -131,6 +253,41 @@ std::optional<FPathMoveIntent> UPathFollowingComponent::PrepareMove(
 
 	if (!Movement.IsMovingOnGround())
 		return std::nullopt;
+
+	const auto& System = World->GetNavigationSystem();
+	const auto Collision = Movement.GetNavigationAgentProperties();
+	const auto Selection = GetAgentSelection(Collision);
+
+	bool bReplan = !System.IsNavDataCurrent(ActivePath->NavData) ||
+		ActivePath->CollisionAgent != Collision ||
+		ActivePath->Selection != Selection;
+
+	if (!bReplan &&
+		(ActivePath->QueryAssetRevision != System.GetQueryAssetRevision() ||
+			ActivePath->NavRegistryRevision != System.GetRegistryRevision() ||
+			ActivePath->ComponentFilterAtLastCheck != Navigation.DefaultQueryFilter))
+	{
+		FNavResolvedQueryFilter Policy;
+		const bool bValid = System.ResolveQueryFilter(
+			ActivePath->NavData.PresetId, ActivePath->Request.FilterSelection,
+			Navigation.DefaultQueryFilter, Policy);
+
+		bReplan = !bValid || Policy.ExcludedAreaMask != ActivePath->ExcludedAreaMask;
+
+		if (!bReplan)
+		{
+			ActivePath->QueryAssetRevision = System.GetQueryAssetRevision();
+			ActivePath->NavRegistryRevision = System.GetRegistryRevision();
+			ActivePath->ComponentFilterAtLastCheck = Navigation.DefaultQueryFilter;
+		}
+	}
+
+	if (bReplan)
+	{
+		const FNavMoveRequest Retry = ActivePath->Request;
+		if (RequestMoveTo(Retry) != ENavPathStatus::Success)
+			return std::nullopt;
+	}
 
 	const auto Feet = Movement.GetNavigationFeetLocation();
 	if (!Feet)
@@ -149,18 +306,24 @@ std::optional<FPathMoveIntent> UPathFollowingComponent::PrepareMove(
 	Path.AdvanceReachedCorners(*Feet);
 
 	const FVector Offset = HorizontalOffset(*Feet, Path.GetCurrentTarget());
-	const float Distance = Offset.Size();
 	const float WalkSpeed = std::max(0.0f, Movement.MaxWalkSpeed * CmToWorld);
 	const float BrakingDeceleration =
 		Movement.BrakingDecelerationWalking * CmToWorld;
+	const bool bLastSegment = Path.NextCornerIndex == Path.Corners.Num() - 1;
 
-	float SpeedLimit = std::min(WalkSpeed, Distance / DeltaTime);
+	float SpeedLimit = WalkSpeed;
+
 	if (BrakingDeceleration > 0.0f)
 	{
+		const float RemainingDistance = Path.GetRemainingHorizontalDistance(*Feet);
 		const float BrakingSpeed =
-			std::sqrt(2.0f * BrakingDeceleration * Distance);
+			std::sqrt(2.0f * BrakingDeceleration * RemainingDistance);
+
 		SpeedLimit = std::min(SpeedLimit, BrakingSpeed);
 	}
+
+	if (bLastSegment)
+		SpeedLimit = std::min(SpeedLimit, Offset.Size() / DeltaTime);
 
 	return FPathMoveIntent{ Offset.GetSafeNormal(), SpeedLimit, Path.RequestId };
 }
@@ -238,5 +401,6 @@ void UPathFollowingComponent::EndPlay()
 void UPathFollowingComponent::OnUnregister()
 {
 	CancelMove();
+	CachedRegistryRevision = 0;
 	Super::OnUnregister();
 }

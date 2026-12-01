@@ -9,7 +9,8 @@
                 "G": 0.5,
                 "R": 0.5
             },
-            "bNoWeightBlend": false
+          "bNoWeightBlend": false,
+          "NavigationAreaId": 1
         }
     },
     "Version": 1

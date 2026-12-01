@@ -9,6 +9,7 @@
 #include "Render/SceneRenderOptions.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -61,17 +62,30 @@ void FNavigationDebugOverlayRenderer::DrawMeshBuffer(FVertexBuffer* Buffer,
 }
 
 void FNavigationDebugOverlayRenderer::DrawNavigation(const FNavMeshDebugGeometry& Geometry,
-	const FMatrix& ViewProjection)
+	const FMatrix& ViewProjection, const FVector4& Color, bool bDrawFaces, float HeightOffset,
+	const Navigation::FNavAreaRegistry* AreaColors)
 {
 	if (!MeshPipelineState.Shader || !IsBufferReady(MeshBuffer.get()) ||
 		!IsBufferReady(MeshConstants.get()))
 		return;
 
 	RenderCommand::UpdateBufferData(MeshConstants.get(), &ViewProjection, sizeof(ViewProjection));
-	const FVector DrawOffset(0.0f, 0.0f, 0.02f);
+	const FVector DrawOffset(0.0f, 0.0f, HeightOffset);
+	std::array<FVector4, 64> Palette;
+	const bool bColorFaces = AreaColors && Geometry.FaceAreas.Num() == Geometry.FaceVertices.Num() / 3;
+	if (bColorFaces)
+	{
+		for (int32 Id = 0; Id < static_cast<int32>(Palette.size()); ++Id)
+		{
+			const auto* Area = AreaColors->Find(Id);
+			const auto& Tint = Area ? Area->DebugColor : Color;
+			Palette[Id] = FVector4(Tint.X, Tint.Y, Tint.Z, Tint.W * 0.48f);
+		}
+	}
 	const auto Draw = [&](const TArray<FVector>& Positions,
 		EPrimitiveTopology Topology, int32 VerticesPerPrimitive, const FVector4& Color)
 	{
+		const bool bUsePalette = bColorFaces && Topology == EPrimitiveTopology::TriangleList;
 		const int32 Capacity = MeshVertexCapacity / VerticesPerPrimitive * VerticesPerPrimitive;
 		for (int32 Base = 0; Base < Positions.Num();)
 		{
@@ -79,7 +93,10 @@ void FNavigationDebugOverlayRenderer::DrawNavigation(const FNavMeshDebugGeometry
 			if (MeshVertices.Num() < Count)
 				MeshVertices.SetNum(Count, false);
 			for (int32 Index = 0; Index < Count; ++Index)
-				MeshVertices[Index] = { Positions[Base + Index] + DrawOffset, FVector2(), Color };
+			{
+				const auto& Tint = bUsePalette ? Palette[Geometry.FaceAreas[(Base + Index) / 3]] : Color;
+				MeshVertices[Index] = { Positions[Base + Index] + DrawOffset, FVector2(), Tint };
+			}
 
 			RenderCommand::UpdateBufferData(MeshBuffer.get(), MeshVertices.GetData(),
 				Count * sizeof(FLineBatchVertex));
@@ -88,8 +105,9 @@ void FNavigationDebugOverlayRenderer::DrawNavigation(const FNavMeshDebugGeometry
 		}
 	};
 
-	Draw(Geometry.FaceVertices, EPrimitiveTopology::TriangleList, 3, FVector4(0.10f, 0.85f, 0.28f, 0.28f));
-	Draw(Geometry.BoundaryVertices, EPrimitiveTopology::LineList, 2, FVector4(0.16f, 1.00f, 0.35f, 1.00f));
+	if (bDrawFaces)
+		Draw(Geometry.FaceVertices, EPrimitiveTopology::TriangleList, 3, FVector4(Color.X, Color.Y, Color.Z, Color.W * 0.28f));
+	Draw(Geometry.BoundaryVertices, EPrimitiveTopology::LineList, 2, Color);
 }
 
 void FNavigationDebugOverlayRenderer::DrawNavigationBuildDebug(const FNavMeshBuildDebugOverlay& Overlay,
