@@ -32,6 +32,28 @@ namespace
 			<= HorizontalTolerance * HorizontalTolerance
 			&& std::abs(Feet.Z - Target.Z) <= HeightTolerance;
 	}
+
+	bool HasPassedCorner(
+		const FVector& Feet,
+		const FVector& SegmentStart,
+		const FVector& Corner)
+	{
+		const FVector SegmentDirection =
+			HorizontalOffset(SegmentStart, Corner).GetSafeNormal();
+
+		if (SegmentDirection.SizeSquared() <= SMALL_NUMBER ||
+			std::abs(Feet.Z - Corner.Z) > HeightTolerance)
+		{
+			return false;
+		}
+
+		const FVector CornerToFeet = HorizontalOffset(Corner, Feet);
+		const float AlongSegment = CornerToFeet.Dot(SegmentDirection);
+		const FVector LateralOffset = CornerToFeet - SegmentDirection * AlongSegment;
+
+		return AlongSegment >= 0.0f &&
+			LateralOffset.SizeSquared() <= CornerTolerance * CornerTolerance;
+	}
 }
 
 const FVector& UPathFollowingComponent::FActivePath::GetCurrentTarget() const
@@ -42,18 +64,44 @@ const FVector& UPathFollowingComponent::FActivePath::GetCurrentTarget() const
 	return Corners[NextCornerIndex];
 }
 
+float UPathFollowingComponent::FActivePath::GetRemainingHorizontalDistance(
+	const FVector& Feet) const
+{
+	const int32 LastCornerIndex = Corners.Num() - 1;
+	float RemainingDistance = HorizontalOffset(Feet, GetCurrentTarget()).Size();
+
+	for (int32 Index = NextCornerIndex; Index < LastCornerIndex; ++Index)
+	{
+		const FVector& SegmentEnd = (Index + 1 == LastCornerIndex)
+			? ProjectedGoal
+			: Corners[Index + 1];
+
+		RemainingDistance += HorizontalOffset(Corners[Index], SegmentEnd).Size();
+	}
+
+	return RemainingDistance;
+}
+
 void UPathFollowingComponent::FActivePath::AdvanceReachedCorners(
 	const FVector& Feet)
 { 
-	const int32 PreviousCorner = NextCornerIndex;
+	const int32 PreviousCornerIndex = NextCornerIndex;
+	const int32 LastCornerIndex = Corners.Num() - 1;
 
-	while (NextCornerIndex < Corners.Num() - 1
-		&& IsWithinTolerance(Feet, Corners[NextCornerIndex], CornerTolerance))
+	while (NextCornerIndex < LastCornerIndex)
 	{
+		const FVector& Corner = Corners[NextCornerIndex];
+		const bool bReached = IsWithinTolerance(Feet, Corner, CornerTolerance);
+		const bool bPassed = NextCornerIndex > 0 &&
+			HasPassedCorner(Feet, Corners[NextCornerIndex - 1], Corner);
+
+		if (!bReached && !bPassed)
+			break;
+
 		++NextCornerIndex;
 	}
 
-	if (NextCornerIndex != PreviousCorner)
+	if (NextCornerIndex != PreviousCornerIndex)
 	{
 		ProgressReferenceDistance =
 			HorizontalOffset(Feet, GetCurrentTarget()).Size();
@@ -258,18 +306,24 @@ std::optional<FPathMoveIntent> UPathFollowingComponent::PrepareMove(
 	Path.AdvanceReachedCorners(*Feet);
 
 	const FVector Offset = HorizontalOffset(*Feet, Path.GetCurrentTarget());
-	const float Distance = Offset.Size();
 	const float WalkSpeed = std::max(0.0f, Movement.MaxWalkSpeed * CmToWorld);
 	const float BrakingDeceleration =
 		Movement.BrakingDecelerationWalking * CmToWorld;
+	const bool bLastSegment = Path.NextCornerIndex == Path.Corners.Num() - 1;
 
-	float SpeedLimit = std::min(WalkSpeed, Distance / DeltaTime);
+	float SpeedLimit = WalkSpeed;
+
 	if (BrakingDeceleration > 0.0f)
 	{
+		const float RemainingDistance = Path.GetRemainingHorizontalDistance(*Feet);
 		const float BrakingSpeed =
-			std::sqrt(2.0f * BrakingDeceleration * Distance);
+			std::sqrt(2.0f * BrakingDeceleration * RemainingDistance);
+
 		SpeedLimit = std::min(SpeedLimit, BrakingSpeed);
 	}
+
+	if (bLastSegment)
+		SpeedLimit = std::min(SpeedLimit, Offset.Size() / DeltaTime);
 
 	return FPathMoveIntent{ Offset.GetSafeNormal(), SpeedLimit, Path.RequestId };
 }

@@ -112,6 +112,7 @@ private:
 
 		const FVector& GetCurrentTarget() const;
 		void AdvanceReachedCorners(const FVector& Feet);
+		float GetRemainingHorizontalDistance(const FVector& Feet) const;
 	};
 
 	UCharacterMovementComponent* ResolveCharacterMovement() const;
