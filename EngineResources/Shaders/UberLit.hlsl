@@ -445,6 +445,10 @@ FUberOutput Uber_PS(VS_OUT Input)
         return Output;
     }
 #elif VF_LANDSCAPE_CDLOD
+    if (LandscapeCDLODIsHole(Input.MaterialLocalPos.xy))
+    {
+        discard;
+    }
     LandscapeCDLODApplyPixelNormal(Input.MaterialLocalPos, Prim.LocalToWorld, Prim.NormalMatrix,
         Input.WorldNormal, Input.WorldTangent, Input.MaterialLocalNormal);
     // 랜드스케이프 전체 웨이트맵 → 그래프 Landscape 노드와 Splat 디버그 뷰 (섹션 경로의 LandscapeLoadWeights와 같은 역할)

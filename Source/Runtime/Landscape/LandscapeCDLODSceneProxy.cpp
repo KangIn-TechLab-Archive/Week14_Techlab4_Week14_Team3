@@ -42,6 +42,7 @@ FLandscapeCDLODSceneProxy::FLandscapeCDLODSceneProxy(ULandscapeCDLODComponent* I
 		Pass.VertexFactory.Init(SharedBuffers->GetVertexBuffer(), SharedBuffers->GetIndexBuffer(),
 			Landscape->GetHeightMap(), Landscape->GetNormalMap(), Landscape->GetCDLODWeightmaps(), Pass.ParamsBuffer.get());
 		Pass.VertexFactory.InitInstances(Pass.NodeBuffer.get());
+		Pass.VertexFactory.InitHoleMask(Landscape->GetCDLODHoleMask());
 	}
 
 	Material = Landscape->LandscapeMaterial ? Landscape->LandscapeMaterial : UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");

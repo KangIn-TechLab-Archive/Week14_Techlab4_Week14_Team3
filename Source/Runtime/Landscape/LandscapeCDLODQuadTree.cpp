@@ -258,15 +258,8 @@ void FLandscapeCDLODQuadTree::AddQuadrants(const FLandscapeCDLODSelectParams& Pa
 		{
 			const int32 ChildNX = NX * 2 + (i & 1);
 			const int32 ChildNY = NY * 2 + (i >> 1);
-			const uint8 ChildOccupancy = GetOccupancy(Level - 1, ChildNX, ChildNY);
-			if (ChildOccupancy == 0)
+			if (GetOccupancy(Level - 1, ChildNX, ChildNY) == 0)
 			{
-				continue; // 이 사분면은 통째로 비었다
-			}
-			if (ChildOccupancy == 1)
-			{
-				// 일부만 있으면 이 레벨 크기로 그리면 빈 칸까지 덮는다 → 한 단계 작게 나눠서 있는 칸만 그린다
-				AddQuadrants(Params, Level - 1, ChildNX, ChildNY, 0xF, PlaneMask, OutNodes);
 				continue;
 			}
 		}

@@ -136,6 +136,7 @@ public:
 	FIntPoint GetHeightmapOrigin() const { return HeightmapOrigin; }
 	FIntPoint GetHeightmapSize() const { return HeightmapSize; }
 	TSharedPtr<const FLandscapeCDLODQuadTree> GetCDLODTree() const { return CDLODTree; }
+	UTexture2D* GetCDLODHoleMask() const { return CDLODHoleMaskTexture; }
 
 	// CDLOD용 랜드스케이프 전체 웨이트맵 (하이트맵과 같은 텍셀 격자, 항상 LandscapeMaxWeightmaps장).
 	// 할당 i번 레이어 = 텍스처 i/4의 채널 i%4. 할당이 바뀌면 리비전이 오른다 (프록시가 레이어 마스크를 다시 계산)
@@ -246,6 +247,7 @@ private:
 	TArray<uint16> HeightmapData;
 	// CDLOD 프록시가 같은 객체를 잡고 있으므로 스컬프트 후에는 새로 만들지 않고 제자리에서 다시 빌드한다
 	TSharedPtr<FLandscapeCDLODQuadTree> CDLODTree;
+	UTexture2D* CDLODHoleMaskTexture = nullptr;
 
 	// CDLOD는 랜드스케이프 전체를 한 번에 그리므로 컴포넌트별 웨이트맵 대신 전체 크기 웨이트맵을 쓴다 (하이트맵과 같이 만들고 지운다)
 	TArray<UTexture2D*> CDLODWeightmapTextures;

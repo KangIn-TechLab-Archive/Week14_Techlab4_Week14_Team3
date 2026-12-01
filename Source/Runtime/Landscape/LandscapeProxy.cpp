@@ -293,6 +293,8 @@ void ALandscapeProxy::ReleaseDerivedData()
 
 	delete NormalMapTexture;
 	NormalMapTexture = nullptr;
+	delete CDLODHoleMaskTexture;
+	CDLODHoleMaskTexture = nullptr;
 
 	for (UTexture2D* Texture : CDLODWeightmapTextures)
 	{
@@ -604,6 +606,19 @@ void ALandscapeProxy::BuildDerivedData()
 		BuildCDLODLeafOccupancy(Occupancy); // HeightmapOrigin/Size를 위에서 정한 뒤라야 한다
 		Tree->Build(GridHeights, GridSizeX, GridSizeY, ComponentSizeQuads, &Occupancy);
 		CDLODTree = Tree;
+
+		const int32 LeavesX = (GridSizeX - 1 + ComponentSizeQuads - 1) / ComponentSizeQuads;
+		const int32 LeavesY = (GridSizeY - 1 + ComponentSizeQuads - 1) / ComponentSizeQuads;
+		if (Occupancy.Num() == LeavesX * LeavesY)
+		{
+			std::vector<uint8> HolePixels(Occupancy.Num());
+			for (int32 i = 0; i < Occupancy.Num(); ++i)
+			{
+				HolePixels[i] = Occupancy[i] ? 0 : 255;
+			}
+			CDLODHoleMaskTexture = UTexture2D::CreateDynamicTexture(static_cast<uint32>(LeavesX), static_cast<uint32>(LeavesY),
+				ETextureFormat::R8_UNorm, HolePixels.data());
+		}
 	}
 
 	// 컴포넌트 웨이트맵을 다 만든 뒤 (LayerWeights가 확정된 뒤) 전체 웨이트맵을 모은다

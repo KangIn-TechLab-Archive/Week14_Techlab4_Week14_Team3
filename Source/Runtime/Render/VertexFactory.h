@@ -19,6 +19,7 @@ inline constexpr uint32 LandscapeParamsSlot = 6;		// VF_Landscape.hlsli의 b6
 inline constexpr uint32 LandscapeNormalSamplerSlot = 4;	// VF_LandscapeCDLOD.hlsli의 s4 (픽셀 노멀 샘플링)
 
 inline constexpr uint32 LandscapeWeightmapSlot = 21;	// VF_Landscape.hlsli의 t21~t22 (픽셀). 웨이트맵 텍스처 최대 2장 (t20은 노멀맵)
+inline constexpr uint32 LandscapeHoleMaskSlot = 23;
 inline constexpr int32 LandscapeMaxWeightmaps = 2;
 inline constexpr int32 LandscapeMaxComponentLayers = LandscapeMaxWeightmaps * 4; // 컴포넌트당 칠할 수 있는 레이어 수
 inline constexpr int32 LandscapeMaxGraphLayers = 8; // 머티리얼 그래프 하나가 이름으로 참조할 수 있는 레이어 수
@@ -185,9 +186,11 @@ class FLandscapeCDLODVertexFactory : public FLandscapeVertexFactory
 {
 public:
 	void InitInstances(FVertexBuffer* InNodes) { NodeBuffer = InNodes; }
+	void InitHoleMask(UTexture2D* InHoleMask) { HoleMask = InHoleMask; }
 	EVertexFactoryType GetType() const override { return EVertexFactoryType::LandscapeCDLOD; }
 	void Bind() const override;
 
 private:
 	FVertexBuffer* NodeBuffer = nullptr;
+	UTexture2D* HoleMask = nullptr;
 };

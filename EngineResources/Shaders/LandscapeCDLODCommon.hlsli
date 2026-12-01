@@ -20,4 +20,14 @@ cbuffer LandscapeCDLODParams : register(b6)
     float4 LandscapeChannelDebugColors[8];
 };
 
+Texture2D<float> LandscapeCDLODHoleMask : register(t23);
+
+bool LandscapeCDLODIsHole(float2 LocalXY)
+{
+    uint W, H;
+    LandscapeCDLODHoleMask.GetDimensions(W, H);
+    const int2 Leaf = clamp(int2(floor(LocalXY / CDLODGridParams.y)), int2(0, 0), int2(W, H) - 1);
+    return LandscapeCDLODHoleMask.Load(int3(Leaf, 0)) > 0.5f;
+}
+
 #endif

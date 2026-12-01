@@ -134,4 +134,8 @@ void FLandscapeCDLODVertexFactory::Bind() const
 	RenderCommand::BindShaderResource(LandscapeNormalMapSlot, NormalMap, EShaderBindFlagBits::Pixel);
 	RenderCommand::BindConstantBuffer(LandscapeParamsSlot, Params, EShaderBindFlagBits::Pixel);
 	RenderCommand::BindSamplerState(LandscapeNormalSamplerSlot, ESamplerState::LinearClamp, EShaderBindFlagBits::Pixel);
+	if (HoleMask)
+	{
+		RenderCommand::BindShaderResource(LandscapeHoleMaskSlot, HoleMask, EShaderBindFlagBits::Pixel);
+	}
 }

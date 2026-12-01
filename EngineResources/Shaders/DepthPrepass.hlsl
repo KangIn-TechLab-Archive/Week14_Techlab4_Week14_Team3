@@ -11,17 +11,34 @@ cbuffer ViewConstants : register(b0)
     float4 ViewTimeParams;
 };
 
-// ForwardOpaque(UberLit)와 동일한 View -> Projection 순서로 클립 좌표를 계산해 깊이를 일치시킨다.
-float4 mainVS(FVertexFactoryInput Input, uint InstanceId : SV_InstanceID) : SV_POSITION
+struct FDepthVSOut
 {
+    float4 Position : SV_POSITION;
+#if VF_LANDSCAPE_CDLOD
+    float2 LandscapeXY : TEXCOORD0;
+#endif
+};
+
+FDepthVSOut mainVS(FVertexFactoryInput Input, uint InstanceId : SV_InstanceID)
+{
+    FDepthVSOut Output;
     const FPrimitiveSceneData Prim = LoadScenePrimitive(InstanceId);
     const FVFIntermediates VF = VF_GetIntermediates(Input, Prim.LocalToWorld, Prim.LocalToWorld);
     float4 WorldPosition = float4(VF.WorldPosition, 1.0f);
     float4 ViewPosition = mul(WorldPosition, View);
-    return mul(ViewPosition, Projection);
+    Output.Position = mul(ViewPosition, Projection);
+#if VF_LANDSCAPE_CDLOD
+    Output.LandscapeXY = VF.LocalPosition.xy;
+#endif
+    return Output;
 }
 
-void mainPS()
+void mainPS(FDepthVSOut Input)
 {
-    return;
+#if VF_LANDSCAPE_CDLOD
+    if (LandscapeCDLODIsHole(Input.LandscapeXY))
+    {
+        discard;
+    }
+#endif
 }
