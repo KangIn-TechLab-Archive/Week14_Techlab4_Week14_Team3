@@ -531,6 +531,15 @@ FLandscapeSceneProxy::~FLandscapeSceneProxy()
     }
 }
 
+void FLandscapeSceneProxy::OnTransformUpdated()
+{
+    // LOD 구(= 경계)가 바뀌었으니 다음 뷰에서 섹션 LOD를 다시 계산하게 한다
+    if (RenderSystem)
+    {
+        RenderSystem->MarkDirty();
+    }
+}
+
 void FLandscapeSceneProxy::UpdateRenderState()
 {
     RenderState.reset();
@@ -616,11 +625,7 @@ void FLandscapeSceneProxy::ComputeViewLOD(const FViewContext& View, uint8& InOut
     if (RenderSystem && bUseLOD)
     {
         RenderSystem->UpdateLODs(View);
-        SectionLOD = RenderSystem->GetSectionLOD(SectionKey, SectionLOD);
-        for (int32 i = 0; i < 4; ++i)
-        {
-            Params.NeighborLODs[i] = RenderSystem->GetSectionLOD(OffsetKey(SectionKey, GNeighborOffsets[i]), SectionLOD);
-        }
+        RenderSystem->GetSectionLODs(SectionKey, SectionLOD, SectionLOD, Params.NeighborLODs);
     }
     else
     {
@@ -705,6 +710,7 @@ TSharedPtr<FLandscapeRenderSystem> FLandscapeRenderSystem::GetOrCreate(const voi
 void FLandscapeRenderSystem::RegisterSection(FIntPoint SectionKey, const FLandscapeSceneProxy* Proxy)
 {
     Sections.FindOrAdd(SectionKey) = Proxy;
+    bGridDirty = true;
     bDirty = true;
 }
 
@@ -714,65 +720,128 @@ void FLandscapeRenderSystem::UnregisterSection(FIntPoint SectionKey, const FLand
     if (Found && *Found == Proxy)
     {
         Sections.Remove(SectionKey);
-        SectionLODs.Remove(SectionKey);
+        bGridDirty = true;
         bDirty = true;
     }
 }
 
-void FLandscapeRenderSystem::UpdateLODs(const FViewContext& View)
+void FLandscapeRenderSystem::RebuildGrid()
 {
-    // 액터를 옮기거나 스케일하면 섹션 LOD 구가 바뀐다 → 카메라가 그대로여도 다시 계산해야 한다
-    double SphereChecksum = 0.0;
+    bGridDirty = false;
+    GridProxies.Empty();
+    GridLODs.Empty();
+    if (Sections.IsEmpty())
+    {
+        GridMin = { 0, 0 };
+        GridSize = { 0, 0 };
+        return;
+    }
+
+    FIntPoint Min{ INT32_MAX, INT32_MAX };
+    FIntPoint Max{ INT32_MIN, INT32_MIN };
     for (const auto& [Key, Proxy] : Sections)
     {
-        const FLODSphere& Sphere = Proxy->GetLODSphere();
-        SphereChecksum += static_cast<double>(Sphere.Center.X) * 1.0 + static_cast<double>(Sphere.Center.Y) * 3.0 +
-            static_cast<double>(Sphere.Center.Z) * 7.0 + static_cast<double>(Sphere.RadiusSquared) * 11.0;
+        Min.X = std::min(Min.X, Key.X);
+        Min.Y = std::min(Min.Y, Key.Y);
+        Max.X = std::max(Max.X, Key.X);
+        Max.Y = std::max(Max.Y, Key.Y);
     }
+    GridMin = Min;
+    GridSize = { Max.X - Min.X + 1, Max.Y - Min.Y + 1 };
+    GridProxies.Init(nullptr, GridSize.X * GridSize.Y);
+    GridLODs.Init(0.0f, GridSize.X * GridSize.Y);
+    for (const auto& [Key, Proxy] : Sections)
+    {
+        GridProxies[GridIndex(Key)] = Proxy;
+    }
+}
+
+int32 FLandscapeRenderSystem::GridIndex(FIntPoint SectionKey) const
+{
+    const int32 X = SectionKey.X - GridMin.X;
+    const int32 Y = SectionKey.Y - GridMin.Y;
+    if (X < 0 || Y < 0 || X >= GridSize.X || Y >= GridSize.Y)
+    {
+        return INDEX_NONE;
+    }
+    return Y * GridSize.X + X;
+}
+
+void FLandscapeRenderSystem::UpdateLODs(const FViewContext& View)
+{
+    // 섹션마다 불리므로 같은 뷰면 바로 돌아간다 (O(1)).
+    // 액터 이동·스케일·높이 편집으로 LOD 구가 바뀌면 프록시의 OnTransformUpdated가 MarkDirty를 부른다
     const bool bSameView =
         View.CameraPosition.X == LastCameraPosition.X &&
         View.CameraPosition.Y == LastCameraPosition.Y &&
         View.CameraPosition.Z == LastCameraPosition.Z &&
         View.ProjectionScaleSquared == LastProjectionScaleSquared &&
-        View.bOrthographic == bLastOrthographic &&
-        SphereChecksum == LastSphereChecksum;
-    if (bSameView && !bDirty)
+        View.bOrthographic == bLastOrthographic;
+    if (bSameView && !bDirty && !bGridDirty)
     {
         return;
     }
     LastCameraPosition = View.CameraPosition;
     LastProjectionScaleSquared = View.ProjectionScaleSquared;
     bLastOrthographic = View.bOrthographic;
-    LastSphereChecksum = SphereChecksum;
     bDirty = false;
 
-    SectionLODs.Empty();
-    for (const auto& [Key, Proxy] : Sections)
+    if (bGridDirty)
     {
-        SectionLODs.FindOrAdd(Key) = Proxy->ComputeFractionalLOD(View);
+        RebuildGrid();
     }
 
+    const int32 NumCells = GridSize.X * GridSize.Y;
+    for (int32 i = 0; i < NumCells; ++i)
+    {
+        if (const FLandscapeSceneProxy* Proxy = GridProxies[i])
+        {
+            GridLODs[i] = Proxy->ComputeFractionalLOD(View);
+        }
+    }
+
+    // 이웃 섹션과 LOD 차이가 1을 넘지 않게 낮춘다 (수렴할 때까지)
     bool bChanged = true;
     while (bChanged)
     {
         bChanged = false;
-        for (auto& [Key, LOD] : SectionLODs)
+        for (int32 Y = 0; Y < GridSize.Y; ++Y)
         {
-            for (const FIntPoint& Offset : GNeighborOffsets)
+            for (int32 X = 0; X < GridSize.X; ++X)
             {
-                const float* NeighborLOD = SectionLODs.Find(OffsetKey(Key, Offset));
-                if (NeighborLOD && LOD > *NeighborLOD + 1.0f)
+                const int32 Index = Y * GridSize.X + X;
+                if (!GridProxies[Index])
                 {
-                    LOD = *NeighborLOD + 1.0f;
-                    bChanged = true;
+                    continue;
+                }
+                float& LOD = GridLODs[Index];
+                for (const FIntPoint& Offset : GNeighborOffsets)
+                {
+                    const int32 NX = X + Offset.X;
+                    const int32 NY = Y + Offset.Y;
+                    if (NX < 0 || NY < 0 || NX >= GridSize.X || NY >= GridSize.Y)
+                    {
+                        continue;
+                    }
+                    const int32 NeighborIndex = NY * GridSize.X + NX;
+                    if (GridProxies[NeighborIndex] && LOD > GridLODs[NeighborIndex] + 1.0f)
+                    {
+                        LOD = GridLODs[NeighborIndex] + 1.0f;
+                        bChanged = true;
+                    }
                 }
             }
         }
     }
 }
 
-float FLandscapeRenderSystem::GetSectionLOD(FIntPoint SectionKey, float Fallback) const
+void FLandscapeRenderSystem::GetSectionLODs(FIntPoint SectionKey, float Fallback, float& OutSelfLOD, float (&OutNeighborLODs)[4]) const
 {
-    const float* Found = SectionLODs.Find(SectionKey);
-    return Found ? *Found : Fallback;
+    const int32 SelfIndex = GridIndex(SectionKey);
+    OutSelfLOD = (SelfIndex != INDEX_NONE && GridProxies[SelfIndex]) ? GridLODs[SelfIndex] : Fallback;
+    for (int32 i = 0; i < 4; ++i)
+    {
+        const int32 Index = GridIndex(OffsetKey(SectionKey, GNeighborOffsets[i]));
+        OutNeighborLODs[i] = (Index != INDEX_NONE && GridProxies[Index]) ? GridLODs[Index] : OutSelfLOD;
+    }
 }

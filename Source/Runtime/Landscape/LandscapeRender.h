@@ -126,16 +126,29 @@ public:
 	void RegisterSection(FIntPoint SectionKey, const FLandscapeSceneProxy* Proxy);
 	void UnregisterSection(FIntPoint SectionKey, const FLandscapeSceneProxy* Proxy);
 
+	// 섹션 LOD 구가 바뀌었다 (트랜스폼·경계 갱신). 다음 UpdateLODs에서 다시 계산한다
+	void MarkDirty() { bDirty = true; }
+
+	// 뷰가 바뀌었거나 dirty일 때만 전체 섹션 LOD를 다시 계산한다. 같은 뷰로 다시 불리면 O(1)
 	void UpdateLODs(const FViewContext& View);
-	float GetSectionLOD(FIntPoint SectionKey, float Fallback) const;
+	// 자기 LOD와 이웃 4방향(-X, +X, -Y, +Y) LOD. 없는 섹션은 Fallback
+	void GetSectionLODs(FIntPoint SectionKey, float Fallback, float& OutSelfLOD, float (&OutNeighborLODs)[4]) const;
 private:
+	void RebuildGrid();
+	int32 GridIndex(FIntPoint SectionKey) const;
+
+	// 등록/해제(드묾)는 맵으로 받고, 매 프레임 쓰는 계산·조회는 섹션 좌표 2D 배열로 한다
 	TMap<FIntPoint, const FLandscapeSceneProxy*> Sections;
-	TMap<FIntPoint, float> SectionLODs;
+	TArray<const FLandscapeSceneProxy*> GridProxies; // GridSize.X * GridSize.Y, 빈 칸은 nullptr
+	TArray<float> GridLODs;                          // 빈 칸은 음수
+	FIntPoint GridMin{ 0, 0 };
+	FIntPoint GridSize{ 0, 0 };
+	bool bGridDirty = true;
+
 	FVector LastCameraPosition = FVector::ZeroVector;
 	float LastProjectionScaleSquared = -1.0f;
 	bool bDirty = true;
 	bool bLastOrthographic = false;
-	double LastSphereChecksum = 0.0;
 };
 
 class FLandscapeSceneProxy : public FPrimitiveSceneProxy
@@ -152,6 +165,7 @@ public:
 	// 섹션 LOD(소수)와 이웃 LOD를 계산해 바뀌었으면 섹션 상수 버퍼를 올리고, 그릴 메시 LOD(정수)를 고른다
 	void ComputeViewLOD(const FViewContext& View, uint8& InOutLOD) const override;
 	uint32 GetLODTriangleCount(uint32 LODIndex) const override;
+	void OnTransformUpdated() override;
 
 	float ComputeFractionalLOD(const FViewContext& View) const;
 	void DrawSectionSelection(bool bWireframe) const;

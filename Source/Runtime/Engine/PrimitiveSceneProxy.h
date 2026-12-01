@@ -33,6 +33,8 @@ public:
 	bool IsParticleSystem() const { return bParticleSystem; }
 
 	void UpdateTransform();
+	// UpdateTransform이 월드 행렬·경계·LOD 구를 갱신한 뒤 호출된다 (랜드스케이프: 섹션 LOD 캐시 무효화)
+	virtual void OnTransformUpdated() {}
 	void OnMeshRenderDataChanged();
 	void OnMeshDestroyed();
 

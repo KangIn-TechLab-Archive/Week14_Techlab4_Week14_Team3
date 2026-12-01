@@ -79,6 +79,7 @@ void FPrimitiveSceneProxy::UpdateTransform()
 	WorldToLocal = LocalToWorld.Inverse();
 	Bounds = MakeWorldBounds(Mesh ? Mesh->GetRenderBounds().GetWorldAABB(LocalToWorld) : Component->CalcBounds());
 	UpdateLODSphere();
+	OnTransformUpdated();
 }
 
 void FPrimitiveSceneProxy::UpdateRenderState()
