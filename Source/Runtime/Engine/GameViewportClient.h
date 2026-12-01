@@ -12,6 +12,7 @@
 #include "UI/UIDrawList.h"
 
 #include <functional>
+#include <optional>
 
 class UWorld;
 class UUserWidget;
@@ -96,7 +97,7 @@ public:
 	void SetWorld(UWorld* InWorld);
 
 	void SetCameraComponent(UCameraComponent* InCameraComponent);
-	// 이 뷰포트가 실제로 그리고 마우스 Ray를 만드는 카메라. 첫 CalcSceneView 전에는 null일 수 있다.
+	// The component used when no player camera manager view is available.
 	UCameraComponent* GetCameraComponent() const { return CameraComponent; }
 	void SetAllowCameraOverlayDebug(bool bAllow) { bAllowCameraOverlayDebug = bAllow; }
 
@@ -145,6 +146,7 @@ private:
 	uint32 Width = 0;
 	uint32 Height = 0;
 	FSceneViewTargets ViewTargets;
+	std::optional<FSceneView> LastRenderedView;
 	FSceneRenderData RenderData;
 	// Draw가 게임 UI를 그릴 때 채우는 목록. 매 프레임 다시 채운다.
 	FUIDrawList UIDrawList;

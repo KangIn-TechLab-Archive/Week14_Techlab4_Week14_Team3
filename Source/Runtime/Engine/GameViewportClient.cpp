@@ -10,6 +10,7 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Collision/Ray.h"
 #include <cmath>
 #include "Math/Frustum.h"
 #include "Render/RenderCommand.h"
@@ -194,27 +195,47 @@ bool FGameViewportClient::ScreenToWorldRay(
 
 	const FRect& Rect = GetRect();
 
-	if (!CameraComponent ||
-		Rect.Width <= 0.0f || Rect.Height <= 0.0f ||
-		Width == 0 || Height == 0)
+	if (!LastRenderedView || Rect.Width <= 0.0f || Rect.Height <= 0.0f)
 	{
 		return false;
 	}
 
-	if (X < 0.0f || Y < 0.0f ||
-		X >= Rect.Width || Y >= Rect.Height)
+	if (!(X >= 0.0f && X < Rect.Width && Y >= 0.0f && Y < Rect.Height))
 	{
 		return false;
 	}
 
-	const float RenderX = X * Width / Rect.Width;
-	const float RenderY = Y * Height / Rect.Height;
+	const float NdcX = 2.0f * X / Rect.Width - 1.0f;
+	const float NdcY = 1.0f - 2.0f * Y / Rect.Height;
+	const FSceneView& View = *LastRenderedView;
+	const FMatrix InvViewProjection = View.ViewProjectionMatrix.Inverse();
 
-	*OutRay = CameraComponent->DeProjection(
-		FVector2(RenderX, RenderY),
-		static_cast<float>(Width),
-		static_cast<float>(Height));
+	// A depth inside the clip range keeps the perspective divide away from the far plane.
+	const FVector4 Sample = FVector4(NdcX, NdcY, 0.5f, 1.0f) * InvViewProjection;
+	if (!std::isfinite(Sample.W) || Sample.W == 0.0f)
+	{
+		return false;
+	}
 
+	FVector Origin = View.ViewLocation;
+	if (!View.bIsPerspective)
+	{
+		const FVector4 Near = FVector4(NdcX, NdcY, 0.0f, 1.0f) * InvViewProjection;
+		if (!std::isfinite(Near.W) || Near.W == 0.0f)
+		{
+			return false;
+		}
+		Origin = FVector(Near.X, Near.Y, Near.Z) / Near.W;
+	}
+
+	const FVector Direction = FVector(Sample.X, Sample.Y, Sample.Z) / Sample.W - Origin;
+	const float LengthSquared = Direction.SizeSquared();
+	if (!std::isfinite(LengthSquared) || LengthSquared <= 0.0f)
+	{
+		return false;
+	}
+
+	*OutRay = FRay{ Origin, Direction / std::sqrt(LengthSquared) };
 	return true;
 }
 
@@ -236,6 +257,7 @@ void FGameViewportClient::SetWorld(UWorld* InWorld)
 	if (World == InWorld) return;
 	LostFocus();
 	RenderData.ResetScene();
+	LastRenderedView.reset();
 	CameraComponent = nullptr;
 	bExitRequested = false;
 	World = InWorld;
@@ -383,7 +405,7 @@ bool FGameViewportClient::Draw(FRenderer* Renderer, FUIRenderer* UIRenderer)
 	// 보이는 물체와 라이트를 모은 뒤 패스를 순서대로 실행해 ViewTargets에 그린다.
 	FSceneRenderer SceneRenderer(World, SceneView, RenderData);
 	SceneRenderer.InitViews(Renderer, EngineShowFlags);
-	return SceneRenderer.Render(Renderer, ViewTargets, EngineShowFlags,
+	const bool bRendered = SceneRenderer.Render(Renderer, ViewTargets, EngineShowFlags,
 		[this, UIRenderer, &SceneView](FScenePassCallbacks& Callbacks)
 		{
 			// 게임 UI는 씬 위에 그려야 하므로 그 시점에 불릴 함수로 등록한다.
@@ -397,6 +419,11 @@ bool FGameViewportClient::Draw(FRenderer* Renderer, FUIRenderer* UIRenderer)
 			// 에디터가 등록해 둔 디버그 요소가 있으면 같이 등록한다.
 			if (DebugDrawDelegate) DebugDrawDelegate(SceneView, Callbacks.Overlays);
 		});
+	if (bRendered)
+	{
+		LastRenderedView = SceneView;
+	}
+	return bRendered;
 }
 
 void FGameViewportClient::Resize(uint32 InWidth, uint32 InHeight)
@@ -408,6 +435,7 @@ void FGameViewportClient::Resize(uint32 InWidth, uint32 InHeight)
 
 	Width = InWidth;
 	Height = InHeight;
+	LastRenderedView.reset();
 
 	if (Width == 0 || Height == 0)
 	{
@@ -424,6 +452,7 @@ void FGameViewportClient::Reset()
 	ClearViewportWidgets();
 
 	RenderData.ResetScene();
+	LastRenderedView.reset();
 	LostFocus();
 	World = nullptr;
 	GameInstance = nullptr;

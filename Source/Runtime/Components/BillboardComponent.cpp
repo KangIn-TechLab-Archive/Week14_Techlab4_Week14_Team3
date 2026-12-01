@@ -15,7 +15,7 @@
 namespace
 {
 	// 판정 면은 그려지는 면과 같은 카메라를 봐야 한다. 게임 월드는 게임 뷰포트가 실제로 그리고
-	// 마우스 Ray(ScreenToWorldRay)를 만드는 카메라(PlayerCamera)를, 그 밖의 월드는 MainCamera를 쓴다.
+	// 게임 뷰포트에 설정된 카메라 컴포넌트를 사용하고, 없으면 MainCamera를 쓴다.
 	UCameraComponent* FindTraceCamera(const UWorld* World)
 	{
 		if (!World) return nullptr;

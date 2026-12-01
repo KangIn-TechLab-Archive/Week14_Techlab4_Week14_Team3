@@ -26,10 +26,11 @@ local function applyCamera()
     obj.Location = focus + back * DISTANCE
 end
 
+local target
 function BeginPlay()
     SetCursorMode(CursorMode.Free)
 
-    local target = GetActorByName(TARGET_NAME)
+    target = GetActorByName(TARGET_NAME)
     if target then
         local t = target.Location
         focus = FVector(t.x, t.y, t.z)
