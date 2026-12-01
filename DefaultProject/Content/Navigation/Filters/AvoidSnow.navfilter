@@ -1,17 +1,23 @@
 {
-  "Class": "UNavQueryFilterAsset",
-  "Version": 1,
-  "Object": {
-    "Properties": {
-      "AssetId": "D3683518E3824E08ABCD5330DB80D700",
-      "Rules": [
-        {
-          "AreaId": 2,
-          "bOverrideTravelCost": true,
-          "TravelCost": 20.0,
-          "bExcluded": false
+    "Class": "UNavQueryFilterAsset",
+    "Object": {
+        "Properties": {
+            "AssetId": "D3683518E3824E08ABCD5330DB80D700",
+            "Rules": [
+                {
+                    "AreaId": 2,
+                    "TravelCost": 20.0,
+                    "bExcluded": false,
+                    "bOverrideTravelCost": true
+                },
+                {
+                    "AreaId": 0,
+                    "TravelCost": 1.0,
+                    "bExcluded": false,
+                    "bOverrideTravelCost": false
+                }
+            ]
         }
-      ]
-    }
-  }
+    },
+    "Version": 1
 }

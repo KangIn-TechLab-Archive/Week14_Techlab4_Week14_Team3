@@ -21,7 +21,7 @@
         0.6200000047683716,
         1.0
       ],
-      "DefaultTravelCost": 2.0,
+      "DefaultTravelCost": 1.0,
       "Id": 1,
       "Name": "Rock",
       "Retired": false
@@ -34,7 +34,7 @@
         1.0,
         1.0
       ],
-      "DefaultTravelCost": 3.0,
+      "DefaultTravelCost": 2.0,
       "Id": 2,
       "Name": "Snow",
       "Retired": false

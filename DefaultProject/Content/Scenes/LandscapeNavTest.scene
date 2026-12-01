@@ -13,10 +13,6 @@
                     "ColorB": 0.2800000011920929,
                     "ColorG": 0.8500000238418579,
                     "ColorR": 0.10000000149011612,
-                    "DefaultQueryFilter": {
-                        "AssetId": "D3683518E3824E08ABCD5330DB80D700",
-                        "AssetPath": "Navigation/Filters/AvoidSnow.navfilter"
-                    },
                     "Enabled": true,
                     "Id": "6A9B7110D7DB4A7C8B15936B36837E45",
                     "MaxStepHeight": 0.0,
