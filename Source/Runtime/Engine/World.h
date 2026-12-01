@@ -50,7 +50,11 @@ public:
 	/*UPrimitiveComponent* SpawnPrimitive(FClass* Class);*/
 	AActor* DuplicateActor(AActor* Source);
 	AActor* SpawnActor(UClass* Class, FName InName = NAME_None, const FTransform* Transform = nullptr);
-	
+	// UE SpawnActorDeferred/FinishSpawning: 컴포넌트를 등록하지 않은 채 액터만 만든다.
+	// 저장된 속성(Transform 등)을 다 채운 뒤 FinishSpawningActor로 등록해야 바디·프록시가 올바른 Transform으로 생긴다.
+	AActor* SpawnActorDeferred(UClass* Class, FName InName = NAME_None, const FTransform* Transform = nullptr);
+	void FinishSpawningActor(AActor* Actor);
+
 	static bool AreAABBsOverlapping(const FBox& A, const FBox& B)
 	{
 		return

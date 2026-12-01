@@ -86,6 +86,7 @@ void ULevel::Serialize(FStructuredArchive::FRecord Record)
 
     struct FPendingActorAttachment { AActor* Child; FString ParentActor; FString ParentComponent; };
     TArray<FPendingActorAttachment> Attachments;
+    TArray<AActor*> LoadedActors;
     int32 Num = 0;
     FStructuredArchive::FArray ActorArray = Record.EnterArray("Actors", Num);
 	for (int32 i = 0; i < Num; ++i)
@@ -109,10 +110,13 @@ void ULevel::Serialize(FStructuredArchive::FRecord Record)
 			KRS_LOG(Warning, "Load: duplicate actor name '{}', renamed", ActorName);
 			Name = NAME_None;
 		}
-		AActor* Actor = OwningWorld->SpawnActor(Class, Name);
+		// 저장된 Transform을 읽기 전에 등록하면 바디가 기본 Transform(스케일 1)으로 만들어진다.
+		// 정적 바디는 나중에 스케일을 바꿔도 shape이 그대로라, 모두 읽은 뒤 등록한다 (UE도 로드 후 UpdateLevelComponents에서 등록).
+		AActor* Actor = OwningWorld->SpawnActorDeferred(Class, Name);
 
 		if (Actor)
 		{
+            LoadedActors.Add(Actor);
             Actor->Serialize(ActorRecord);
             FString ParentActor, ParentComponent;
             if (auto Slot = ActorRecord.TryEnterField("ParentActor", false)) Slot.GetValue() << ParentActor;
@@ -130,4 +134,8 @@ void ULevel::Serialize(FStructuredArchive::FRecord Record)
                     Pending.Child->GetRootComponent()->SetupAttachment(Parent, EAttachmentRule::KeepRelative);
                 break;
             }
+
+    // 속성과 부착 관계가 모두 복원된 뒤 등록한다.
+    for (AActor* Actor : LoadedActors)
+        OwningWorld->FinishSpawningActor(Actor);
 }
