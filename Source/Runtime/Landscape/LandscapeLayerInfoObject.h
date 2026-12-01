@@ -29,6 +29,9 @@ public:
 	UPROPERTY(EditAnywhere)
 	FLinearColor LayerUsageDebugColor{ 1.0f, 1.0f, 1.0f, 1.0f };
 
+	UPROPERTY(EditAnywhere)
+	FString ThumbnailTexturePath;
+
 	const FString& GetAssetPath() const { return AssetPath; }
 	void SetAssetPath(const FString& InPath) { AssetPath = InPath; }
 

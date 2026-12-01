@@ -23,6 +23,21 @@ enum class ELandscapeSculptTool : uint8
 	Flatten  // 획을 시작한 지점의 높이 쪽으로
 };
 
+enum class ELandscapePaintTool : uint8
+{
+	Paint,
+	Smooth,
+	Flatten
+};
+
+enum class ELandscapeFalloffType : uint8
+{
+	Smooth,
+	Linear,
+	Spherical,
+	Tip
+};
+
 class ULandscapeHeightfieldCollisionComponent;
 class ULandscapeComponent;
 class ULandscapeCDLODComponent;
@@ -183,11 +198,12 @@ public:
 	bool GetWorldHeightAt(float WorldX, float WorldY, float& OutWorldZ) const;
 	// 붓질 한 번. Amount = 이번 호출에 중심에서 더할(빼기면 뺄) 가중치 비율 (0~1).
 	// OnBeforeModify는 이번 호출에서 처음 바뀌는 컴포넌트마다, 바뀌기 직전에 불린다 (Undo 스냅샷용)
-	void PaintLayer(ULandscapeLayerInfoObject* Layer, const FVector& WorldCenter, float WorldRadius, float Falloff, float Amount, bool bErase,
+	void PaintLayer(ELandscapePaintTool Tool, ULandscapeLayerInfoObject* Layer, const FVector& WorldCenter, float WorldRadius,
+		float Falloff, ELandscapeFalloffType FalloffType, float Amount, bool bErase, float TargetValue, const FVector& FlattenTargetWorld,
 		const std::function<void(ULandscapeComponent*)>& OnBeforeModify = {});
 
-	void SculptHeight(ELandscapeSculptTool Tool, const FVector& WorldCenter, float WorldRadius, float Falloff, float Amount, bool bInvert,
-		const FVector& FlattenTargetWorld, const std::function<void(ULandscapeComponent*)>& OnBeforeModify = {});
+	void SculptHeight(ELandscapeSculptTool Tool, const FVector& WorldCenter, float WorldRadius, float Falloff, ELandscapeFalloffType FalloffType,
+		float Amount, bool bInvert, const FVector& FlattenTargetWorld, const std::function<void(ULandscapeComponent*)>& OnBeforeModify = {});
 
 	void OnComponentHeightsChanged(ULandscapeComponent* Component);
 

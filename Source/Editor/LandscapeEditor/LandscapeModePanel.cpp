@@ -43,7 +43,7 @@ namespace
 		case ELandscapeEdTab::Sculpt:
 			return { { ELandscapeToolMode::Sculpt, "Sculpt" }, { ELandscapeToolMode::Smooth, "Smooth" }, { ELandscapeToolMode::Flatten, "Flatten" } };
 		case ELandscapeEdTab::Paint:
-			return { { ELandscapeToolMode::Paint, "PaintTool" } };
+			return { { ELandscapeToolMode::Paint, "PaintTool" },{ ELandscapeToolMode::PaintSmooth, "Smooth" },{ ELandscapeToolMode::PaintFlatten, "Flatten" } };
 		default:
 			break;
 		}
@@ -86,6 +86,46 @@ namespace
 	bool SectionHeader(const char* Label)
 	{
 		return ImGui::CollapsingHeader(Label, ImGuiTreeNodeFlags_DefaultOpen);
+	}
+
+	// 레이어 썸네일 칸: 텍스처가 있으면 그림, 없으면 디버그 색. 텍스처를 끌어다 놓으면 썸네일로 저장한다
+	void DrawLayerThumbnail(ULandscapeLayerInfoObject* Info, float Side)
+	{
+		UTexture2D* Thumb = (Info && !Info->ThumbnailTexturePath.empty())
+			? UAssetManager::GetAssetByPath<UTexture2D>(Info->ThumbnailTexturePath) : nullptr;
+		if (Thumb && Thumb->GetResource())
+		{
+			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+			ImGui::ImageButton("##Thumb", (ImTextureID)Thumb->GetResource()->GetSRV(), ImVec2(Side, Side));
+			ImGui::PopStyleVar();
+		}
+		else
+		{
+			const ImVec4 Color = Info
+				? ImVec4(Info->LayerUsageDebugColor.R, Info->LayerUsageDebugColor.G, Info->LayerUsageDebugColor.B, 1.0f)
+				: ImVec4(0.2f, 0.2f, 0.2f, 1.0f);
+			ImGui::ColorButton("##Thumb", Color, ImGuiColorEditFlags_NoTooltip, ImVec2(Side, Side));
+		}
+		if (!Info)
+		{
+			return;
+		}
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("Drop a texture here to set the thumbnail");
+		}
+		if (ImGui::BeginDragDropTarget())
+		{
+			if (const ImGuiPayload* Payload = ImGui::AcceptDragDropPayload(EditorDragDrop::Texture))
+			{
+				if (const UTexture2D* Dropped = *static_cast<UTexture2D* const*>(Payload->Data))
+				{
+					Info->ThumbnailTexturePath = Dropped->GetPath();
+					Info->Save();
+				}
+			}
+			ImGui::EndDragDropTarget();
+		}
 	}
 
 	// CDLOD 병합 이후 규칙: 컴포넌트 쿼드 수 = 2^n (정점 2^n + 1개). 공유 버퍼가 정점 256개까지라 최대 128
@@ -501,6 +541,16 @@ void FLandscapeModePanel::DrawToolSettings()
 	{
 		GridRow("Tool Strength");
 		ImGui::SliderFloat("##ToolStrength", &GLandscapeEdMode.ToolStrength, FLandscapeEdMode::MinToolStrength, FLandscapeEdMode::MaxToolStrength, "%.2f");
+		// UE Use Target Value: Paint 도구가 더하지 않고 이 값 쪽으로 칠한다
+		if (GLandscapeEdMode.ToolMode == ELandscapeToolMode::Paint)
+		{
+			GridRow("Use Target Value");
+			ImGui::Checkbox("##UseTargetValue", &GLandscapeEdMode.bUseTargetValue);
+			GridRow("Target Value");
+			ImGui::BeginDisabled(!GLandscapeEdMode.bUseTargetValue);
+			ImGui::SliderFloat("##TargetValue", &GLandscapeEdMode.TargetValue, 0.0f, 1.0f, "%.2f");
+			ImGui::EndDisabled();
+		}
 		ImGui::EndTable();
 	}
 	ImGui::TextDisabled("%s", GetLandscapeToolHint(GLandscapeEdMode.ToolMode));
@@ -519,6 +569,49 @@ void FLandscapeModePanel::DrawBrushSettings()
 		ImGui::SliderFloat("##BrushSize", &GLandscapeEdMode.BrushRadius, FLandscapeEdMode::MinBrushRadius, FLandscapeEdMode::MaxBrushRadius, "%.1f", ImGuiSliderFlags_Logarithmic);
 		GridRow("Brush Falloff");
 		ImGui::SliderFloat("##BrushFalloff", &GLandscapeEdMode.BrushFalloff, 0.0f, 1.0f, "%.2f");
+		// UE Brush Falloff 모양 4종 (Sculpt·Paint 모두). 아이콘은 UE Editor/Slate/Icons/Landscape/Landscape_Falloff*_x40.png
+		// 순서는 ELandscapeFalloffType과 같아야 한다
+		GridRow("Falloff Type");
+		{
+			struct FFalloffEntry { const char* Icon; const char* Label; const char* Tooltip; };
+			static constexpr FFalloffEntry Entries[] = {
+				{ "FalloffSmooth",    "Smooth", "Smooth: smoothstep falloff" },
+				{ "FalloffLinear",    "Linear", "Linear: straight falloff" },
+				{ "FalloffSpherical", "Sphere", "Spherical: stays strong, drops near the edge" },
+				{ "FalloffTip",       "Tip",    "Tip: strong only near the center" },
+			};
+			const float IconSide = EditorStyle::Scale(20.0f);
+			for (int32 i = 0; i < 4; ++i)
+			{
+				if (i > 0)
+				{
+					ImGui::SameLine();
+				}
+				ImGui::PushID(i);
+				const bool bSelected = static_cast<int32>(GLandscapeEdMode.FalloffType) == i;
+				EditorStyle::PushSelectedButton(bSelected);
+				bool bClicked = false;
+				if (const ImTextureID Icon = ViewportToolbarWidgets::GetIconAt("Landscape", Entries[i].Icon); Icon != ImTextureID_Invalid)
+				{
+					bClicked = ImGui::ImageButton("##Falloff", Icon, ImVec2(IconSide, IconSide));
+				}
+				else
+				{
+					// 아이콘 파일이 없으면 글자 버튼으로 (예전 동작)
+					bClicked = ImGui::Button(Entries[i].Label);
+				}
+				EditorStyle::PopSelectedButton(bSelected);
+				if (ImGui::IsItemHovered())
+				{
+					ImGui::SetTooltip("%s", Entries[i].Tooltip);
+				}
+				if (bClicked)
+				{
+					GLandscapeEdMode.FalloffType = static_cast<ELandscapeFalloffType>(i);
+				}
+				ImGui::PopID();
+			}
+		}
 		ImGui::EndTable();
 	}
 	ImGui::TextDisabled("[ / ] size   Shift+[ / ] strength   1-4 tools");
@@ -662,11 +755,14 @@ void FLandscapeModePanel::DrawTargetLayers(ALandscapeProxy* Landscape)
 		ULandscapeLayerInfoObject* Info = Landscape->TargetLayers[Index];
 		ImGui::PushID(Index);
 
-		// 칠할 레이어를 고르는 줄 (UE처럼 선택된 레이어를 강조)
+		// 칠할 레이어를 고르는 줄 (UE처럼 썸네일 + 이름, 선택된 레이어를 강조)
 		const bool bPaintTarget = GLandscapeEdMode.LayerIndex == Index;
+		const float ThumbSide = EditorStyle::Scale(40.0f);
+		DrawLayerThumbnail(Info, ThumbSide);
+		ImGui::SameLine();
 		const FString Label = std::format("{}. {}", Index + 1, Info ? Info->LayerName : FString("(None - drop .layerinfo)"));
 		EditorStyle::PushSelectedButton(bPaintTarget);
-		if (ImGui::Button(Label.c_str(), ImVec2(-(ClearWidth + ImGui::GetStyle().ItemSpacing.x), 0.0f)) && Info)
+		if (ImGui::Button(Label.c_str(), ImVec2(-(ClearWidth + ImGui::GetStyle().ItemSpacing.x), ThumbSide)) && Info)
 		{
 			GLandscapeEdMode.LayerIndex = Index;
 		}
@@ -683,7 +779,7 @@ void FLandscapeModePanel::DrawTargetLayers(ALandscapeProxy* Landscape)
 			PendingLayerPath = DroppedPath;
 		}
 		ImGui::SameLine();
-		if (ImGui::Button("X", ImVec2(ClearWidth, 0.0f)))
+		if (ImGui::Button("X", ImVec2(ClearWidth, ThumbSide)))
 		{
 			PendingLayerLandscape = Landscape;
 			PendingLayerIndex = Index;

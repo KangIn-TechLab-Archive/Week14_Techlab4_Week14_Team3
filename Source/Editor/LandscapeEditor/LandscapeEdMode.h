@@ -36,7 +36,9 @@ enum class ELandscapeToolMode : uint8
 	Sculpt,
 	Smooth,
 	Flatten,
-	Paint
+	Paint,
+	PaintSmooth,
+	PaintFlatten 
 };
 
 inline const char* GetLandscapeTabName(ELandscapeEdTab Tab)
@@ -62,6 +64,8 @@ inline const char* GetLandscapeToolName(ELandscapeToolMode Mode)
 	case ELandscapeToolMode::Smooth:		  return "Smooth";
 	case ELandscapeToolMode::Flatten:		  return "Flatten";
 	case ELandscapeToolMode::Paint:			  return "Paint";
+	case ELandscapeToolMode::PaintSmooth:	  return "Smooth";
+	case ELandscapeToolMode::PaintFlatten:	  return "Flatten";
 	}
 	return "";
 }
@@ -77,6 +81,8 @@ inline const char* GetLandscapeToolHint(ELandscapeToolMode Mode)
 	case ELandscapeToolMode::Smooth:		  return "LMB smooth";
 	case ELandscapeToolMode::Flatten:		  return "LMB flatten to the height where the stroke started";
 	case ELandscapeToolMode::Paint:			  return "LMB paint, Shift+LMB erase";
+	case ELandscapeToolMode::PaintSmooth:	  return "LMB smooth the selected layer's weights";
+	case ELandscapeToolMode::PaintFlatten:	  return "LMB flatten the layer weight to where the stroke started";
 	}
 	return "";
 }
@@ -88,6 +94,8 @@ inline ELandscapeEdTab GetLandscapeToolTab(ELandscapeToolMode Mode)
 	case ELandscapeToolMode::Sculpt:
 	case ELandscapeToolMode::Smooth:
 	case ELandscapeToolMode::Flatten: return ELandscapeEdTab::Sculpt;
+	case ELandscapeToolMode::PaintSmooth:
+	case ELandscapeToolMode::PaintFlatten:
 	case ELandscapeToolMode::Paint:   return ELandscapeEdTab::Paint;
 	default: break;
 	}
@@ -95,10 +103,16 @@ inline ELandscapeEdTab GetLandscapeToolTab(ELandscapeToolMode Mode)
 }
 
 // 브러시를 쓰는 도구인가 (뷰포트에 브러시 원을 그리고 좌클릭을 가져간다)
+// Paint 탭 도구인가 (칠할 레이어가 있어야 한다). IsLandscapeBrushTool이 부르므로 그보다 먼저 선언한다
+inline bool IsLandscapePaintTool(ELandscapeToolMode Mode)
+{
+	return Mode == ELandscapeToolMode::Paint || Mode == ELandscapeToolMode::PaintSmooth || Mode == ELandscapeToolMode::PaintFlatten;
+}
+
 inline bool IsLandscapeBrushTool(ELandscapeToolMode Mode)
 {
 	return Mode == ELandscapeToolMode::Sculpt || Mode == ELandscapeToolMode::Smooth ||
-		Mode == ELandscapeToolMode::Flatten || Mode == ELandscapeToolMode::Paint;
+		Mode == ELandscapeToolMode::Flatten || IsLandscapePaintTool(Mode);
 }
 
 // Manage 탭의 칸 단위 도구 (클릭 한 번에 한 번 적용)
@@ -121,6 +135,9 @@ struct FLandscapeEdMode
 	float BrushRadius = 16.0f;  // 월드 단위 (랜드스케이프 스케일 1이면 쿼드 수)
 	float BrushFalloff = 0.5f;  // 바깥쪽 몇 %를 부드럽게 줄일지 (0 = 딱딱한 원)
 	float ToolStrength = 0.3f;  // Paint: 1이면 중심이 약 0.25초에 255까지 찬다 / Sculpt: 1이면 초당 약 32쿼드
+	ELandscapeFalloffType FalloffType = ELandscapeFalloffType::Smooth; // UE Brush Falloff 모양
+	bool bUseTargetValue = false; // Paint: 더하지 않고 TargetValue 쪽으로
+	float TargetValue = 1.0f;     // 0~1
 
 	bool IsLandscapeMode() const { return EditorMode == ELevelEditorMode::Landscape; }
 	ELandscapeEdTab GetTab() const { return GetLandscapeToolTab(ToolMode); }
@@ -222,7 +239,7 @@ struct FLandscapeEdMode
 			BuildRing(*Landscape, Hit, BrushRadius * (1.0f - std::clamp(BrushFalloff, 0.0f, 1.0f)), BrushInnerRing);
 		}
 
-		const bool bPaintTool = ToolMode == ELandscapeToolMode::Paint;
+		const bool bPaintTool = IsLandscapePaintTool(ToolMode);
 		ULandscapeLayerInfoObject* Layer = bPaintTool ? GetPaintLayer(Landscape) : nullptr;
 		const bool bToolReady = !bPaintTool || Layer; // Paint만 레이어가 필요하다
 		if (bMouseDown && !bPrevMouseDown)
@@ -260,16 +277,25 @@ struct FLandscapeEdMode
 		switch (ToolMode)
 		{
 		case ELandscapeToolMode::Sculpt:
-			Landscape->SculptHeight(ELandscapeSculptTool::Sculpt, Hit, BrushRadius, BrushFalloff, Amount, bErase, FlattenTargetWorld, OnBeforeModify);
+			Landscape->SculptHeight(ELandscapeSculptTool::Sculpt, Hit, BrushRadius, BrushFalloff, FalloffType, Amount, bErase, FlattenTargetWorld, OnBeforeModify);
 			break;
 		case ELandscapeToolMode::Smooth:
-			Landscape->SculptHeight(ELandscapeSculptTool::Smooth, Hit, BrushRadius, BrushFalloff, Amount, false, FlattenTargetWorld, OnBeforeModify);
+			Landscape->SculptHeight(ELandscapeSculptTool::Smooth, Hit, BrushRadius, BrushFalloff, FalloffType, Amount, false, FlattenTargetWorld, OnBeforeModify);
 			break;
 		case ELandscapeToolMode::Flatten:
-			Landscape->SculptHeight(ELandscapeSculptTool::Flatten, Hit, BrushRadius, BrushFalloff, Amount, false, FlattenTargetWorld, OnBeforeModify);
+			Landscape->SculptHeight(ELandscapeSculptTool::Flatten, Hit, BrushRadius, BrushFalloff, FalloffType, Amount, false, FlattenTargetWorld, OnBeforeModify);
 			break;
 		case ELandscapeToolMode::Paint:
-			Landscape->PaintLayer(Layer, Hit, BrushRadius, BrushFalloff, Amount, bErase, OnBeforeModify);
+			Landscape->PaintLayer(ELandscapePaintTool::Paint, Layer, Hit, BrushRadius, BrushFalloff, FalloffType, Amount, bErase,
+				bUseTargetValue ? TargetValue : -1.0f, FlattenTargetWorld, OnBeforeModify);
+			break;
+		case ELandscapeToolMode::PaintSmooth:
+			Landscape->PaintLayer(ELandscapePaintTool::Smooth, Layer, Hit, BrushRadius, BrushFalloff, FalloffType, Amount, false,
+				-1.0f, FlattenTargetWorld, OnBeforeModify);
+			break;
+		case ELandscapeToolMode::PaintFlatten:
+			Landscape->PaintLayer(ELandscapePaintTool::Flatten, Layer, Hit, BrushRadius, BrushFalloff, FalloffType, Amount, false,
+				-1.0f, FlattenTargetWorld, OnBeforeModify);
 			break;
 		default:
 			break;
@@ -292,7 +318,7 @@ struct FLandscapeEdMode
 			return;
 		}
 
-		const char* Description = StrokeTool == ELandscapeToolMode::Paint ? "Landscape Paint" : "Landscape Sculpt";
+		const char* Description = IsLandscapePaintTool(StrokeTool) ? "Landscape Paint" : "Landscape Sculpt";
 		TArray<TUniquePtr<IEditorUndoCommand>> Commands;
 		for (FStrokeSnapshot& Snapshot : Snapshots)
 		{

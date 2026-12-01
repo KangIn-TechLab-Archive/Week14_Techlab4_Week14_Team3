@@ -24,6 +24,44 @@ namespace
 	// Smooth/Flatten: Amount 1당 목표 쪽으로 옮기는 비율
 	constexpr float BlendRatePerAmount = 2.0f;
 
+	// 브러시 감쇠 (UE FLandscapeBrushCircle_*). Dist <= Inner면 1, Radius에서 0
+	float LandscapeBrushFalloff(ELandscapeFalloffType Type, float Dist, float Inner, float Radius)
+	{
+		if (Dist >= Radius)
+		{
+			return 0.0f;
+		}
+		if (Dist <= Inner || Radius <= Inner)
+		{
+			return 1.0f;
+		}
+		const float Y = std::clamp((Dist - Inner) / (Radius - Inner), 0.0f, 1.0f); // 안쪽 원 0 → 바깥 원 1
+		switch (Type)
+		{
+		case ELandscapeFalloffType::Linear:    return 1.0f - Y;
+		case ELandscapeFalloffType::Spherical: return std::sqrt(1.0f - Y * Y);
+		case ELandscapeFalloffType::Tip:       return 1.0f - std::sqrt(1.0f - (1.0f - Y) * (1.0f - Y));
+		case ELandscapeFalloffType::Smooth:
+		default:
+		{
+			const float L = 1.0f - Y;
+			return L * L * (3.0f - 2.0f * L);
+		}
+		}
+	}
+
+	// 가중치(0~255)를 Goal 쪽으로 Rate만큼. 0~255는 눈금이 거칠어서 반올림하면 0이 되는 작은 이동은 최소 1칸 움직인다 (안 하면 Smooth가 중간에 멈춘다)
+	int32 MoveWeightToward(int32 Old, float Goal, float Rate)
+	{
+		const float Move = (Goal - static_cast<float>(Old)) * std::clamp(Rate, 0.0f, 1.0f);
+		int32 Step = static_cast<int32>(std::lround(Move));
+		if (Step == 0 && std::abs(Move) >= 0.25f)
+		{
+			Step = Move > 0.0f ? 1 : -1;
+		}
+		return std::clamp(Old + Step, 0, 255);
+	}
+
 	// UE 웨이트 페인트 규칙: 한 레이어를 NewWeight로 바꾸면, 다른 가중치 레이어들은 비율을 유지한 채 남은 몫(255 - NewWeight)으로 줄거나 는다.
 	// bNoWeightBlend 레이어는 그 레이어만 바뀐다. 다른 가중치 레이어가 하나도 없으면(합 0) 그대로 둔다 (지우면 합이 255보다 작아질 수 있다, UE와 같음)
 	void SetVertexWeight(TArray<FLandscapeComponentLayerWeights>& Layers, int32 TargetIndex, int32 Vertex, int32 NewWeight)
@@ -961,21 +999,78 @@ bool ALandscapeProxy::RaycastLandscape(const FRay& WorldRay, FVector& OutWorldHi
 	return false;
 }
 
-void ALandscapeProxy::PaintLayer(ULandscapeLayerInfoObject* Layer, const FVector& WorldCenter, float WorldRadius, float Falloff, float Amount, bool bErase,
+void ALandscapeProxy::PaintLayer(ELandscapePaintTool Tool, ULandscapeLayerInfoObject* Layer, const FVector& WorldCenter, float WorldRadius,
+	float Falloff, ELandscapeFalloffType FalloffType, float Amount, bool bErase, float TargetValue, const FVector& FlattenTargetWorld,
 	const std::function<void(ULandscapeComponent*)>& OnBeforeModify)
 {
 	const USceneComponent* Root = GetRootComponent();
-	if (!Layer || !Root || WorldRadius <= 0.0f || Amount <= 0.0f)
+	FIntPoint ExtMin, ExtMax;
+	if (!Layer || !Root || WorldRadius <= 0.0f || Amount <= 0.0f || !GetVertexExtent(ExtMin, ExtMax))
 	{
 		return;
 	}
 
 	const FMatrix WorldMatrix = Root->GetWorldMatrix();
-	const FVector Center = WorldMatrix.Inverse().TransformPosition(WorldCenter);
+	const FMatrix InvWorld = WorldMatrix.Inverse();
+	const FVector Center = InvWorld.TransformPosition(WorldCenter);
 	const float Scale = std::max(WorldMatrix.TransformVector(FVector(1.0f, 0.0f, 0.0f)).Length(), 1e-4f);
 	const float Radius = WorldRadius / Scale;
 	const float Inner = Radius * (1.0f - std::clamp(Falloff, 0.0f, 1.0f));
 	const float MaxDelta = std::clamp(Amount, 0.0f, 1.0f) * 255.0f;
+	const float BlendRate = Amount * BlendRatePerAmount;
+	const bool bUseTarget = Tool == ELandscapePaintTool::Paint && TargetValue >= 0.0f;
+	const float PaintTarget = std::clamp(TargetValue, 0.0f, 1.0f) * 255.0f;
+
+	// Smooth: 고치기 전 가중치를 브러시 사각형 + 1칸으로 한 번 모은다.
+	// 모든 컴포넌트가 같은 원본에서 평균을 내야 경계 정점이 컴포넌트마다 같은 값이 된다 (SculptHeight와 같은 이유)
+	const FIntPoint ReadMin{ std::max(ExtMin.X, FMath::FloorToInt(Center.X - Radius) - 1), std::max(ExtMin.Y, FMath::FloorToInt(Center.Y - Radius) - 1) };
+	const FIntPoint ReadMax{ std::min(ExtMax.X, FMath::FloorToInt(Center.X + Radius) + 2), std::min(ExtMax.Y, FMath::FloorToInt(Center.Y + Radius) + 2) };
+	if (ReadMin.X > ReadMax.X || ReadMin.Y > ReadMax.Y)
+	{
+		return;
+	}
+	const int32 ReadW = ReadMax.X - ReadMin.X + 1;
+	TArray<int16> Snapshot; // 정점이 없는 칸은 -1
+	if (Tool == ELandscapePaintTool::Smooth)
+	{
+		Snapshot.SetNum(ReadW * (ReadMax.Y - ReadMin.Y + 1));
+		for (int32 Y = ReadMin.Y; Y <= ReadMax.Y; ++Y)
+		{
+			for (int32 X = ReadMin.X; X <= ReadMax.X; ++X)
+			{
+				uint8 W = 0;
+				Snapshot[(Y - ReadMin.Y) * ReadW + (X - ReadMin.X)] = GetVertexLayerWeight(X, Y, Layer, W) ? static_cast<int16>(W) : static_cast<int16>(-1);
+			}
+		}
+	}
+	auto SmoothedWeight = [&](int32 GX, int32 GY, float Fallback)
+		{
+			float Sum = 0.0f;
+			int32 Count = 0;
+			for (int32 NY = std::max(GY - 1, ReadMin.Y); NY <= std::min(GY + 1, ReadMax.Y); ++NY)
+			{
+				for (int32 NX = std::max(GX - 1, ReadMin.X); NX <= std::min(GX + 1, ReadMax.X); ++NX)
+				{
+					const int16 W = Snapshot[(NY - ReadMin.Y) * ReadW + (NX - ReadMin.X)];
+					if (W >= 0)
+					{
+						Sum += static_cast<float>(W);
+						++Count;
+					}
+				}
+			}
+			return Count > 0 ? Sum / static_cast<float>(Count) : Fallback;
+		};
+
+	// Flatten: 획을 시작한 지점(가장 가까운 정점)의 가중치로 맞춘다
+	float FlattenTarget = 0.0f;
+	if (Tool == ELandscapePaintTool::Flatten)
+	{
+		const FVector Local = InvWorld.TransformPosition(FlattenTargetWorld);
+		uint8 W = 0;
+		GetVertexLayerWeight(static_cast<int32>(std::lround(Local.X)), static_cast<int32>(std::lround(Local.Y)), Layer, W);
+		FlattenTarget = static_cast<float>(W);
+	}
 
 	for (ULandscapeComponent* Component : LandscapeComponents)
 	{
@@ -994,7 +1089,6 @@ void ALandscapeProxy::PaintLayer(ULandscapeLayerInfoObject* Layer, const FVector
 			continue;
 		}
 
-		// 지우기인데 이 컴포넌트에 그 레이어가 없으면 할 일이 없다
 		int32 TargetIndex = -1;
 		for (int32 i = 0; i < Component->LayerWeights.Num(); ++i)
 		{
@@ -1004,7 +1098,8 @@ void ALandscapeProxy::PaintLayer(ULandscapeLayerInfoObject* Layer, const FVector
 				break;
 			}
 		}
-		if (bErase && TargetIndex < 0)
+		// 지우기인데 이 컴포넌트에 그 레이어가 없으면 할 일이 없다
+		if (Tool == ELandscapePaintTool::Paint && !bUseTarget && bErase && TargetIndex < 0)
 		{
 			continue;
 		}
@@ -1018,20 +1113,41 @@ void ALandscapeProxy::PaintLayer(ULandscapeLayerInfoObject* Layer, const FVector
 			{
 				const float DX = BaseX + static_cast<float>(X) - Center.X;
 				const float DY = BaseY + static_cast<float>(Y) - Center.Y;
-				const float Dist = std::sqrt(DX * DX + DY * DY);
-				if (Dist >= Radius)
+				const float T = LandscapeBrushFalloff(FalloffType, std::sqrt(DX * DX + DY * DY), Inner, Radius);
+				if (T <= 0.0f)
 				{
 					continue;
 				}
-				// 안쪽 원은 100%, 바깥 고리는 smoothstep으로 0까지 (UE 브러시 Falloff)
-				float T = 1.0f;
-				if (Dist > Inner && Radius > Inner)
+
+				const int32 Vertex = Y * Size + X;
+				const int32 Old = TargetIndex >= 0 ? Component->LayerWeights[TargetIndex].Weights[Vertex] : 0;
+				int32 New = Old;
+				switch (Tool)
 				{
-					T = 1.0f - (Dist - Inner) / (Radius - Inner);
-					T = T * T * (3.0f - 2.0f * T);
+				case ELandscapePaintTool::Paint:
+					if (bUseTarget)
+					{
+						// 목표값을 넘지 않게 한 번에 최대 MaxDelta*T씩 다가간다
+						const float Step = MaxDelta * T;
+						const float Moved = static_cast<float>(Old) < PaintTarget
+							? std::min(static_cast<float>(Old) + Step, PaintTarget)
+							: std::max(static_cast<float>(Old) - Step, PaintTarget);
+						New = std::clamp(static_cast<int32>(std::lround(Moved)), 0, 255);
+					}
+					else
+					{
+						const int32 Delta = static_cast<int32>(MaxDelta * T + 0.5f);
+						New = std::clamp(bErase ? Old - Delta : Old + Delta, 0, 255);
+					}
+					break;
+				case ELandscapePaintTool::Smooth:
+					New = MoveWeightToward(Old, SmoothedWeight(Component->SectionBaseX + X, Component->SectionBaseY + Y, static_cast<float>(Old)), BlendRate * T);
+					break;
+				case ELandscapePaintTool::Flatten:
+					New = MoveWeightToward(Old, FlattenTarget, BlendRate * T);
+					break;
 				}
-				const int32 Delta = static_cast<int32>(MaxDelta * T + 0.5f);
-				if (Delta <= 0)
+				if (New == Old)
 				{
 					continue;
 				}
@@ -1048,13 +1164,6 @@ void ALandscapeProxy::PaintLayer(ULandscapeLayerInfoObject* Layer, const FVector
 						TargetIndex = Component->FindOrAddLayerWeightsIndex(Layer);
 					}
 				}
-				const int32 Vertex = Y * Size + X;
-				const int32 Old = Component->LayerWeights[TargetIndex].Weights[Vertex];
-				const int32 New = std::clamp(bErase ? Old - Delta : Old + Delta, 0, 255);
-				if (New == Old)
-				{
-					continue;
-				}
 				SetVertexWeight(Component->LayerWeights, TargetIndex, Vertex, New);
 				bChanged = true;
 			}
@@ -1066,8 +1175,8 @@ void ALandscapeProxy::PaintLayer(ULandscapeLayerInfoObject* Layer, const FVector
 	}
 }
 
-void ALandscapeProxy::SculptHeight(ELandscapeSculptTool Tool, const FVector& WorldCenter, float WorldRadius, float Falloff, float Amount, bool bInvert,
-	const FVector& FlattenTargetWorld, const std::function<void(ULandscapeComponent*)>& OnBeforeModify)
+void ALandscapeProxy::SculptHeight(ELandscapeSculptTool Tool, const FVector& WorldCenter, float WorldRadius, float Falloff, ELandscapeFalloffType FalloffType,
+	float Amount, bool bInvert, const FVector& FlattenTargetWorld, const std::function<void(ULandscapeComponent*)>& OnBeforeModify)
 {
 	const USceneComponent* Root = GetRootComponent();
 	FIntPoint ExtMin, ExtMax;
@@ -1133,13 +1242,8 @@ void ALandscapeProxy::SculptHeight(ELandscapeSculptTool Tool, const FVector& Wor
 			{
 				continue;
 			}
-			// 페인트와 같은 Falloff: 안쪽 원 100%, 바깥 고리는 smoothstep으로 0까지
-			float T = 1.0f;
-			if (Dist > Inner && Radius > Inner)
-			{
-				T = 1.0f - (Dist - Inner) / (Radius - Inner);
-				T = T * T * (3.0f - 2.0f * T);
-			}
+			// 페인트와 같은 Falloff: 안쪽 원 100%, 바깥 고리는 고른 모양(Smooth/Linear/Spherical/Tip)으로 0까지
+			const float T = LandscapeBrushFalloff(FalloffType, Dist, Inner, Radius);
 
 			const float Old = static_cast<float>(Src[Index]);
 			float New = Old;
