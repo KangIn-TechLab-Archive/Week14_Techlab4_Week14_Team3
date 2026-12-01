@@ -26,6 +26,7 @@
 #include "Render/GPUStats.h"
 #include "Core/EngineTimer.h"
 #include "Asset/LOD/StaticMeshLODSelector.h"
+#include "Asset/AssetManager.h"
 
 #include <cmath>
 #include <algorithm>
@@ -1161,30 +1162,33 @@ bool FSceneRenderer::AddViewportPasses(FRenderGraphBuilder& Graph, FRenderer* Re
 		}
 
 		const ENavMeshDrawMode Mode = Options.NavigationDrawMode;
+		const bool bFinalAreaColors = Mode == ENavMeshDrawMode::FinalAreaColors;
+		const auto& QueryCatalog = UAssetManager::GetNavigationQueryCatalog();
+		const auto* Areas = QueryCatalog.GetAreas();
 		const auto* Capture = !bAll ? Navigation.GetBuildDebugData(SelectedId) : nullptr;
-		if (Mode != ENavMeshDrawMode::FinalNavMesh && Capture && Capture->HasStage(Mode))
+		if (Mode != ENavMeshDrawMode::FinalNavMesh && !bFinalAreaColors && Capture && Capture->HasStage(Mode))
 		{
 			if (!AddOverlayPass(Graph, "NavigationBuildDebug", FinalColor, Depth,
-				[this, NavigationOverlay, Capture, Mode]
+				[this, NavigationOverlay, Capture, Mode, Areas, PaletteRevision = QueryCatalog.GetRevision()]
 				{
 					for (const FNavMeshTileBuildDebug& Tile : Capture->GetTiles())
 						if (Tile.Data->HasStage(Mode))
 							NavigationOverlay->DrawNavigationBuildDebug(
-								Tile.Data->GetOverlay(Mode), View.ViewProjectionMatrix);
+								Tile.Data->GetOverlay(Mode, Areas, PaletteRevision), View.ViewProjectionMatrix);
 				}))
 				return false;
 		}
 		else if (!DrawPresets.IsEmpty())
 		{
 			if (!AddOverlayPass(Graph, "Navigation", FinalColor, Depth,
-				[this, NavigationOverlay, &Navigation, DrawPresets, bAll]
+				[this, NavigationOverlay, &Navigation, DrawPresets, bAll, bFinalAreaColors, Areas]
 				{
 					float Offset = 0.02f;
 					for (const auto* Preset : DrawPresets)
 					{
 						if (const auto* Debug = Navigation.GetDebugGeometry(Preset->Id))
 							NavigationOverlay->DrawNavigation(*Debug, View.ViewProjectionMatrix,
-								Preset->DebugColor, !bAll, Offset);
+								Preset->DebugColor, !bAll || bFinalAreaColors, Offset, bFinalAreaColors ? Areas : nullptr);
 						Offset += 0.003f;
 					}
 				}))

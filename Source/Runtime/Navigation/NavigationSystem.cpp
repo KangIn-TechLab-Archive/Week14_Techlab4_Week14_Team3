@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -378,6 +379,129 @@ namespace
 		}
 
 		return true;
+	}
+
+	struct FNavBakeInputHash
+	{
+		uint64 Value = 14695981039346656037ull;
+
+		void AddByte(uint8 Byte)
+		{
+			Value = (Value ^ Byte) * 1099511628211ull;
+		}
+
+		void Add(uint64 Number)
+		{
+			for (int32 Byte = 0; Byte < 8; ++Byte)
+				AddByte(static_cast<uint8>(Number >> (8 * Byte)));
+		}
+
+		void AddFloat(float Number)
+		{
+			Add(Number == 0.0f ? 0u : std::bit_cast<uint32>(Number));
+		}
+
+		void AddMatrix(const FMatrix& Matrix)
+		{
+			for (const auto& Row : Matrix.M)
+				for (float Number : Row)
+					AddFloat(Number);
+		}
+	};
+
+	FString MakeAreaInputSignature(const TArray<FNavBuildSource>& Sources,
+		const Navigation::FNavAreaRegistry& Areas)
+	{
+		std::vector<uint64> SourceHashes;
+		SourceHashes.reserve(Sources.Num());
+		for (const auto& Source : Sources)
+		{
+			FNavBakeInputHash Hash;
+			Hash.AddMatrix(Source.LocalToWorld);
+			Hash.Add(Source.Landscape != nullptr);
+			if (const auto* Collision = Source.Landscape)
+			{
+				Hash.Add(Collision->SectionBaseX);
+				Hash.Add(Collision->SectionBaseY);
+				Hash.Add(Collision->CollisionSizeQuads);
+				Hash.AddFloat(Source.SampleSpacing);
+				Hash.Add(Collision->CollisionHeightData.Num());
+				for (uint16 Height : Collision->CollisionHeightData)
+					Hash.Add(Height);
+				if (Source.bHasPaintedCustomArea)
+				{
+					const auto& Render = *Source.LandscapeRender;
+					Hash.Add(Render.ComponentSizeQuads);
+					Hash.AddMatrix(Source.WorldToLayerLocal);
+					std::vector<uint64> LayerHashes;
+					for (const auto& Layer : Render.LayerWeights)
+					{
+						const auto* Info = Layer.LayerInfo;
+						if (!IsNavigationPaintLayer(Info) || Layer.Weights.Num() != Render.GetNumVerts() ||
+							!std::any_of(Layer.Weights.begin(), Layer.Weights.end(), [](uint8 Weight) { return Weight != 0; }))
+							continue;
+						FNavBakeInputHash LayerHash;
+						LayerHash.Add(Info->NavigationAreaId);
+						const auto* Area = Areas.Find(Info->NavigationAreaId);
+						LayerHash.Add(Area && Area->bBakeExcluded);
+						for (uint8 Weight : Layer.Weights)
+							LayerHash.AddByte(Weight);
+						LayerHashes.push_back(LayerHash.Value);
+					}
+					std::sort(LayerHashes.begin(), LayerHashes.end());
+					Hash.Add(LayerHashes.size());
+					for (uint64 LayerHash : LayerHashes)
+						Hash.Add(LayerHash);
+				}
+			}
+			else if (const auto* Mesh = Source.StaticLOD0)
+			{
+				Hash.Add(Mesh->Vertices.Num());
+				for (const auto& Vertex : Mesh->Vertices)
+				{
+					Hash.AddFloat(Vertex.Position.X);
+					Hash.AddFloat(Vertex.Position.Y);
+					Hash.AddFloat(Vertex.Position.Z);
+				}
+				Hash.Add(Mesh->Indices.Num());
+				for (uint32 Index : Mesh->Indices)
+					Hash.Add(Index);
+			}
+			SourceHashes.push_back(Hash.Value);
+		}
+
+		std::sort(SourceHashes.begin(), SourceHashes.end());
+		FNavBakeInputHash Hash;
+		Hash.Add(1); // Area sampling and bake input format.
+		Hash.Add(SourceHashes.size());
+		for (uint64 SourceHash : SourceHashes)
+			Hash.Add(SourceHash);
+		return std::format("{:016X}", Hash.Value);
+	}
+
+	struct FNavCurrentBakeInputs
+	{
+		FString Signature;
+		bool bHasPaintedCustomArea = false;
+	};
+
+	FNavCurrentBakeInputs ReadCurrentBakeInputs(const UWorld& World)
+	{
+		FNavCurrentBakeInputs Result;
+		const auto* Areas = UAssetManager::GetNavigationQueryCatalog().GetAreas();
+		if (!Areas || !World.GetPersistentLevel())
+			return Result;
+
+		TArray<FNavBuildSource> Sources;
+		FBox Bounds{};
+		if (CollectComponents(World, *World.GetPersistentLevel(), Sources, Bounds) &&
+			ValidateLandscapeAreaMappings(Sources, *Areas))
+		{
+			Result.Signature = MakeAreaInputSignature(Sources, *Areas);
+			Result.bHasPaintedCustomArea = std::any_of(Sources.begin(), Sources.end(),
+				[](const auto& Source) { return Source.bHasPaintedCustomArea; });
+		}
+		return Result;
 	}
 
 	uint8 SampleDominantLandscapeArea(
@@ -1720,7 +1844,7 @@ void FNavigationSystem::RegisterNavData(ARecastNavMesh& Actor)
 	++RegistryRevision;
 }
 
-void FNavigationSystem::InvalidatePreset(UWorld& World, const FGuid& Id, ENavBuildState State)
+void FNavigationSystem::InvalidatePreset(const UWorld& World, const FGuid& Id, ENavBuildState State)
 {
 	auto& Entry = GetOrAddEntry(Id);
 	Entry.Actor = nullptr;
@@ -1735,6 +1859,26 @@ void FNavigationSystem::InvalidatePreset(UWorld& World, const FGuid& Id, ENavBui
 		if (Actor->PresetId == Id)
 			Actor->ClearNavMeshData();
 	++RegistryRevision;
+}
+
+void FNavigationSystem::RefreshBakeInputs(const UWorld& World)
+{
+	const uint64 Revision = UAssetManager::GetNavigationQueryCatalog().GetBakeInputRevision();
+	if (!bBakeInputsDirty && CheckedBakeInputRevision == Revision)
+		return;
+	bBakeInputsDirty = false;
+	CheckedBakeInputRevision = Revision;
+	if (World.GetCurrentLevel() != World.GetPersistentLevel() ||
+		!std::any_of(Entries.begin(), Entries.end(), [](const FEntry& Entry) { return Entry.Actor != nullptr; }))
+		return;
+
+	const auto Inputs = ReadCurrentBakeInputs(World);
+	for (auto& Entry : Entries)
+	{
+		const auto* Bake = Entry.Actor ? Entry.Actor->GetBake() : nullptr;
+		if (Bake && (Inputs.Signature.empty() || Bake->AreaInputSignature != Inputs.Signature))
+			InvalidatePreset(World, Entry.Id, ENavBuildState::NeedsRebuild);
+	}
 }
 
 bool FNavigationSystem::BuildNavigation(UWorld& World, bool bCaptureBuildDebug, FGuid CapturePreset)
@@ -1785,6 +1929,7 @@ bool FNavigationSystem::BuildPresets(UWorld& World, const TArray<FGuid>& Ids, FG
 	const bool bHasGeometry = CollectComponents(World, *Level, Sources, Bounds);
 	if (bHasGeometry && !ValidateLandscapeAreaMappings(Sources, AreaRegistry))
 		return ReportNavBuildFailure("landscape area mappings");
+	const FString AreaInputSignature = bHasGeometry ? MakeAreaInputSignature(Sources, AreaRegistry) : FString{};
 
 	const auto ExistingActors = PersistentNavActors(World);
 	bool bAllSucceeded = true;
@@ -1799,6 +1944,7 @@ bool FNavigationSystem::BuildPresets(UWorld& World, const TArray<FGuid>& Ids, FG
 		FNavMeshBake Bake;
 		Bake.Agent = Preset.Agent;
 		Bake.Settings = Preset.Settings;
+		Bake.AreaInputSignature = AreaInputSignature;
 		FNavTileGrid Grid;
 		bool bValid = bHasGeometry && IsValidBuildInput(Preset) && MakeTileGrid(Bounds, Bake.Settings, Grid);
 		if (bValid)
@@ -1893,6 +2039,11 @@ void FNavigationSystem::RestoreNavigation(const UWorld& World)
 		return;
 
 	auto Actors = PersistentNavActors(World);
+	if (Actors.IsEmpty())
+		return;
+	const auto Inputs = ReadCurrentBakeInputs(World);
+	CheckedBakeInputRevision = UAssetManager::GetNavigationQueryCatalog().GetBakeInputRevision();
+	bBakeInputsDirty = false;
 	if (!bHasSettings)
 	{
 		std::sort(Actors.begin(), Actors.end(), [](const ARecastNavMesh* A, const ARecastNavMesh* B)
@@ -1949,6 +2100,15 @@ void FNavigationSystem::RestoreNavigation(const UWorld& World)
 			continue;
 
 		const auto* Bake = Found->GetBake();
+		const bool bNeedsSignature = Bake && Bake->AreaInputSignature.empty();
+		if (Preset.bEnabled && !bDuplicate && Bake &&
+			(Inputs.Signature.empty() || (bNeedsSignature ? Inputs.bHasPaintedCustomArea
+				: Bake->AreaInputSignature != Inputs.Signature)))
+		{
+			KRS_LOG(Info, "Navigation: area inputs for {} changed and require a rebuild", Preset.Name);
+			InvalidatePreset(World, Preset.Id, ENavBuildState::NeedsRebuild);
+			continue;
+		}
 		if (!Preset.bEnabled || bDuplicate || !Bake || Bake->Agent != Preset.Agent || Bake->Settings != Preset.Settings ||
 			!Found->InitializeFromStoredBake())
 		{
@@ -1963,9 +2123,21 @@ void FNavigationSystem::RestoreNavigation(const UWorld& World)
 					Actor->ClearNavMeshData();
 			++RegistryRevision;
 		}
-		else if (GetNavData(Preset.Id) != Found)
+		else
 		{
-			RegisterNavData(*Found);
+			if (bNeedsSignature)
+			{
+				const auto& Counts = Found->GetDebugGeometry()->AreaPolygonCounts;
+				if (std::any_of(Counts.begin() + 1, Counts.end(), [](uint64 Count) { return Count != 0; }))
+				{
+					KRS_LOG(Info, "Navigation: unversioned area polygons for {} require a rebuild", Preset.Name);
+					InvalidatePreset(World, Preset.Id, ENavBuildState::NeedsRebuild);
+					continue;
+				}
+				Found->SetAreaInputSignature(Inputs.Signature);
+			}
+			if (GetNavData(Preset.Id) != Found)
+				RegisterNavData(*Found);
 		}
 	}
 }
@@ -1999,6 +2171,8 @@ void FNavigationSystem::UnregisterNavData(const AActor* Actor)
 
 void FNavigationSystem::ResetNavigation()
 {
+	bBakeInputsDirty = false;
+	CheckedBakeInputRevision = 0;
 	Entries.Reset();
 	BuildDebugData.reset();
 	CapturedPreset = {};

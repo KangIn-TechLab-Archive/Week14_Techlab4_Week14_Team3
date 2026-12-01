@@ -177,6 +177,7 @@ void UWorld::Tick(float RealDeltaTime)
 		Scene.UpdateAllTransforms();
 	}
 
+	NavigationSystem.RefreshBakeInputs(*this);
 	if (IsGameWorld())
 	{
 		GameWorldTick(DeltaTime);
@@ -1019,6 +1020,8 @@ void UWorld::PostDuplicate(bool bDuplicateForPIE)
 
 void UWorld::Serialize(FStructuredArchive::FRecord Record)
 {
+	if (Record.GetUnderlyingArchive().IsSaving())
+		NavigationSystem.RefreshBakeInputs(*this);
 	Super::Serialize(Record);   // "Properties"
 
 	NavigationSystem.SerializeSettings(Record);

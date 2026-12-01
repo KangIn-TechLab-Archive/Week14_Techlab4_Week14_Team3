@@ -29,6 +29,7 @@
 #include "Particles/ParticleSystemFile.h"
 #include "Landscape/LandscapeHeightmapImport.h"
 #include "Landscape/LandscapeLayerInfoObject.h"
+#include "Core/Misc/Guid.h"
 #include "Particles/Module/ParticleModuleColor.h"
 #include "Particles/Module/ParticleModuleLifetime.h"
 #include "Particles/Module/ParticleModuleRequired.h"
@@ -40,6 +41,13 @@
 
 namespace
 {
+	void RefreshNavigationFilterCatalog()
+	{
+		FString Error;
+		if (!UAssetManager::ReloadNavigationQueryAssets(Error))
+			KRS_LOG(Warning, "Navigation query assets: {}", Error);
+	}
+
 	bool IsValidNewAssetName(const std::string& Name)
 	{
 		if (Name.empty() || Name == "." || Name == "..")
@@ -564,6 +572,8 @@ namespace
 		{
 			return { "Folder", IM_COL32(56, 60, 68, 255), false };
 		}
+		if (NavQueryFilterFile::IsFilterPath(PathString))
+			return { "Navigation Query Filter", IM_COL32(92, 182, 177, 255), true };
 
 		if (AnimSequenceFile::IsAnimSequencePath(PathString))
 		{
@@ -1086,6 +1096,12 @@ void FContentDrawerPanel::RenderContents()
 				CreateAssetErrorMessage.clear();
 				bOpenCreateLandscapeLayerInfo = true;
 			}
+			if (ImGui::MenuItem("Create Navigation Query Filter"))
+			{
+				strcpy_s(NewAssetName, "NewNavigationFilter");
+				NavigationFilterToDuplicate.clear();
+				bOpenCreateNavigationFilter = true;
+			}
 			if (ImGui::MenuItem("Create Material"))
 			{
 				strcpy_s(NewAssetName, "NewMaterial");
@@ -1170,6 +1186,7 @@ void FContentDrawerPanel::RenderContents()
 		if (bOpenCreateScene) { ImGui::OpenPopup("Create Scene"); bOpenCreateScene = false; }
 		if (bOpenCreateParticleSystem) { ImGui::OpenPopup("Create Particle System"); bOpenCreateParticleSystem = false; }
 		if (bOpenCreateLandscapeLayerInfo) { ImGui::OpenPopup("Create Landscape Layer Info"); bOpenCreateLandscapeLayerInfo = false; }
+		if (bOpenCreateNavigationFilter) { ImGui::OpenPopup("Create Navigation Query Filter"); bOpenCreateNavigationFilter = false; }
 		if (bOpenCreateMaterial) { ImGui::OpenPopup("Create Material"); bOpenCreateMaterial = false; }
 		if (bOpenCreateMaterialInstance) { ImGui::OpenPopup("Create Material Instance"); bOpenCreateMaterialInstance = false; }
 		if (bOpenCreateBlendSpace) { ImGui::OpenPopup("Create BlendSpace 1D"); bOpenCreateBlendSpace = false; }
@@ -1206,6 +1223,41 @@ void FContentDrawerPanel::RenderContents()
 			[](const fs::path& TargetPath, const FString&, FString& OutError)
 			{
 				return LandscapeLayerInfoFile::CreateNew(TargetPath, OutError);
+			});
+
+		DrawCreateAssetModal("Create Navigation Query Filter", NavQueryFilterFile::Extension,
+			CurrentPath, NewAssetName, CreateAssetErrorMessage, false,
+			SkeletalMeshCandidates, SelectedSkeletalMeshIndex,
+			[this](const fs::path& TargetPath, const FString&, FString& OutError)
+			{
+				const auto& Catalog = UAssetManager::GetNavigationQueryCatalog();
+				const auto* Areas = Catalog.GetAreas();
+				if (!Areas)
+				{
+					OutError = "Navigation Area settings are unavailable.";
+					return false;
+				}
+				FNavQueryFilterEntry Entry;
+				if (!NavigationFilterToDuplicate.empty())
+				{
+					FNavQueryFilterReference Source;
+					Source.AssetId = NavigationFilterToDuplicate;
+					const auto* Original = Catalog.Resolve(Source, OutError);
+					if (!Original)
+						return false;
+					Entry.Rules = Original->Rules;
+				}
+				do
+				{
+					Entry.Reference.AssetId = FGuid::NewGuid().ToString();
+				} while (std::any_of(Catalog.GetEntries().begin(), Catalog.GetEntries().end(),
+					[&](const auto& Asset) { return Asset.Reference.AssetId == Entry.Reference.AssetId; }));
+				if (!NavQueryFilterFile::Write(TargetPath, Entry, *Areas, false, OutError))
+					return false;
+				RefreshNavigationFilterCatalog();
+				if (OnOpenNavigationFilter)
+					OnOpenNavigationFilter(FPaths::ToUtf8(TargetPath));
+				return true;
 			});
 
 		DrawCreateAssetModal(
@@ -1815,6 +1867,19 @@ void FContentDrawerPanel::RenderContents()
 
 					if (ImGui::BeginPopupContextItem("##AssetContext"))
 					{
+						if (!bIsDirectory && NavQueryFilterFile::IsFilterPath(PathString))
+						{
+							FNavQueryFilterReference Reference;
+							Reference.AssetPath = PathString;
+							FString FilterError;
+							const auto* Filter = UAssetManager::GetNavigationQueryCatalog().Resolve(Reference, FilterError);
+							if (ImGui::MenuItem("Duplicate Navigation Query Filter...", nullptr, false, Filter != nullptr))
+							{
+								strcpy_s(NewAssetName, "NewNavigationFilter");
+								NavigationFilterToDuplicate = Filter->Reference.AssetId;
+								bOpenCreateNavigationFilter = true;
+							}
+						}
 						if (!bIsDirectory)
 						{
 							URenderAsset* ContextAsset = UAssetManager::FindLoadedAsset(PathString);
@@ -1913,6 +1978,10 @@ void FContentDrawerPanel::RenderContents()
 						else if (Path.extension() == ".scene" && OnOpenScene)
 						{
 							OnOpenScene(PathString);
+						}
+						else if (NavQueryFilterFile::IsFilterPath(PathString) && OnOpenNavigationFilter)
+						{
+							OnOpenNavigationFilter(PathString);
 						}
 
 						else if ((Path.extension() == ".levelsequence" || Path.extension() == ".sequence") && OnOpenLevelSequence)
@@ -2437,7 +2506,10 @@ void FContentDrawerPanel::TryCommitInlineRename()
 
 	const std::string_view NewNameView(RenameBuffer);
 	const bool bInvalidName = !IsValidEntryName(NewNameView);
-	const fs::path TargetPath = InlineRenameTarget.parent_path() / FPaths::FromUtf8(RenameBuffer);
+	fs::path TargetPath = InlineRenameTarget.parent_path() / FPaths::FromUtf8(RenameBuffer);
+	const bool bNavigationFilter = !bInlineRenameIsDirectory && NavQueryFilterFile::IsFilterPath(FPaths::ToUtf8(InlineRenameTarget));
+	if (bNavigationFilter && !NavQueryFilterFile::IsFilterPath(FPaths::ToUtf8(TargetPath)))
+		TargetPath += NavQueryFilterFile::Extension;
 	std::error_code ExistsError;
 	const bool bSameName = (TargetPath == InlineRenameTarget);
 	const bool bExists = !bInvalidName && !bSameName && fs::exists(TargetPath, ExistsError);
@@ -2448,6 +2520,8 @@ void FContentDrawerPanel::TryCommitInlineRename()
 		fs::rename(InlineRenameTarget, TargetPath, RenameError);
 		if (!RenameError)
 		{
+			if (bInlineRenameIsDirectory || bNavigationFilter || NavQueryFilterFile::IsFilterPath(FPaths::ToUtf8(TargetPath)))
+				RefreshNavigationFilterCatalog();
 			MeshThumbnailRenderer.InvalidateDirectoryPrefix(FPaths::ToUtf8(InlineRenameTarget));
 			if (SelectedAssetPath == InlineRenameTarget)
 			{
@@ -2520,6 +2594,8 @@ void FContentDrawerPanel::RenderAssetModals()
 			fs::remove_all(PendingItemTarget, RemoveError);
 			if (!RemoveError)
 			{
+				if (PendingItemIsDirectory || NavQueryFilterFile::IsFilterPath(FPaths::ToUtf8(PendingItemTarget)))
+					RefreshNavigationFilterCatalog();
 				MeshThumbnailRenderer.InvalidateDirectoryPrefix(FPaths::ToUtf8(PendingItemTarget));
 				if (!SelectedAssetPath.empty() && IsPathOrDescendant(SelectedAssetPath, PendingItemTarget))
 				{

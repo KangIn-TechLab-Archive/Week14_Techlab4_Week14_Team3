@@ -36,6 +36,7 @@ private:
 	static TUniquePtr<FNavMeshData> CreateNavMeshData(FNavMeshBake Bake);
 	bool InitializeFromStoredBake();
 	const FNavMeshBake* GetBake() const;
+	void SetAreaInputSignature(const FString& Signature);
 
 	void ClearNavMeshData();
 

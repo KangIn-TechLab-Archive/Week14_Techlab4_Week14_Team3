@@ -10,6 +10,7 @@ struct rcHeightfield;
 struct rcCompactHeightfield;
 struct rcContourSet;
 struct rcPolyMesh;
+namespace Navigation { class FNavAreaRegistry; }
 
 struct FNavMeshBuildDebugOverlay
 {
@@ -33,7 +34,8 @@ public:
 
 	bool HasStage(ENavMeshDrawMode Mode) const;
 	bool IsVoxelPreviewLimited() const;
-	const FNavMeshBuildDebugOverlay& GetOverlay(ENavMeshDrawMode Mode);
+	const FNavMeshBuildDebugOverlay& GetOverlay(ENavMeshDrawMode Mode,
+		const Navigation::FNavAreaRegistry* Areas, uint64 PaletteRevision);
 	TUniquePtr<FNavMeshBuildDebugData> CloneForWorld() const;
 
 private:
@@ -67,7 +69,7 @@ private:
 		uint16 LengthX;
 		uint16 Floor;
 		uint16 Region;
-		bool bWalkableAfterErosion;
+		uint8 RecastArea;
 	};
 
 	struct FContour
@@ -81,6 +83,7 @@ private:
 		int32 FirstIndex;
 		int32 VertexCount;
 		uint16 Region;
+		uint8 RecastArea;
 	};
 
 	void MarkCaptured(ENavMeshDrawMode Mode);
@@ -101,6 +104,7 @@ private:
 	bool bVoxelCaptureTruncated = false;
 
 	ENavMeshDrawMode CachedMode = ENavMeshDrawMode::FinalNavMesh;
+	uint64 CachedPaletteRevision = 0;
 	TUniquePtr<FNavMeshBuildDebugOverlay> CachedOverlay;
 };
 

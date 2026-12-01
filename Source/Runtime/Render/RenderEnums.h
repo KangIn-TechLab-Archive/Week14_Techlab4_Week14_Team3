@@ -41,4 +41,7 @@ enum class ENavMeshDrawMode : uint8_t
     Regions,
     Contours,
     PolygonMesh,
+    FinalAreaColors,
+    CompactAreas,
+    PolygonAreas,
 };

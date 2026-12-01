@@ -58,6 +58,7 @@ public:
 	TArray<FWeightmapLayerAllocationInfo> WeightmapLayerAllocations;
 	const TArray<UTexture2D*>& GetWeightmapTextures() const { return WeightmapTextures; }
 	bool HasWeightmaps() const { return bWeightmapsBuilt; }
+	bool HasSerializedLayerWeights() const { return bHasSerializedLayerWeights; }
 	
 	TArray<uint16> HeightData;
 	int32 GetNumVerts() const { return (ComponentSizeQuads + 1) * (ComponentSizeQuads + 1); }
@@ -102,4 +103,5 @@ private:
 	ULandscapeHeightfieldCollisionComponent* CollisionComponentRef = nullptr;
 	TArray<UTexture2D*> WeightmapTextures;
 	bool bWeightmapsBuilt = false;
+	bool bHasSerializedLayerWeights = false;
 };

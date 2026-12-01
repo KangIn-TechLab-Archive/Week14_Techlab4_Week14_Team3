@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core/EngineString.h"
+#include "Containers/Array.h"
 #include "Core/Types.h"
 #include "Math/Vector4.h"
 
@@ -27,8 +28,10 @@ namespace Navigation
 	{
 	public:
 		bool LoadForProject(FString& OutError);
+		static bool SaveForProject(const TArray<FNavAreaDefinition>& Areas, FString& OutError);
 
 		const FNavAreaDefinition* Find(int32 AreaId) const;
+		const auto& GetDefinitions() const { return Definitions; }
 
 	private:
 		std::array<std::optional<FNavAreaDefinition>, AreaSlotCount> Definitions;

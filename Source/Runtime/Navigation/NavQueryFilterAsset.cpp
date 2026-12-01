@@ -4,6 +4,7 @@
 #include "Asset/AssetUtils.h"
 #include "Core/Misc/Guid.h"
 #include "Core/Misc/Paths.h"
+#include "Serialization/JsonArchive.h"
 #include "json.hpp"
 
 #include <algorithm>
@@ -33,7 +34,7 @@ namespace
         FString Extension = FPaths::ToUtf8(Path.extension());
         std::transform(Extension.begin(), Extension.end(), Extension.begin(),
             [](unsigned char C) { return static_cast<char>(std::tolower(C)); });
-        return Extension == ".navfilter";
+        return Extension == NavQueryFilterFile::Extension;
     }
 
     bool SameAssetPath(const FString& A, const FString& B)
@@ -41,6 +42,29 @@ namespace
         const auto Left = FPaths::FromUtf8(A);
         const auto Right = FPaths::FromUtf8(B);
         return _wcsicmp(Left.c_str(), Right.c_str()) == 0;
+    }
+
+    bool ValidateRules(const TArray<FNavAreaFilterRule>& Rules,
+        const Navigation::FNavAreaRegistry& Areas, FString& OutError)
+    {
+        std::array<bool, Navigation::AreaSlotCount> Seen{};
+        for (const auto& Rule : Rules)
+        {
+            if (!Areas.Find(Rule.AreaId))
+                OutError = "unknown or retired AreaId " + std::to_string(Rule.AreaId);
+            else if (Seen[Rule.AreaId])
+                OutError = "duplicate AreaId " + std::to_string(Rule.AreaId);
+            else if (Rule.bOverrideTravelCost &&
+                (!std::isfinite(Rule.TravelCost) || Rule.TravelCost < 1.0f))
+                OutError = "TravelCost must be finite and >= 1";
+            else
+            {
+                Seen[Rule.AreaId] = true;
+                continue;
+            }
+            return false;
+        }
+        return true;
     }
 
     FNavQueryFilterEntry ReadNavQueryFilter(
@@ -77,7 +101,6 @@ namespace
             if (!Rows->is_array() || Rows->size() > Navigation::AreaSlotCount)
                 throw std::runtime_error("Rules must be an array of at most 63 entries");
 
-            std::array<bool, Navigation::AreaSlotCount> Seen{};
             for (const auto& Row : *Rows)
             {
                 const auto& Id = Row.at("AreaId");
@@ -89,25 +112,17 @@ namespace
 
                 FNavAreaFilterRule Rule;
                 Rule.AreaId = Id.get<int32>();
-                if (!Areas.Find(Rule.AreaId))
-                    throw std::runtime_error("unknown or retired AreaId " +
-                        std::to_string(Rule.AreaId));
-                if (Seen[Rule.AreaId])
-                    throw std::runtime_error("duplicate AreaId " +
-                        std::to_string(Rule.AreaId));
-                Seen[Rule.AreaId] = true;
-
                 Rule.bOverrideTravelCost = Row.value("bOverrideTravelCost", false);
                 Rule.bExcluded = Row.value("bExcluded", false);
-                if (Rule.bOverrideTravelCost)
-                {
-                    Rule.TravelCost = Row.at("TravelCost").get<float>();
-                    if (!std::isfinite(Rule.TravelCost) || Rule.TravelCost < 1.0f)
-                        throw std::runtime_error("TravelCost must be finite and >= 1");
-                }
+                Rule.TravelCost = Rule.bOverrideTravelCost
+                    ? Row.at("TravelCost").get<float>() : Row.value("TravelCost", 1.0f);
 
                 Entry.Rules.Add(Rule);
             }
+
+            FString RuleError;
+            if (!ValidateRules(Entry.Rules, Areas, RuleError))
+                Entry.Error = Entry.Reference.AssetPath + " - " + RuleError;
         }
         catch (const std::exception& Exception)
         {
@@ -117,6 +132,64 @@ namespace
 
         return Entry;
     }
+}
+
+bool NavQueryFilterFile::IsFilterPath(const FString& Path)
+{
+    return IsNavFilterFile(FPaths::FromUtf8(Path));
+}
+
+bool NavQueryFilterFile::Write(const fs::path& Path, const FNavQueryFilterEntry& Entry,
+    const Navigation::FNavAreaRegistry& Areas, bool bReplaceExisting, FString& OutError)
+{
+    OutError.clear();
+    FGuid AssetId;
+    if (!IsNavFilterFile(Path) || !ParseFilterGuid(Entry.Reference.AssetId, AssetId))
+    {
+        OutError = "A .navfilter path and a valid AssetId are required";
+        return false;
+    }
+    if (!ValidateRules(Entry.Rules, Areas, OutError))
+        return false;
+
+    TUniquePtr<UNavQueryFilterAsset> Asset(NewObject<UNavQueryFilterAsset>());
+    Asset->AssetId = AssetId.ToString();
+    Asset->Rules = Entry.Rules;
+    TArray<uint8> Bytes;
+    if (!FJsonArchive::SaveObjectToBytes(Asset.get(), Bytes))
+    {
+        OutError = "Could not serialize navigation query filter";
+        return false;
+    }
+    return FAssetUtils::WriteFileAtomically(Path,
+        {reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())},
+        bReplaceExisting, OutError);
+}
+
+const FNavQueryFilterEntry* FNavQueryFilterCatalog::FindByPath(const FString& Path) const
+{
+    const FString Key = FAssetUtils::GetAssetKey(Path);
+    if (!Key.empty())
+        for (const auto& Entry : Entries)
+            if (SameAssetPath(Entry.Reference.AssetPath, Key))
+                return &Entry;
+    return nullptr;
+}
+
+const FNavQueryFilterEntry* FNavQueryFilterCatalog::FindUniqueById(const FString& AssetId) const
+{
+    if (AssetId.empty())
+        return nullptr;
+    const FNavQueryFilterEntry* Match = nullptr;
+    for (const auto& Entry : Entries)
+    {
+        if (Entry.Reference.AssetId != AssetId)
+            continue;
+        if (Match)
+            return nullptr;
+        Match = &Entry;
+    }
+    return Match;
 }
 
 bool FNavQueryFilterCatalog::Reload(FString& OutError)
@@ -160,6 +233,21 @@ bool FNavQueryFilterCatalog::Reload(FString& OutError)
         OutError = FPaths::ToUtf8(Root) + " - " + Error.message();
         return false;
     }
+
+    std::sort(NewEntries.begin(), NewEntries.end(), [](const auto& A, const auto& B)
+    {
+        return A.Reference.AssetPath < B.Reference.AssetPath;
+    });
+    bool bBakeInputsChanged = Revision == 0;
+    for (int32 Id = 0; !bBakeInputsChanged && Id < Navigation::AreaSlotCount; ++Id)
+    {
+        const auto* Previous = Areas.Find(Id);
+        const auto* Current = NewAreas.Find(Id);
+        bBakeInputsChanged = (Previous == nullptr) != (Current == nullptr) ||
+            (Previous && Current && Previous->bBakeExcluded != Current->bBakeExcluded);
+    }
+    if (bBakeInputsChanged)
+        ++BakeInputRevision;
 
     Areas = std::move(NewAreas);
     Entries = std::move(NewEntries);

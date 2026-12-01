@@ -21,11 +21,13 @@ struct FNavMeshBake
 	FNavBuildSettings Settings;
 	FNavAgentProperties Agent;
 	TArray<TArray<uint8>> Tiles;
+	FString AreaInputSignature;
 };
 
 struct FNavMeshDebugGeometry
 {
 	TArray<FVector> FaceVertices;
+	TArray<uint8> FaceAreas;
 	TArray<FVector> BoundaryVertices;
 	std::array<uint64, 64> AreaPolygonCounts{};
 };
@@ -118,6 +120,8 @@ public:
 	bool BuildNavigationForPreset(UWorld& World, const FGuid& PresetId, bool bCaptureBuildDebug = false);
 
 	void RestoreNavigation(const UWorld& World);
+	void MarkBakeInputsDirty() { bBakeInputsDirty = true; }
+	void RefreshBakeInputs(const UWorld& World);
 	void CopyBuildDebugFrom(const FNavigationSystem& Source);
 	void UnregisterNavData(const AActor* Actor);
 	void ResetNavigation();
@@ -169,11 +173,13 @@ private:
 	const FEntry* FindEntry(const FGuid& Id) const;
 	FEntry& GetOrAddEntry(const FGuid& Id);
 	void RegisterNavData(ARecastNavMesh& Actor);
-	void InvalidatePreset(UWorld& World, const FGuid& Id, ENavBuildState State);
+	void InvalidatePreset(const UWorld& World, const FGuid& Id, ENavBuildState State);
 	bool BuildPresets(UWorld& World, const TArray<FGuid>& PresetIds, FGuid CaptureId);
 
 	FNavWorldSettings Settings;
 	bool bHasSettings = false;
+	bool bBakeInputsDirty = false;
+	uint64 CheckedBakeInputRevision = 0;
 	TArray<FEntry> Entries;
 	uint64 LevelGeneration = 1;
 	uint64 RegistryRevision = 1;

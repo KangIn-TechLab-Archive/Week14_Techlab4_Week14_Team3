@@ -21,7 +21,8 @@
 
 namespace
 {
-	constexpr int32 CurrentNavMeshDataVersion = 3;
+	constexpr int32 PresetNavMeshDataVersion = 3;
+	constexpr int32 CurrentNavMeshDataVersion = 4;
 	constexpr int32 MaxBakedTiles = 1 << DT_TILE_BITS;
 	constexpr size_t MaxTileBytes = (std::numeric_limits<int32>::max)() / 2;
 
@@ -242,7 +243,7 @@ namespace
 			Agent.WalkbleFloorAngle >= 0.0f && Agent.WalkbleFloorAngle < 90.0f;
 	}
 
-	bool SerializeBake(FStructuredArchive::FRecord Record, FNavMeshBake& Bake)
+	bool SerializeBake(FStructuredArchive::FRecord Record, FNavMeshBake& Bake, int32 Version)
 	{
 		const bool bLoading = Record.GetUnderlyingArchive().IsLoading();
 		auto& Settings = Bake.Settings;
@@ -271,6 +272,11 @@ namespace
 		{
 			return false;
 		}
+
+		if (Version >= CurrentNavMeshDataVersion &&
+			(!Field("AreaInputSignature", Bake.AreaInputSignature) || Bake.AreaInputSignature.size() != 16 ||
+			 Bake.AreaInputSignature.find_first_not_of("0123456789ABCDEF") != FString::npos))
+			return false;
 
 		int32 Count = bLoading ? 0 : Bake.Tiles.Num();
 		auto Tiles = Record.EnterArray("Tiles", Count);
@@ -316,6 +322,7 @@ namespace
 
 			for (int TriIndex = 0; TriIndex < Detail.triCount; ++TriIndex)
 			{
+				Out.FaceAreas.Add(Poly.getArea());
 				const unsigned char* Tri = Tile.detailTris + 4 * (Detail.triBase + TriIndex);
 				const float* Positions[3];
 
@@ -405,7 +412,8 @@ void ARecastNavMesh::Serialize(FStructuredArchive::FRecord Record)
 	const bool bWrite = !bLoading && RecastNavMeshImpl &&
 		!RecastNavMeshImpl->Bake.Tiles.IsEmpty();
 
-	int32 Version = bWrite ? CurrentNavMeshDataVersion : 0;
+	int32 Version = bWrite ? (RecastNavMeshImpl->Bake.AreaInputSignature.empty()
+		? PresetNavMeshDataVersion : CurrentNavMeshDataVersion) : 0;
 	if (auto Field = Record.TryEnterField("NavMeshDataVersion", bWrite))
 		Field.GetValue() << Version;
 
@@ -420,7 +428,7 @@ void ARecastNavMesh::Serialize(FStructuredArchive::FRecord Record)
 	if (Version == 0)
 		return;
 
-	if (Version >= CurrentNavMeshDataVersion)
+	if (Version >= PresetNavMeshDataVersion)
 	{
 		FString IdString = bLoading ? FString{} : PresetId.ToString();
 		auto IdField = Record.TryEnterField("NavMeshPresetId", bWrite);
@@ -433,7 +441,7 @@ void ARecastNavMesh::Serialize(FStructuredArchive::FRecord Record)
 		}
 	}
 
-	if (Version != 2 && Version != CurrentNavMeshDataVersion)
+	if (Version != 2 && Version != PresetNavMeshDataVersion && Version != CurrentNavMeshDataVersion)
 	{
 		KRS_LOG(Warning, "Navigation: bake version {} on {} requires a rebuild",
 			Version, GetName());
@@ -449,12 +457,12 @@ void ARecastNavMesh::Serialize(FStructuredArchive::FRecord Record)
 
 	if (!bLoading)
 	{
-		SerializeBake(Payload.GetValue().EnterRecord(), RecastNavMeshImpl->Bake);
+		SerializeBake(Payload.GetValue().EnterRecord(), RecastNavMeshImpl->Bake, Version);
 		return;
 	}
 
 	auto Data = MakeUnique<FNavMeshData>();
-	if (!SerializeBake(Payload.GetValue().EnterRecord(), Data->Bake))
+	if (!SerializeBake(Payload.GetValue().EnterRecord(), Data->Bake, Version))
 	{
 		KRS_LOG(Warning, "Navigation: invalid tiled bake on {}", GetName());
 		return;
@@ -603,6 +611,12 @@ bool ARecastNavMesh::InitializeFromStoredBake()
 const FNavMeshBake* ARecastNavMesh::GetBake() const
 {
 	return RecastNavMeshImpl ? &RecastNavMeshImpl->Bake : nullptr;
+}
+
+void ARecastNavMesh::SetAreaInputSignature(const FString& Signature)
+{
+	if (RecastNavMeshImpl)
+		RecastNavMeshImpl->Bake.AreaInputSignature = Signature;
 }
 
 void ARecastNavMesh::ClearNavMeshData()

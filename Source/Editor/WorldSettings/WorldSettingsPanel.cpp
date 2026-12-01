@@ -8,8 +8,11 @@
 #include "GameFramework/GameHUD.h"
 #include "UObject/UObjectHash.h"
 #include "Editor/EditorUI/EditorStyle.h"
+#include "Editor/NavigationEditor/NavigationEditorWidgets.h"
+#include "Asset/AssetManager.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cctype>
 #include <cstdio>
 
@@ -125,6 +128,7 @@ void FWorldSettingsPanel::SetWorld(UWorld* InWorld)
 void FWorldSettingsPanel::DrawNavigationSettings()
 {
 	auto& Navigation = World->GetNavigationSystem();
+	DrawNavigationAreas();
 	const auto& Settings = Navigation.GetSettings();
 	const auto* Default = Navigation.FindPreset(Settings.DefaultPresetId);
 	if (ImGui::BeginCombo("Default Agent", Default ? Default->Name.c_str() : "None"))
@@ -213,6 +217,7 @@ void FWorldSettingsPanel::DrawNavigationSettings()
 	ImGui::InputText("Name", DraftName, sizeof(DraftName));
 	ImGui::Checkbox("Enabled", &DraftPreset.bEnabled);
 	ImGui::ColorEdit4("Debug Color", &DraftPreset.DebugColor.X);
+	NavigationEditorWidgets::DrawFilterPicker("Default Query Filter", DraftPreset.DefaultQueryFilter);
 	ImGui::DragFloat("Radius (m)", &DraftPreset.Agent.AgentRadius, 0.01f);
 	ImGui::DragFloat("Height (m)", &DraftPreset.Agent.AgentHeight, 0.01f);
 	ImGui::DragFloat("Max Step (m)", &DraftPreset.Agent.MaxStepHeight, 0.01f);
@@ -233,6 +238,113 @@ void FWorldSettingsPanel::DrawNavigationSettings()
 		ImGui::TextWrapped("Enter a unique name and dimensions that fit the selected voxel sizes.");
 	if (ImGui::SmallButton("Copy Preset GUID"))
 		ImGui::SetClipboardText(Preset->Id.ToString().c_str());
+}
+
+void FWorldSettingsPanel::DrawNavigationAreas()
+{
+	if (!ImGui::TreeNode("Areas"))
+		return;
+	ImGui::TextDisabled("Project-wide navigation areas");
+	const auto& Catalog = UAssetManager::GetNavigationQueryCatalog();
+	const auto* Areas = Catalog.GetAreas();
+	const auto ResetDraft = [&]
+	{
+		AreaDraft.Reset();
+		if (Areas)
+			for (const auto& Area : Areas->GetDefinitions())
+				if (Area)
+					AreaDraft.Add(*Area);
+		AreaDraftRevision = Catalog.GetRevision();
+		bAreaDraftDirty = false;
+		AreaError.clear();
+	};
+	if (!bAreaDraftDirty && AreaDraftRevision != Catalog.GetRevision())
+		ResetDraft();
+
+	int32 NextId = 1;
+	for (const auto& Area : AreaDraft)
+		NextId = (std::max)(NextId, Area.Id + 1);
+	ImGui::BeginDisabled(!Areas || NextId > Navigation::MaxCustomAreaId);
+	if (ImGui::Button("Add Area"))
+	{
+		auto& Area = AreaDraft.AddDefaulted_GetRef();
+		Area.Id = NextId;
+		Area.Name = std::format("Area {}", NextId);
+		bAreaDraftDirty = true;
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!bAreaDraftDirty);
+	if (ImGui::Button("Apply Areas") && Navigation::FNavAreaRegistry::SaveForProject(AreaDraft, AreaError))
+	{
+		if (UAssetManager::ReloadNavigationQueryAssets(AreaError))
+		{
+			ResetDraft();
+			World->GetNavigationSystem().RefreshBakeInputs(*World);
+		}
+		else
+		{
+			AreaError = "Settings were saved. Could not reload: " + AreaError;
+		}
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("Revert Area Changes"))
+		ResetDraft();
+	ImGui::EndDisabled();
+	if (!Areas)
+		ImGui::TextWrapped("Navigation area settings are unavailable. See the Output Log.");
+	if (!AreaError.empty())
+		ImGui::TextWrapped("%s", AreaError.c_str());
+
+	if (ImGui::BeginTable("AreaDefinitions", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH))
+	{
+		ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed);
+		ImGui::TableSetupColumn("Name");
+		ImGui::TableSetupColumn("Default Cost");
+		ImGui::TableSetupColumn("Color");
+		ImGui::TableSetupColumn("Bake Excluded");
+		ImGui::TableSetupColumn("Status");
+		ImGui::TableHeadersRow();
+		for (auto& Area : AreaDraft)
+		{
+			ImGui::PushID(Area.Id);
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::Text("%d", Area.Id);
+			ImGui::TableNextColumn();
+			ImGui::BeginDisabled(Area.bRetired);
+			char Name[256]{};
+			std::snprintf(Name, sizeof(Name), "%s", Area.Name.c_str());
+			ImGui::SetNextItemWidth(-FLT_MIN);
+			if (ImGui::InputText("##Name", Name, sizeof(Name)))
+			{
+				Area.Name = Name;
+				bAreaDraftDirty = true;
+			}
+			ImGui::TableNextColumn();
+			ImGui::SetNextItemWidth(-FLT_MIN);
+			bAreaDraftDirty |= ImGui::DragFloat("##Cost", &Area.DefaultTravelCost, 0.05f, 1.0f, FLT_MAX, "%.2f",
+				ImGuiSliderFlags_AlwaysClamp);
+			ImGui::TableNextColumn();
+			bAreaDraftDirty |= ImGui::ColorEdit4("##Color", Area.DebugColor.V, ImGuiColorEditFlags_NoInputs);
+			ImGui::TableNextColumn();
+			ImGui::BeginDisabled(Area.Id == Navigation::DefaultAreaId);
+			bAreaDraftDirty |= ImGui::Checkbox("##BakeExcluded", &Area.bBakeExcluded);
+			ImGui::EndDisabled();
+			ImGui::EndDisabled();
+			ImGui::TableNextColumn();
+			if (Area.bRetired)
+				ImGui::TextDisabled("Retired");
+			else if (Area.Id != Navigation::DefaultAreaId && ImGui::SmallButton("Retire"))
+			{
+				Area.bRetired = true;
+				bAreaDraftDirty = true;
+			}
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+	ImGui::TreePop();
 }
 
 void FWorldSettingsPanel::Tick(float /*DeltaTime*/)

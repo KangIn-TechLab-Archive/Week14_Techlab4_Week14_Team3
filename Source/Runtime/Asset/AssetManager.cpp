@@ -955,6 +955,11 @@ const FNavQueryFilterCatalog& UAssetManager::GetNavigationQueryCatalog()
 	return Get().NavigationQueryCatalog;
 }
 
+void UAssetManager::NotifyLandscapeNavigationMappingChanged()
+{
+	Get().NavigationQueryCatalog.NotifyLayerNavigationChanged();
+}
+
 UMaterialInterface* UAssetManager::LoadMaterialAsset(const FString& AssetPath)
 {
 	if (AssetPath.empty())

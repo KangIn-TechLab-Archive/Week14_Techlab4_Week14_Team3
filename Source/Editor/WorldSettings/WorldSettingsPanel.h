@@ -22,6 +22,7 @@ public:
 
 private:
 	void DrawNavigationSettings();
+	void DrawNavigationAreas();
 
 	UWorld* World = nullptr;
 	bool bFocused = false;
@@ -31,4 +32,8 @@ private:
 	FNavAgentPreset DraftPreset;
 	uint64 DraftRevision = 0;
 	char DraftName[256]{};
+	TArray<Navigation::FNavAreaDefinition> AreaDraft;
+	uint64 AreaDraftRevision = 0;
+	bool bAreaDraftDirty = false;
+	FString AreaError;
 };

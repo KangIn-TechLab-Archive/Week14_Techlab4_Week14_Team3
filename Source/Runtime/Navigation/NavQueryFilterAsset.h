@@ -6,6 +6,8 @@
 #include "Navigation/NavAreaDefinition.h"
 #include "UObject/Object.h"
 
+#include <filesystem>
+
 #include "NavQueryFilterAsset.generated.h"
 
 USTRUCT()
@@ -75,6 +77,15 @@ struct FNavQueryFilterEntry
     FString Error;
 };
 
+namespace NavQueryFilterFile
+{
+    inline constexpr const char* Extension = ".navfilter";
+
+    bool IsFilterPath(const FString& Path);
+    bool Write(const std::filesystem::path& Path, const FNavQueryFilterEntry& Entry,
+        const Navigation::FNavAreaRegistry& Areas, bool bReplaceExisting, FString& OutError);
+}
+
 class FNavQueryFilterCatalog
 {
 public:
@@ -83,15 +94,22 @@ public:
     const FNavQueryFilterEntry* Resolve(
         const FNavQueryFilterReference& Reference, FString& OutError) const;
 
+    const FNavQueryFilterEntry* FindByPath(const FString& Path) const;
+    const FNavQueryFilterEntry* FindUniqueById(const FString& AssetId) const;
+    const TArray<FNavQueryFilterEntry>& GetEntries() const { return Entries; }
+
     const Navigation::FNavAreaRegistry* GetAreas() const
     {
         return Revision != 0 ? &Areas : nullptr;
     }
 
     uint64 GetRevision() const { return Revision; }
+    uint64 GetBakeInputRevision() const { return BakeInputRevision; }
+    void NotifyLayerNavigationChanged() { ++BakeInputRevision; }
 
 private:
     Navigation::FNavAreaRegistry Areas;
     TArray<FNavQueryFilterEntry> Entries;
     uint64 Revision = 0;
+    uint64 BakeInputRevision = 0;
 };

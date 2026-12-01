@@ -5,6 +5,7 @@
 #include "Editor/Viewports/ViewportToolbarWidgets.h"
 #include "Components/SkinnedMeshComponent.h"
 #include "Components/PathFollowingComponent.h"
+#include "Asset/AssetManager.h"
 #include "Editor/KurisuEd/Editor.h"
 #include "Core/StatOverlay.h"
 #include "Engine/World.h"
@@ -165,7 +166,7 @@ void FViewportsPanel::DrawShowMenu()
 
         const auto HasMode = [Capture](ENavMeshDrawMode Mode)
             {
-                return Mode == ENavMeshDrawMode::FinalNavMesh ||
+                return Mode == ENavMeshDrawMode::FinalNavMesh || Mode == ENavMeshDrawMode::FinalAreaColors ||
                     (Capture && Capture->HasStage(Mode));
             };
 
@@ -181,12 +182,15 @@ void FViewportsPanel::DrawShowMenu()
 
         constexpr FModeItem Items[] = {
             { "Final NavMesh", ENavMeshDrawMode::FinalNavMesh },
+            { "Final NavMesh by Area", ENavMeshDrawMode::FinalAreaColors },
             { "Rasterized Voxels", ENavMeshDrawMode::RasterizedVoxels },
             { "Walkability Filter", ENavMeshDrawMode::WalkabilityFilter },
             { "Agent Radius Erosion", ENavMeshDrawMode::AgentRadiusErosion },
             { "Regions", ENavMeshDrawMode::Regions },
+            { "Compact Spans by Area", ENavMeshDrawMode::CompactAreas },
             { "Contours", ENavMeshDrawMode::Contours },
             { "Polygon Mesh", ENavMeshDrawMode::PolygonMesh },
+            { "Polygon Mesh by Area", ENavMeshDrawMode::PolygonAreas },
         };
 
         for (const FModeItem& Item : Items)
@@ -195,6 +199,27 @@ void FViewportsPanel::DrawShowMenu()
             if (IconMenuItem(nullptr, Item.Label, ActiveMode == Item.Mode, EIndicator::Radio))
                 Settings.NavigationDrawMode = Item.Mode;
             ImGui::EndDisabled();
+        }
+
+        const ENavMeshDrawMode SelectedMode = Settings.NavigationDrawMode;
+        if (HasMode(SelectedMode) && (SelectedMode == ENavMeshDrawMode::FinalAreaColors ||
+            SelectedMode == ENavMeshDrawMode::CompactAreas || SelectedMode == ENavMeshDrawMode::PolygonAreas))
+        {
+            if (const auto* Areas = UAssetManager::GetNavigationQueryCatalog().GetAreas())
+            {
+                ImGui::Separator();
+                for (const auto& Area : Areas->GetDefinitions())
+                {
+                    if (!Area || Area->bRetired)
+                        continue;
+                    ImGui::PushID(Area->Id);
+                    const auto& Color = Area->DebugColor;
+                    ImGui::ColorButton("##AreaLegend", ImVec4(Color.X, Color.Y, Color.Z, Color.W), ImGuiColorEditFlags_NoTooltip);
+                    ImGui::SameLine();
+                    ImGui::Text("%d  %s", Area->Id, Area->Name.c_str());
+                    ImGui::PopID();
+                }
+            }
         }
 
         if (!Capture)

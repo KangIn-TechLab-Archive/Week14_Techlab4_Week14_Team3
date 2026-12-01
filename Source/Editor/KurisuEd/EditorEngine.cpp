@@ -407,6 +407,7 @@ void UEditorEngine::InitPanels()
 
 	// StaticMesh / SkeletalMesh Viewer 열기
 	ContentDrawerPanel->SetOpenMeshCallback([this](const FString& Path) { EditorManager->OpenEditor(Path); });
+	ContentDrawerPanel->SetOpenNavigationFilterCallback([this](const FString& Path) { EditorManager->OpenEditor(Path); });
 
 	// .scene 더블클릭 → 레벨 에디터에 그 씬을 연다
 	ContentDrawerPanel->SetOpenSceneCallback([this](const FString& Path) { OpenSceneFromPath(Path); });

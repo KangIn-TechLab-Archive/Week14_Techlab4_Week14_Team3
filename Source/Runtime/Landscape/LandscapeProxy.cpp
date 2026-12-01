@@ -327,9 +327,9 @@ void ALandscapeProxy::Serialize(FStructuredArchive::FRecord Record)
 		EnsureCDLODComponent();
 		UnregisterAllComponents();
 		RebuildComponentReferences();
-		// 가중치가 하나도 저장되지 않은 옛 씬이면 예전처럼 로드할 때 한 번 굽는다
+		// Only pre-weightmap scenes auto-bake. An explicitly empty array is painted data.
 		bBakeSplatPending = std::all_of(LandscapeComponents.begin(), LandscapeComponents.end(),
-			[](const ULandscapeComponent* Component) { return !Component || Component->LayerWeights.IsEmpty(); });
+			[](const ULandscapeComponent* Component) { return !Component || !Component->HasSerializedLayerWeights(); });
 		RegisterAllComponents();
 	}
 }

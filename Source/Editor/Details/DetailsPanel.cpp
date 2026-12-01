@@ -21,6 +21,7 @@
 #include "Components/PointLightComponent.h"
 #include "Components/AmbientLightComponent.h"
 #include "Components/PathFollowingComponent.h"
+#include "Editor/NavigationEditor/NavigationEditorWidgets.h"
 #include "Engine/World.h"
 
 #include "Components/RotatingMovementComponent.h"
@@ -137,10 +138,15 @@ namespace
 		ImGui::Text("Resolved Agent Preset   %s", Resolved ? Resolved->Name.c_str() : "None");
 		if (Resolution.Status != ENavPathStatus::Success)
 			ImGui::TextDisabled("%s", GetNavPathStatusName(Resolution.Status));
-		const auto& Filter = Settings.DefaultQueryFilter;
-		const char* FilterLabel = Filter.IsEmpty() ? "Inherit"
-			: !Filter.AssetPath.empty() ? Filter.AssetPath.c_str() : Filter.AssetId.c_str();
-		ImGui::TextDisabled("Query Filter   %s", FilterLabel);
+		bChanged |= NavigationEditorWidgets::DrawFilterPicker("Query Filter", Settings.DefaultQueryFilter);
+		if (Navigation && Resolved)
+		{
+			FNavResolvedQueryFilter Filter;
+			if (Navigation->ResolveQueryFilter(Resolved->Id, {}, Settings.DefaultQueryFilter, Filter))
+				ImGui::TextDisabled("Effective Filter   %s", Filter.EffectiveFilter.c_str());
+			else if (Settings.DefaultQueryFilter.IsEmpty())
+				ImGui::TextWrapped("%s", Filter.Error.c_str());
+		}
 		return bChanged;
 	}
 
