@@ -1,0 +1,16 @@
+{
+    "Class": "ULandscapeLayerInfoObject",
+    "Object": {
+        "Properties": {
+            "LayerName": "Ground",
+            "LayerUsageDebugColor": {
+                "A": 1.0,
+                "B": 0.25,
+                "G": 0.4,
+                "R": 0.55
+            },
+            "bNoWeightBlend": false
+        }
+    },
+    "Version": 1
+}

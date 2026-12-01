@@ -1,0 +1,16 @@
+{
+    "Class": "ULandscapeLayerInfoObject",
+    "Object": {
+        "Properties": {
+            "LayerName": "Paving",
+            "LayerUsageDebugColor": {
+                "A": 1.0,
+                "B": 0.62,
+                "G": 0.6,
+                "R": 0.6
+            },
+            "bNoWeightBlend": false
+        }
+    },
+    "Version": 1
+}
