@@ -34,6 +34,8 @@ struct FNavFollowerSettings
 	float AgentRadius = 0.50f;
 	UPROPERTY(EditAnywhere)
 	float AgentHeight = 2.00f;
+	UPROPERTY(EditAnywhere)
+	FNavQueryFilterReference DefaultQueryFilter;
 };
 
 enum class ENavMoveState : uint8
@@ -43,6 +45,12 @@ enum class ENavMoveState : uint8
 	Reached,
 	Blocked,
 	Cancelled,
+};
+
+struct FNavMoveRequest
+{
+	FVector Goal = FVector::ZeroVector;
+	FNavQueryFilterSelection FilterSelection;
 };
 
 struct FPathMoveIntent
@@ -59,6 +67,7 @@ class UPathFollowingComponent : public UActorComponent
 
 public:
 	ENavPathStatus RequestMoveTo(const FVector& Goal);
+	ENavPathStatus RequestMoveTo(const FNavMoveRequest& Request);
 	void CancelMove();
 
 	ENavMoveState GetMoveState() const { return MoveState; }
@@ -88,7 +97,11 @@ private:
 	{
 		TArray<FVector> Corners;
 		FVector ProjectedGoal = FVector::ZeroVector;
-		FVector RequestedGoal = FVector::ZeroVector;
+		FNavMoveRequest Request;
+		FNavQueryFilterReference ComponentFilterAtLastCheck;
+		uint64 ExcludedAreaMask = 0;
+		uint64 QueryAssetRevision = 0;
+		uint64 NavRegistryRevision = 0;
 		int32 NextCornerIndex = 0;
 		FNavDataHandle NavData;
 		FNavAgentSelection Selection;

@@ -3,6 +3,7 @@
 #include "Containers/Array.h"
 #include "Core/Misc/Guid.h"
 #include "Math/Vector4.h"
+#include "Navigation/NavQueryFilterAsset.h"
 
 struct FNavAgentProperties
 {
@@ -38,6 +39,7 @@ struct FNavAgentPreset
 	FVector4 DebugColor{0.10f, 0.85f, 0.28f, 1.0f};
 	FNavAgentProperties Agent;
 	FNavBuildSettings Settings;
+	FNavQueryFilterReference DefaultQueryFilter;
 };
 
 struct FNavWorldSettings

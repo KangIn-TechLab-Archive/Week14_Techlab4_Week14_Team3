@@ -137,7 +137,10 @@ namespace
 		ImGui::Text("Resolved Agent Preset   %s", Resolved ? Resolved->Name.c_str() : "None");
 		if (Resolution.Status != ENavPathStatus::Success)
 			ImGui::TextDisabled("%s", GetNavPathStatusName(Resolution.Status));
-		ImGui::TextDisabled("Query Filter   Default");
+		const auto& Filter = Settings.DefaultQueryFilter;
+		const char* FilterLabel = Filter.IsEmpty() ? "Inherit"
+			: !Filter.AssetPath.empty() ? Filter.AssetPath.c_str() : Filter.AssetId.c_str();
+		ImGui::TextDisabled("Query Filter   %s", FilterLabel);
 		return bChanged;
 	}
 

@@ -122,11 +122,17 @@ FNavDataResolution UPathFollowingComponent::GetResolvedNavData() const
 	}
 	return CachedResolution;
 }
-
 ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 {
-	// A replan can pass the active path's goal. Keep it before CancelMove clears the path.
-	const FVector RequestedGoal = Goal;
+	FNavMoveRequest Request;
+	Request.Goal = Goal;
+	return RequestMoveTo(Request);
+}
+
+ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FNavMoveRequest& Request)
+{
+	// Request can refer to ActivePath, which CancelMove clears.
+	const FNavMoveRequest Requested = Request;
 	CancelMove();
 
 	UWorld* World = GetWorld();
@@ -145,10 +151,13 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 	if (!Feet)
 		return ENavPathStatus::InvalidAgent;
 
-	FNavigationSystem& Navigation = World->GetNavigationSystem();
-	const FPathFindingQuery Query{ *Feet, RequestedGoal, Selection };
-	FPathFindingResult Result = Navigation.FindPath(Query);
+	auto& System = World->GetNavigationSystem();
+	const FPathFindingQuery Query{
+		*Feet, Requested.Goal, Selection,
+		Requested.FilterSelection, Navigation.DefaultQueryFilter
+	};
 
+	FPathFindingResult Result = System.FindPath(Query);
 	if (Result.Status == ENavPathStatus::Success &&
 		(!Result.ProjectedGoal || Result.Corners.IsEmpty()))
 	{
@@ -157,7 +166,7 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 
 	const uint64 RequestId =
 		Result.Status == ENavPathStatus::Success ? ++LastRequestId : 0;
-	Navigation.SetPathDebugData({ Query, Result, GetUUID(), RequestId });
+	System.SetPathDebugData({ Query, Result, GetUUID(), RequestId });
 	if (Result.Status != ENavPathStatus::Success)
 		return Result.Status;
 
@@ -167,13 +176,17 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FVector& Goal)
 	Path.NavData = Result.NavData;
 	Path.Selection = Selection;
 	Path.CollisionAgent = Collision;
-	Path.RequestedGoal = RequestedGoal;
+	Path.Request = Requested;
+	Path.ComponentFilterAtLastCheck = Query.ComponentDefaultFilter;
+	Path.ExcludedAreaMask = Result.ExcludedAreaMask;
+	Path.QueryAssetRevision = System.GetQueryAssetRevision();
+	Path.NavRegistryRevision = System.GetRegistryRevision();
 	Path.RequestId = RequestId;
 	Path.AdvanceReachedCorners(*Feet);
 	Path.ProgressReferenceDistance =
 		HorizontalOffset(*Feet, Path.GetCurrentTarget()).Size();
 	MoveState = ENavMoveState::Following;
-	
+
 	return ENavPathStatus::Success;
 }
 
@@ -193,11 +206,38 @@ std::optional<FPathMoveIntent> UPathFollowingComponent::PrepareMove(
 	if (!Movement.IsMovingOnGround())
 		return std::nullopt;
 
+	const auto& System = World->GetNavigationSystem();
 	const auto Collision = Movement.GetNavigationAgentProperties();
-	if (!World->GetNavigationSystem().IsNavDataCurrent(ActivePath->NavData) ||
-		ActivePath->CollisionAgent != Collision || ActivePath->Selection != GetAgentSelection(Collision))
+	const auto Selection = GetAgentSelection(Collision);
+
+	bool bReplan = !System.IsNavDataCurrent(ActivePath->NavData) ||
+		ActivePath->CollisionAgent != Collision ||
+		ActivePath->Selection != Selection;
+
+	if (!bReplan &&
+		(ActivePath->QueryAssetRevision != System.GetQueryAssetRevision() ||
+			ActivePath->NavRegistryRevision != System.GetRegistryRevision() ||
+			ActivePath->ComponentFilterAtLastCheck != Navigation.DefaultQueryFilter))
 	{
-		if (RequestMoveTo(ActivePath->RequestedGoal) != ENavPathStatus::Success)
+		FNavResolvedQueryFilter Policy;
+		const bool bValid = System.ResolveQueryFilter(
+			ActivePath->NavData.PresetId, ActivePath->Request.FilterSelection,
+			Navigation.DefaultQueryFilter, Policy);
+
+		bReplan = !bValid || Policy.ExcludedAreaMask != ActivePath->ExcludedAreaMask;
+
+		if (!bReplan)
+		{
+			ActivePath->QueryAssetRevision = System.GetQueryAssetRevision();
+			ActivePath->NavRegistryRevision = System.GetRegistryRevision();
+			ActivePath->ComponentFilterAtLastCheck = Navigation.DefaultQueryFilter;
+		}
+	}
+
+	if (bReplan)
+	{
+		const FNavMoveRequest Retry = ActivePath->Request;
+		if (RequestMoveTo(Retry) != ENavPathStatus::Success)
 			return std::nullopt;
 	}
 

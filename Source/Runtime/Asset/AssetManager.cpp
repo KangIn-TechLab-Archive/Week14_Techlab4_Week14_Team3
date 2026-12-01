@@ -195,6 +195,10 @@ void UAssetManager::Init(const FAssetLoadProgress& OnProgress)
 	Get().CreateBillboardMaterial();
 	Get().CreateParticleMaterial();
 	Get().CreateEditorArrowMaterial();
+
+	FString NavQueryError;
+	if (!ReloadNavigationQueryAssets(NavQueryError))
+		KRS_LOG(Warning, "Navigation query assets: {}", NavQueryError);
 }
 
 void UAssetManager::ScanAssets(const fs::path& AssetRoot, const FAssetLoadProgress& OnProgress, const FString& KeyPrefix)
@@ -572,6 +576,7 @@ void UAssetManager::Shutdown()
 		delete Pair.second;
 	}
 	Get().ParticleSystemMap.Empty();
+	Get().NavigationQueryCatalog = FNavQueryFilterCatalog{};
 }
 
 
@@ -938,6 +943,16 @@ void UAssetManager::RegisterMaterialAsset(const FString& AssetPath, UMaterialInt
 	{
 		Get().AssetPathMap.Add(Key, ResolvedFile);
 	}
+}
+
+bool UAssetManager::ReloadNavigationQueryAssets(FString& OutError)
+{
+	return Get().NavigationQueryCatalog.Reload(OutError);
+}
+
+const FNavQueryFilterCatalog& UAssetManager::GetNavigationQueryCatalog()
+{
+	return Get().NavigationQueryCatalog;
 }
 
 UMaterialInterface* UAssetManager::LoadMaterialAsset(const FString& AssetPath)

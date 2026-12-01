@@ -4,6 +4,7 @@
 #include "UObject/Property.h"
 #include "Render/Renderer.h"
 #include "Asset/LOD/StaticMeshLODGenerator.h"
+#include "Navigation/NavQueryFilterAsset.h"
 
 #include <filesystem>
 #include <functional>
@@ -102,6 +103,8 @@ public:
 	static UMaterialInterface* LoadMaterialAsset(const FString& AssetPath);
 	static bool SaveMaterialAsset(const FString& AssetPath, const UMaterialInterface& Material);
 	static void RegisterMaterialAsset(const FString& AssetPath, UMaterialInterface* Material);
+	static bool ReloadNavigationQueryAssets(FString& OutError);
+	static const FNavQueryFilterCatalog& GetNavigationQueryCatalog();
 
 	// 원본 좌표축이 엔진과 다른 메시를 로드 후 돌린다 (정점·법선·AABB·삼각형 BVH·GPU 정점 버퍼를 다시 만든다).
 	// Rotate는 회전(길이·손잡이 보존)이어야 한다.
@@ -136,4 +139,6 @@ private:
 	TMap<FString, TUniquePtr<FShader>> ShaderMap;	// KEY: FILE NAME
 
 	//TMap<FString, UTexture2D*> TextureMap;
+
+	FNavQueryFilterCatalog NavigationQueryCatalog;
 };

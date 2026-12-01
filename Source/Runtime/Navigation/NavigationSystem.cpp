@@ -20,6 +20,7 @@
 #include "Math/IntPoint.h"
 #include "Render/Mesh.h"
 #include "Serialization/StructuredArchiveSlots.h"
+#include "Asset/AssetManager.h"
 
 #include <DetourAlloc.h>
 #include <DetourCommon.h>
@@ -1300,6 +1301,31 @@ namespace
 		return ENavTileBuildResult::Built;
 	}
 
+	constexpr unsigned short NavWalkableFlag = 0x0001;
+
+	class FKurisuNavQueryFilter final : public dtQueryFilter
+	{
+	public:
+		explicit FKurisuNavQueryFilter(const FNavResolvedQueryFilter& Policy)
+			: ExcludedAreaMask(Policy.ExcludedAreaMask)
+		{
+			static_assert(DT_MAX_AREAS == 64);
+			setIncludeFlags(NavWalkableFlag);
+			for (int32 Id = 0; Id < DT_MAX_AREAS; ++Id)
+				setAreaCost(Id, Policy.AreaCosts[Id]);
+		}
+
+		bool passFilter(
+			dtPolyRef Ref, const dtMeshTile* Tile, const dtPoly* Poly) const override
+		{
+			return dtQueryFilter::passFilter(Ref, Tile, Poly) &&
+				(ExcludedAreaMask & (uint64{ 1 } << Poly->getArea())) == 0;
+		}
+
+	private:
+		uint64 ExcludedAreaMask;
+	};
+
 	struct FNavProjection
 	{
 		dtStatus Status = DT_FAILURE;
@@ -1453,6 +1479,9 @@ const char* GetNavPathStatusName(ENavPathStatus Status)
 	case ENavPathStatus::PresetNotFound: return "PresetNotFound";
 	case ENavPathStatus::PresetDisabled: return "PresetDisabled";
 	case ENavPathStatus::IncompatiblePreset: return "IncompatiblePreset";
+	case ENavPathStatus::InvalidQueryFilter: return "InvalidQueryFilter";
+	case ENavPathStatus::StartAreaExcluded: return "StartAreaExcluded";
+	case ENavPathStatus::GoalAreaExcluded: return "GoalAreaExcluded";
 	}
 	return "Unknown";
 }
@@ -1622,6 +1651,15 @@ void FNavigationSystem::SerializeSettings(FStructuredArchive::FRecord Record)
 			<< SA_VALUE("WalkableFloorAngle", Preset.Agent.WalkbleFloorAngle) << SA_VALUE("MaxStepHeight", Preset.Agent.MaxStepHeight)
 			<< SA_VALUE("CellSize", Preset.Settings.CellSize) << SA_VALUE("CellHeight", Preset.Settings.CellHeight)
 			<< SA_VALUE("TileSizeCells", Preset.Settings.TileSizeCells);
+
+		if (auto FilterField = Item.TryEnterField(
+			"DefaultQueryFilter", !Preset.DefaultQueryFilter.IsEmpty()))
+		{
+			auto FilterRecord = FilterField.GetValue().EnterRecord();
+			FilterRecord << SA_VALUE("AssetId", Preset.DefaultQueryFilter.AssetId)
+				<< SA_VALUE("AssetPath", Preset.DefaultQueryFilter.AssetPath);
+		}
+
 		if (bLoading)
 		{
 			Preset.Name = NormalizePresetName(Preset.Name);
@@ -1729,13 +1767,18 @@ bool FNavigationSystem::BuildPresets(UWorld& World, const TArray<FGuid>& Ids, FG
 	if (Ids.IsEmpty())
 		return ReportNavBuildFailure("no enabled agent presets");
 
-	Navigation::FNavAreaRegistry AreaRegistry;
 	FString AreaError;
-	if (!AreaRegistry.LoadForProject(AreaError))
+	if (!UAssetManager::ReloadNavigationQueryAssets(AreaError))
 	{
 		KRS_LOG(Warning, "Build Navigation: {}", AreaError);
 		return false;
 	}
+
+	const auto* Areas = UAssetManager::GetNavigationQueryCatalog().GetAreas();
+	if (!Areas)
+		return ReportNavBuildFailure("navigation area settings");
+
+	const Navigation::FNavAreaRegistry& AreaRegistry = *Areas;
 
 	TArray<FNavBuildSource> Sources;
 	FBox Bounds{};
@@ -2020,16 +2063,109 @@ FNavDataResolution FNavigationSystem::ResolveNavData(const FNavAgentSelection& S
 	return { bHasCompatiblePreset ? ENavPathStatus::PresetNotBuilt : ENavPathStatus::NoCompatiblePreset };
 }
 
+uint64 FNavigationSystem::GetQueryAssetRevision() const
+{
+	return UAssetManager::GetNavigationQueryCatalog().GetRevision();
+}
+
+bool FNavigationSystem::ResolveQueryFilter(
+	const FGuid& PresetId,
+	const FNavQueryFilterSelection& Selection,
+	const FNavQueryFilterReference& ComponentDefault,
+	FNavResolvedQueryFilter& Out) const
+{
+	Out = {};
+	Out.AreaCosts.fill(1.0f);
+
+	const auto& Catalog = UAssetManager::GetNavigationQueryCatalog();
+	const auto* Areas = Catalog.GetAreas();
+	if (!Areas)
+	{
+		Out.Error = "Project navigation area settings are unavailable";
+		return false;
+	}
+
+	for (int32 Id = 0; Id < static_cast<int32>(Out.AreaCosts.size()); ++Id)
+	{
+		if (const auto* Area = Areas->Find(Id))
+		{
+			Out.AreaCosts[Id] = Area->DefaultTravelCost;
+		}
+		else
+		{
+			// Includes unknown, retired and reserved IDs in an old bake.
+			Out.ExcludedAreaMask |= uint64{ 1 } << Id;
+		}
+	}
+
+	const FNavQueryFilterReference* Chosen = nullptr;
+	const char* Source = "Project";
+	switch (Selection.Mode)
+	{
+	case ENavQueryFilterMode::UseAreaDefaults:
+		break;
+
+	case ENavQueryFilterMode::UseAsset:
+		Chosen = &Selection.Asset;
+		Source = "Request";
+		if (Chosen->IsEmpty())
+		{
+			Out.Error = "UseAsset requires a navigation filter";
+			return false;
+		}
+		break;
+
+	case ENavQueryFilterMode::Inherit:
+		if (!ComponentDefault.IsEmpty())
+		{
+			Chosen = &ComponentDefault;
+			Source = "Component";
+		}
+		else if (const auto* Preset = FindPreset(PresetId);
+			Preset && !Preset->DefaultQueryFilter.IsEmpty())
+		{
+			Chosen = &Preset->DefaultQueryFilter;
+			Source = "Preset";
+		}
+		break;
+
+	default:
+		Out.Error = "Invalid navigation filter selection mode";
+		return false;
+	}
+
+	if (!Chosen)
+	{
+		Out.EffectiveFilter = "Project Area Defaults";
+		return true;
+	}
+
+	Out.EffectiveFilter = FString(Source) + " " +
+		(!Chosen->AssetPath.empty() ? Chosen->AssetPath : Chosen->AssetId);
+
+	const auto* Entry = Catalog.Resolve(*Chosen, Out.Error);
+	if (!Entry)
+		return false;
+
+	Out.EffectiveFilter = FString(Source) + " " + Entry->Reference.AssetPath;
+	for (const auto& Rule : Entry->Rules)
+	{
+		if (Rule.bOverrideTravelCost)
+			Out.AreaCosts[Rule.AreaId] = Rule.TravelCost;
+
+		if (Rule.bExcluded)
+			Out.ExcludedAreaMask |= uint64{ 1 } << Rule.AreaId;
+	}
+
+	return true;
+}
+
 FPathFindingResult FNavigationSystem::FindPath(
 	const FPathFindingQuery& Request) const
 {
 	FPathFindingResult Result;
-
-
 	if (!IsFiniteNavPoint(Request.Start) || !IsFiniteNavPoint(Request.Goal))
-	{
 		return Result;
-	}
 
 	const auto Resolution = ResolveNavData(Request.Selection);
 	if (Resolution.Status != ENavPathStatus::Success)
@@ -2037,62 +2173,105 @@ FPathFindingResult FNavigationSystem::FindPath(
 		Result.Status = Resolution.Status;
 		return Result;
 	}
+
 	Result.NavData = Resolution.Handle;
-	const ARecastNavMesh* NavData = GetNavData(Result.NavData.PresetId);
-	const dtNavMeshQuery* Query = NavData->GetNavMeshQuery();
-	const FNavMeshBake* Bake = NavData->GetBake();
-	if (!Query || !Bake)
+	const auto* NavData = GetNavData(Result.NavData.PresetId);
+	const auto* Query = NavData ? NavData->GetNavMeshQuery() : nullptr;
+	const auto* Bake = NavData ? NavData->GetBake() : nullptr;
+	const auto* Mesh = Query ? Query->getAttachedNavMesh() : nullptr;
+	if (!Query || !Bake || !Mesh)
 		return Result;
 
-	const float Horizontal =
-		Bake->Agent.AgentRadius + 2.0f * Bake->Settings.CellSize;
-	const float Vertical =
-		Bake->Agent.MaxStepHeight + 2.0f * Bake->Settings.CellHeight;
-
+	const float Horizontal = Bake->Agent.AgentRadius + 2.0f * Bake->Settings.CellSize;
+	const float Vertical = Bake->Agent.MaxStepHeight + 2.0f * Bake->Settings.CellHeight;
 	if (!std::isfinite(Horizontal) || !std::isfinite(Vertical))
 		return Result;
 
-	dtQueryFilter Filter;
-	Filter.setIncludeFlags(1); /// 현재 베이크의 보행 플래그
+	FNavResolvedQueryFilter Policy;
+	const bool bFilterResolved = ResolveQueryFilter(
+		Result.NavData.PresetId, Request.FilterSelection,
+		Request.ComponentDefaultFilter, Policy);
 
-	const FNavProjection Start = ProjectNavPoint(
-		*Query, Filter, Request.Start, Horizontal, Vertical);
-	const FNavProjection Goal = ProjectNavPoint(
-		*Query, Filter, Request.Goal, Horizontal, Vertical);
+	Result.EffectiveFilter = Policy.EffectiveFilter;
+	Result.FilterError = Policy.Error;
 
-	Result.ProjectedStart = Start.WorldPoint;
-	Result.ProjectedGoal = Goal.WorldPoint;
-
-	if (HasDetourQueryError(Start.Status) || HasDetourQueryError(Goal.Status))
+	if (!bFilterResolved)
 	{
+		Result.Status = ENavPathStatus::InvalidQueryFilter;
 		return Result;
 	}
 
-	if (!Result.ProjectedStart)
+	Result.ExcludedAreaMask = Policy.ExcludedAreaMask;
+	const FKurisuNavQueryFilter Filter(Policy);
+	dtQueryFilter GeometryFilter;
+	GeometryFilter.setIncludeFlags(NavWalkableFlag);
+
+	const auto ProjectEndpoint = [&](
+		const FVector& RequestedPoint, FNavProjection& OutProjection,
+		std::optional<FVector>& OutWorldPoint, std::optional<uint8>& OutArea,
+		ENavPathStatus ProjectionFailed, ENavPathStatus AreaExcluded)
+		{
+			OutProjection = ProjectNavPoint(
+				*Query, GeometryFilter, RequestedPoint, Horizontal, Vertical);
+
+			if (HasDetourQueryError(OutProjection.Status))
+				return ENavPathStatus::QueryFailed;
+
+			OutWorldPoint = OutProjection.WorldPoint;
+			if (!OutWorldPoint)
+				return ProjectionFailed;
+
+			const dtMeshTile* Tile = nullptr;
+			const dtPoly* Poly = nullptr;
+			if (dtStatusFailed(Mesh->getTileAndPolyByRef(OutProjection.Ref, &Tile, &Poly)))
+				return ENavPathStatus::QueryFailed;
+
+			OutArea = Poly->getArea();
+			return Filter.passFilter(OutProjection.Ref, Tile, Poly)
+				? ENavPathStatus::Success : AreaExcluded;
+		};
+
+	FNavProjection Start;
+	const auto StartStatus = ProjectEndpoint(
+		Request.Start, Start, Result.ProjectedStart, Result.StartArea,
+		ENavPathStatus::StartProjectionFailed, ENavPathStatus::StartAreaExcluded);
+	if (StartStatus != ENavPathStatus::Success)
 	{
-		Result.Status = ENavPathStatus::StartProjectionFailed;
+		Result.Status = StartStatus;
 		return Result;
 	}
 
-	if (!Result.ProjectedGoal)
+	FNavProjection Goal;
+	const auto GoalStatus = ProjectEndpoint(
+		Request.Goal, Goal, Result.ProjectedGoal, Result.GoalArea,
+		ENavPathStatus::GoalProjectionFailed, ENavPathStatus::GoalAreaExcluded);
+	if (GoalStatus != ENavPathStatus::Success)
 	{
-		Result.Status = ENavPathStatus::GoalProjectionFailed;
+		Result.Status = GoalStatus;
 		return Result;
 	}
 
-	// 현재 Detour QUery는 노드 2048개로 초기화된다.
 	constexpr int PathCapacity = 2048;
 	constexpr int CornerCapacity = PathCapacity + 2;
-	dtPolyRef Corridor[PathCapacity]; // 통과할 폴리곤 순서
+	dtPolyRef Corridor[PathCapacity];
 	int CorridorCount = 0;
 
-	// A* 알고리즘으로 경로를 찾는다.
 	const dtStatus PathStatus = Query->findPath(
 		Start.Ref, Goal.Ref, Start.Point, Goal.Point,
 		&Filter, Corridor, &CorridorCount, PathCapacity);
-
 	if (HasDetourQueryError(PathStatus) || CorridorCount == 0)
 		return Result;
+
+	Result.CorridorAreas.Reserve(CorridorCount);
+	for (int Index = 0; Index < CorridorCount; ++Index)
+	{
+		const dtMeshTile* Tile = nullptr;
+		const dtPoly* Poly = nullptr;
+		if (dtStatusFailed(Mesh->getTileAndPolyByRef(Corridor[Index], &Tile, &Poly)))
+			return Result;
+
+		Result.CorridorAreas.Add(Poly->getArea());
+	}
 
 	if (dtStatusDetail(PathStatus, DT_PARTIAL_RESULT) ||
 		Corridor[CorridorCount - 1] != Goal.Ref)
@@ -2101,11 +2280,9 @@ FPathFindingResult FNavigationSystem::FindPath(
 		return Result;
 	}
 
-	float StraightPoints[CornerCapacity * 3]; // 세 인덱스가 한 점을 표시
+	float StraightPoints[CornerCapacity * 3];
 	uint8 StraightFlags[CornerCapacity];
 	int CornerCount = 0;
-
-	// Funneling 알고리즘으로 경로를 단순화해 코너를 찾는다.
 	const dtStatus StraightStatus = Query->findStraightPath(
 		Start.Point, Goal.Point, Corridor, CorridorCount,
 		StraightPoints, StraightFlags, nullptr, &CornerCount, CornerCapacity);
@@ -2126,8 +2303,7 @@ FPathFindingResult FNavigationSystem::FindPath(
 	for (int Index = 0; Index < CornerCount; ++Index)
 	{
 		const float* Point = &StraightPoints[Index * 3];
-		Result.Corners.Add(Navigation::FromRecast(
-			FVector(Point[0], Point[1], Point[2])));
+		Result.Corners.Add(Navigation::FromRecast(FVector(Point[0], Point[1], Point[2])));
 	}
 
 	Result.Status = ENavPathStatus::Success;

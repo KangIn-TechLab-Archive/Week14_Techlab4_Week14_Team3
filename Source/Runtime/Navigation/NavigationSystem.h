@@ -44,6 +44,9 @@ enum class ENavPathStatus : uint8
 	PresetNotFound,
 	PresetDisabled,
 	IncompatiblePreset,
+	InvalidQueryFilter,
+	StartAreaExcluded,
+	GoalAreaExcluded,
 };
 
 const char* GetNavPathStatusName(ENavPathStatus Status);
@@ -69,6 +72,9 @@ struct FPathFindingQuery
 	FVector Start = FVector::ZeroVector;
 	FVector Goal = FVector::ZeroVector;
 	FNavAgentSelection Selection;
+
+	FNavQueryFilterSelection FilterSelection;
+	FNavQueryFilterReference ComponentDefaultFilter;
 };
 
 struct FPathFindingResult
@@ -78,6 +84,21 @@ struct FPathFindingResult
 	std::optional<FVector> ProjectedStart;
 	std::optional<FVector> ProjectedGoal;
 	TArray<FVector> Corners;
+
+	FString EffectiveFilter;
+	FString FilterError;
+	uint64 ExcludedAreaMask = 0;
+	std::optional<uint8> StartArea;
+	std::optional<uint8> GoalArea;
+	TArray<uint8> CorridorAreas;
+};
+
+struct FNavResolvedQueryFilter
+{
+	std::array<float, 64> AreaCosts{};
+	uint64 ExcludedAreaMask = 0;
+	FString EffectiveFilter;
+	FString Error;
 };
 
 struct FNavPathDebugData
@@ -126,6 +147,14 @@ public:
 	void SetPathDebugData(FNavPathDebugData Data);
 	const FNavPathDebugData* GetPathDebugData(const FGuid& PresetId) const;
 	void MarkPathBlocked(uint32 FollowerId, uint64 MoveRequestId, const FVector& Position);
+
+	uint64 GetQueryAssetRevision() const;
+
+	bool ResolveQueryFilter(
+		const FGuid& PresetId,
+		const FNavQueryFilterSelection& Selection,
+		const FNavQueryFilterReference& ComponentDefault,
+		FNavResolvedQueryFilter& Out) const;
 
 private:
 	struct FEntry
