@@ -1285,6 +1285,11 @@ namespace
 		Solid.reset();
 
 		/* 5. 에이전트 반지름에 따른 보행 영역 침식 */
+		if (!rcErodeWalkableArea(&Context, Config.walkableRadius, *Compact))
+		{
+			return Fail("agent radius erosion");
+		}
+
 		std::vector<uint8> SpanAreaIds;
 		if (!ClassifyNavLandscapeSpans(
 			Context, Config, RasterBounds, TileSources, *Compact, SpanAreaIds))
@@ -1339,7 +1344,7 @@ namespace
 		std::unique_ptr<rcPolyMesh, decltype(&rcFreePolyMesh)>
 			Polys(rcAllocPolyMesh(), &rcFreePolyMesh);
 
-		if (!Polys || 
+		if (!Polys ||
 			!rcBuildPolyMesh(&Context, *Contours, Config.maxVertsPerPoly, *Polys))
 		{
 			return Fail("polygon mesh");
