@@ -88,46 +88,6 @@ namespace
 		return ImGui::CollapsingHeader(Label, ImGuiTreeNodeFlags_DefaultOpen);
 	}
 
-	// 레이어 썸네일 칸: 텍스처가 있으면 그림, 없으면 디버그 색. 텍스처를 끌어다 놓으면 썸네일로 저장한다
-	void DrawLayerThumbnail(ULandscapeLayerInfoObject* Info, float Side)
-	{
-		UTexture2D* Thumb = (Info && !Info->ThumbnailTexturePath.empty())
-			? UAssetManager::GetAssetByPath<UTexture2D>(Info->ThumbnailTexturePath) : nullptr;
-		if (Thumb && Thumb->GetResource())
-		{
-			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
-			ImGui::ImageButton("##Thumb", (ImTextureID)Thumb->GetResource()->GetSRV(), ImVec2(Side, Side));
-			ImGui::PopStyleVar();
-		}
-		else
-		{
-			const ImVec4 Color = Info
-				? ImVec4(Info->LayerUsageDebugColor.R, Info->LayerUsageDebugColor.G, Info->LayerUsageDebugColor.B, 1.0f)
-				: ImVec4(0.2f, 0.2f, 0.2f, 1.0f);
-			ImGui::ColorButton("##Thumb", Color, ImGuiColorEditFlags_NoTooltip, ImVec2(Side, Side));
-		}
-		if (!Info)
-		{
-			return;
-		}
-		if (ImGui::IsItemHovered())
-		{
-			ImGui::SetTooltip("Drop a texture here to set the thumbnail");
-		}
-		if (ImGui::BeginDragDropTarget())
-		{
-			if (const ImGuiPayload* Payload = ImGui::AcceptDragDropPayload(EditorDragDrop::Texture))
-			{
-				if (const UTexture2D* Dropped = *static_cast<UTexture2D* const*>(Payload->Data))
-				{
-					Info->ThumbnailTexturePath = Dropped->GetPath();
-					Info->Save();
-				}
-			}
-			ImGui::EndDragDropTarget();
-		}
-	}
-
 	// CDLOD 병합 이후 규칙: 컴포넌트 쿼드 수 = 2^n (정점 2^n + 1개). 공유 버퍼가 정점 256개까지라 최대 128
 	constexpr int32 NewComponentSizes[] = { 8, 16, 32, 64, 128 };
 	constexpr const char* NewComponentSizeLabels[] = { "8x8 quads", "16x16 quads", "32x32 quads", "64x64 quads", "128x128 quads" };
@@ -726,6 +686,29 @@ void FLandscapeModePanel::DrawSplatSlot(ALandscapeProxy* Landscape)
 }
 
 // UE Target Layers 목록: 레이어 정보(.layerinfo) 에셋을 끌어다 놓아 추가/교체하고, 레이어 자체 설정(이름·디버그 색)도 여기서 고친다
+void FLandscapeModePanel::DrawLayerThumbnail(const ALandscapeProxy* Landscape, const ULandscapeLayerInfoObject* Info, float Side)
+{
+	// UE처럼 랜드스케이프 머티리얼을 이 레이어 100%로 그린 그림. 처음 몇 프레임(그리기 대기 중)이나
+	// 머티리얼이 이 레이어를 쓰지 않으면 레이어 디버그 색 칸을 보여 준다
+	UMaterialInterface* Material = Landscape ? Landscape->LandscapeMaterial : nullptr;
+	const ImTextureID Thumb = (Info && Material) ? LayerThumbnails.GetOrRequest(Material, Info->LayerName) : ImTextureID_Invalid;
+	if (Thumb != ImTextureID_Invalid)
+	{
+		ImGui::Image(Thumb, ImVec2(Side, Side));
+	}
+	else
+	{
+		const ImVec4 Color = Info
+			? ImVec4(Info->LayerUsageDebugColor.R, Info->LayerUsageDebugColor.G, Info->LayerUsageDebugColor.B, 1.0f)
+			: ImVec4(0.2f, 0.2f, 0.2f, 1.0f);
+		ImGui::ColorButton("##Thumb", Color, ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, ImVec2(Side, Side));
+	}
+	if (Info && ImGui::IsItemHovered())
+	{
+		ImGui::SetTooltip(Material ? "%s (landscape material, this layer at 100%%)" : "%s (no landscape material assigned)", Info->LayerName.c_str());
+	}
+}
+
 void FLandscapeModePanel::DrawTargetLayers(ALandscapeProxy* Landscape)
 {
 	if (!SectionHeader("Target Layers"))
@@ -757,8 +740,9 @@ void FLandscapeModePanel::DrawTargetLayers(ALandscapeProxy* Landscape)
 
 		// 칠할 레이어를 고르는 줄 (UE처럼 썸네일 + 이름, 선택된 레이어를 강조)
 		const bool bPaintTarget = GLandscapeEdMode.LayerIndex == Index;
-		const float ThumbSide = EditorStyle::Scale(40.0f);
-		DrawLayerThumbnail(Info, ThumbSide);
+		// UE 레이어 목록처럼 썸네일을 크게 (렌더 해상도 128px의 절반 → 고해상도 화면에서도 선명)
+		const float ThumbSide = EditorStyle::Scale(64.0f);
+		DrawLayerThumbnail(Landscape, Info, ThumbSide);
 		ImGui::SameLine();
 		const FString Label = std::format("{}. {}", Index + 1, Info ? Info->LayerName : FString("(None - drop .layerinfo)"));
 		EditorStyle::PushSelectedButton(bPaintTarget);

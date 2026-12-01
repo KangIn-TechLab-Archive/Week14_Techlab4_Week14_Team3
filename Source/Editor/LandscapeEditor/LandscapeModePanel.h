@@ -1,11 +1,14 @@
 #pragma once
 
 #include "Editor/EditorUI/EditorPanel.h"
+#include "Editor/LandscapeEditor/LandscapeLayerThumbnailRenderer.h"
 #include <functional>
 
 class AActor;
 class ALandscapeProxy;
 class ULandscapeLayerInfoObject;
+class UEditorEngine;
+class FRenderer;
 
 // UE Landscape 모드 패널 (메인 툴바에서 Landscape Mode를 고르면 뷰포트 왼쪽에 열린다).
 // Manage / Sculpt / Paint 버튼, 탭의 도구 아이콘, Tool·Brush Settings, Target Layers.
@@ -28,7 +31,15 @@ public:
 	// 액터가 지워지면 그 액터를 가리키는 대기 작업을 버린다
 	void OnActorDestroyed(AActor* Actor);
 
+	// 레이어 썸네일을 프레임당 1장 그린다 (엔진이 백버퍼 패스 전에 부른다)
+	void RenderPendingThumbnails(UEditorEngine& Engine, FRenderer* Renderer) { LayerThumbnails.RenderPending(Engine, Renderer); }
+	// 에디터 종료: 썸네일 미리보기 월드를 디바이스가 살아 있을 때 정리한다
+	void Shutdown() { LayerThumbnails.Release(); }
+
 private:
+	// 레이어 썸네일 칸: 랜드스케이프 머티리얼을 그 레이어 100%로 그린 그림, 아직 없거나 그릴 수 없으면 디버그 색
+	void DrawLayerThumbnail(const ALandscapeProxy* Landscape, const ULandscapeLayerInfoObject* Info, float Side);
+
 	void InitDockLayout();
 	void DrawContents(ALandscapeProxy* Landscape);
 	void DrawTabSelector();
@@ -49,6 +60,8 @@ private:
 	void ProcessPendingLayers();
 	void ProcessPendingLayerAction();
 	bool IsCurrentTarget(const ALandscapeProxy* Landscape) const { return Landscape && Landscape == TargetLandscape; }
+
+	FLandscapeLayerThumbnailRenderer LayerThumbnails;
 
 	ALandscapeProxy* TargetLandscape = nullptr;
 	std::function<ALandscapeProxy*()> TargetResolver;

@@ -417,7 +417,7 @@ bool FSceneRenderer::AddCorePasses(FRenderGraphBuilder& Graph, FRenderer* Render
 		? PreviewSkybox
 		: Renderer->GetSkybox();
 	// 직교 뷰에서는 스카이를 그리지 않는다.
-	const bool bDrawSkybox = Skybox && Skybox->IsValid() && View.bIsPerspective;
+	const bool bDrawSkybox = Options.bShowSkybox && Skybox && Skybox->IsValid() && View.bIsPerspective;
 	if (bDrawSkybox)
 	{
 		FRenderGraphRasterPassDesc Sky{};
@@ -749,7 +749,7 @@ bool FSceneRenderer::AddCorePasses(FRenderGraphBuilder& Graph, FRenderer* Render
 			Forward.ReadTextureStartSlot = 14;
 		}
 		Forward.ColorAttachments = {
-			{ LightingHDR, bDrawSkybox ? ERenderGraphLoadAction::Load : ERenderGraphLoadAction::Clear, { 0.0f, 0.0f, 0.0f, 1.0f } }
+			{ LightingHDR, bDrawSkybox ? ERenderGraphLoadAction::Load : ERenderGraphLoadAction::Clear, Options.BackgroundColor }
 		};
 		Forward.DepthAttachment = { Depth, bUseDepthPrepass ? ERenderGraphLoadAction::Load : ERenderGraphLoadAction::Clear, 1.0f, 0 };
 		if (!Graph.AddRasterPass(std::move(Forward), [this, Renderer, &Graph, LightingOptions = Options, bUseDepthPrepass, ForwardShadowMask]

@@ -1325,6 +1325,10 @@ void UEditorEngine::Tick(const float DeltaTime)
 	{
 		ContentDrawerPanel->RenderPendingThumbnails(*this, Renderer);
 	}
+	if (LandscapeModePanel)
+	{
+		LandscapeModePanel->RenderPendingThumbnails(*this, Renderer);
+	}
 
 	// 네 View의 결과 텍스처와 ImGui를 메인 창의 백버퍼에 합성한다. Present는 FEngineLoop가 한다.
 	// Swapchain 렌더링
@@ -1867,6 +1871,10 @@ void UEditorEngine::PreExit()
 	if (ContentDrawerPanel)
 	{
 		ContentDrawerPanel->Shutdown();
+	}
+	if (LandscapeModePanel)
+	{
+		LandscapeModePanel->Shutdown();
 	}
 	if (SequencerPanel)
 	{

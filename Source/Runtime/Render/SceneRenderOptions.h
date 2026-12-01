@@ -2,6 +2,7 @@
 
 #include "Render/RenderEnums.h"
 #include "Core/Misc/Guid.h"
+#include <array>
 
 enum class ENavDebugAgentSelection : uint8
 {
@@ -44,6 +45,9 @@ struct FSceneRenderOptions
 	bool bShowSkeletalMesh = true;
 	bool bShowParticles = true;
 	bool bUsePreviewSkybox = false;
+	// false면 스카이를 그리지 않고 BackgroundColor로 비운다 (썸네일처럼 단색 배경이 필요한 뷰)
+	bool bShowSkybox = true;
+	std::array<float, 4> BackgroundColor{ 0.0f, 0.0f, 0.0f, 1.0f }; // 선형 HDR (톤매핑 전)
 
 	bool bShowNavigation = false;
 	bool bShowNavigationPath = true;

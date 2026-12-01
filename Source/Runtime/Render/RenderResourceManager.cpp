@@ -570,8 +570,14 @@ namespace
 
 		if (bUsesLandscapeNodes)
 		{
+			// 랜드스케이프가 아닌 메시: 레이어 하나만 100% (기본 슬롯 0).
+			// 랜드스케이프 레이어 썸네일(FLandscapeLayerThumbnailRenderer)은 b6에 (슬롯, 매직)을 묶어 그릴 레이어를 고른다.
+			// 매직이 맞을 때만 쓰므로 b6이 비었거나 다른 버퍼가 남아 있어도 예전처럼 슬롯 0이다
 			OutSource += "#if !VF_LANDSCAPE && !VF_LANDSCAPE_CDLOD\n";
-			OutSource += "float LandscapeGraphLayerWeight(uint Index) { return Index == 0u ? 1.0f : 0.0f; }\n";
+			OutSource += "cbuffer LandscapeLayerPreview : register(b" + std::to_string(LandscapeLayerPreviewSlot) + ") { uint4 LandscapeLayerPreview; };\n";
+			OutSource += "float LandscapeGraphLayerWeight(uint Index)\n{\n";
+			OutSource += "    const uint PreviewSlot = LandscapeLayerPreview.y == " + std::to_string(LandscapeLayerPreviewMagic) + "u ? LandscapeLayerPreview.x : 0u;\n";
+			OutSource += "    return Index == PreviewSlot ? 1.0f : 0.0f;\n}\n";
 			OutSource += "float2 LandscapeGraphLayerCoords(float3 WorldPosition, float4 Mapping) { return WorldPosition.xy / (Mapping.x > 0.0f ? Mapping.x : 1.0f); }\n";
 			OutSource += "#endif\n";
 		}

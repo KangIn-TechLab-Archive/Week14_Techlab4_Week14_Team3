@@ -21,6 +21,9 @@ inline constexpr uint32 LandscapeNormalSamplerSlot = 4;	// VF_LandscapeCDLOD.hls
 inline constexpr uint32 LandscapeWeightmapSlot = 21;	// VF_Landscape.hlsli의 t21~t22 (픽셀). 웨이트맵 텍스처 최대 2장 (t20은 노멀맵)
 inline constexpr uint32 LandscapeHoleMaskSlot = 23;
 inline constexpr uint32 LandscapeSectionDataSlot = 24;	// VF_Landscape.hlsli의 t24 (정점·픽셀). 섹션별 데이터 StructuredBuffer
+// 랜드스케이프가 아닌 VF의 머티리얼 그래프 셰이더가 읽는 b6: uint4(그릴 레이어 슬롯, 매직). 레이어 썸네일 전용
+inline constexpr uint32 LandscapeLayerPreviewSlot = 6;
+inline constexpr uint32 LandscapeLayerPreviewMagic = 0x4C4C5056u; // 'LLPV'
 inline constexpr int32 LandscapeMaxWeightmaps = 2;
 inline constexpr int32 LandscapeMaxComponentLayers = LandscapeMaxWeightmaps * 4; // 컴포넌트당 칠할 수 있는 레이어 수
 inline constexpr int32 LandscapeMaxGraphLayers = 8; // 머티리얼 그래프 하나가 이름으로 참조할 수 있는 레이어 수
