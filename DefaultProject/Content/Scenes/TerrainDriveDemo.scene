@@ -280501,9 +280501,9 @@
                                         "Z": 58.007389068603516
                                     },
                                     "Rotation": {
-                                        "Pitch": 28.802839279174805,
+                                        "Pitch": 28.802841186523438,
                                         "Roll": -1.972760796546936,
-                                        "Yaw": -0.9507585763931274
+                                        "Yaw": -0.950758695602417
                                     },
                                     "Scale": {
                                         "X": 1.0,
@@ -280643,6 +280643,106 @@
                         "bActorEnableCollision": true
                     },
                     "RootComponentName": "UDirectionalLightComponent"
+                },
+                {
+                    "Class": "AStaticMeshActor",
+                    "Components": [
+                        {
+                            "Class": "USceneComponent",
+                            "DefaultSubobjectName": "DefaultSceneRoot",
+                            "Name": "DefaultSceneRoot",
+                            "Parent": "",
+                            "Properties": {
+                                "AttachSocketName": "",
+                                "Transform": {
+                                    "Location": {
+                                        "X": -398.0954284667969,
+                                        "Y": -460.71209716796875,
+                                        "Z": 35.70597457885742
+                                    },
+                                    "Rotation": {
+                                        "Pitch": 0.0,
+                                        "Roll": 0.0,
+                                        "Yaw": 0.0
+                                    },
+                                    "Scale": {
+                                        "X": 1.0,
+                                        "Y": 1.0,
+                                        "Z": 1.0
+                                    }
+                                },
+                                "bAutoActivate": true,
+                                "bHiddenInGame": false,
+                                "bVisible": true
+                            }
+                        },
+                        {
+                            "Class": "UStaticMeshComponent",
+                            "DefaultSubobjectName": "UStaticMeshComponent",
+                            "Name": "UStaticMeshComponent",
+                            "OverrideMaterials": [],
+                            "Parent": "DefaultSceneRoot",
+                            "Properties": {
+                                "AttachSocketName": "",
+                                "BodyInstance": {
+                                    "AngularDamping": 0.05000000074505806,
+                                    "CollisionEnabled": "QueryAndPhysics",
+                                    "CollisionResponses": {
+                                        "Camera": "Block",
+                                        "Destructible": "Block",
+                                        "Pawn": "Block",
+                                        "PhysicsBody": "Block",
+                                        "Vehicle": "Block",
+                                        "Visibility": "Block",
+                                        "Weapon": "Block",
+                                        "WorldDynamic": "Block",
+                                        "WorldStatic": "Block"
+                                    },
+                                    "LinearDamping": 0.009999999776482582,
+                                    "MassInKgOverride": 0.0,
+                                    "ObjectType": "WorldStatic",
+                                    "bEnableGravity": true,
+                                    "bSimulatePhysics": true,
+                                    "bUseTriangleMesh": false
+                                },
+                                "StaticMesh": "Cube",
+                                "Transform": {
+                                    "Location": {
+                                        "X": 0.0,
+                                        "Y": 0.0,
+                                        "Z": 0.0
+                                    },
+                                    "Rotation": {
+                                        "Pitch": 0.0,
+                                        "Roll": 0.0,
+                                        "Yaw": 0.0
+                                    },
+                                    "Scale": {
+                                        "X": 1.0,
+                                        "Y": 1.0,
+                                        "Z": 1.0
+                                    }
+                                },
+                                "bAutoActivate": true,
+                                "bCanEverAffectNavigation": true,
+                                "bCastShadow": true,
+                                "bGenerateOverlapEvents": true,
+                                "bHiddenInGame": false,
+                                "bReceiveShadow": true,
+                                "bReceivesDecals": true,
+                                "bUseComplexAsSimpleCollision": false,
+                                "bVisible": true
+                            }
+                        }
+                    ],
+                    "Name": "AStaticMeshActor_0",
+                    "ParentActor": "",
+                    "ParentComponent": "",
+                    "Properties": {
+                        "ScriptPath": "",
+                        "bActorEnableCollision": true
+                    },
+                    "RootComponentName": "DefaultSceneRoot"
                 }
             ],
             "Properties": {}
