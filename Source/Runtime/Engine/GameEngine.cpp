@@ -125,6 +125,14 @@ void UGameEngine::Tick(float DeltaTime)
 		AudioDevice->Update(true);
 	}
 	Viewport.TickUI(DeltaTime);
+
+	// 이번 프레임의 월드·UI Tick에서 맵 전환이 요청됐으면 씬 대신 로딩 화면을 바로 그린다.
+	if (ShowLoadingScreenForPendingTravel(*Context))
+	{
+		DrawLoadingScreen();
+		FStatRegistry::EndFrame();
+		return;
+	}
 	RedrawViewports(Viewport);
 	FStatRegistry::EndFrame();
 }

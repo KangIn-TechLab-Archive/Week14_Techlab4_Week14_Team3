@@ -1198,6 +1198,10 @@ void UEditorEngine::Tick(const float DeltaTime)
 		if (Context && Context->GameViewport)
 			Context->GameViewport->TickUI(DeltaTime);
 	}
+	// 이번 프레임의 PIE 월드·UI Tick에서 맵 전환이 요청됐으면 이번 프레임부터 로딩 화면을 그린다.
+	if (PlayWorld)
+		if (FWorldContext* PIEContext = GetWorldContextFromWorld(PlayWorld))
+			ShowLoadingScreenForPendingTravel(*PIEContext);
 	{
 		SCOPE_CYCLE_COUNTER(STAT_EditorTick);
 		EditorManager->Tick(DeltaTime);

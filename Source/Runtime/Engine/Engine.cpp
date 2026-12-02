@@ -163,6 +163,13 @@ void UEngine::TickWorldTravel(FWorldContext& Context)
 	LoadMap(Context, MapPath);
 }
 
+bool UEngine::ShowLoadingScreenForPendingTravel(FWorldContext& Context)
+{
+	if (Context.TravelURL.empty()) return false;
+	Context.bShowingLoadingScreen = true;
+	return true;
+}
+
 bool UEngine::LoadMap(FWorldContext& Context, const FString& MapPath)
 {
 	// 새 월드를 먼저 읽는다. 파일이 없거나 깨졌으면 지금 월드를 그대로 둔다.

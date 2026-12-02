@@ -99,6 +99,9 @@ public:
 	// 월드 Tick 도중 월드를 지우지 않도록 요청만 기록하고 다음 Tick 시작에 연다.
 	void SetClientTravel(UWorld* InWorld, const FString& MapPath);
 	void TickWorldTravel(FWorldContext& Context);
+	// 월드 Tick 뒤에 호출한다. 이번 프레임에 들어온 전환 요청이 있으면 바로 로딩 화면 상태로 넘겨
+	// 이번 프레임부터 로딩 화면을 그리게 한다. 맵 교체는 다음 프레임의 TickWorldTravel이 한다.
+	bool ShowLoadingScreenForPendingTravel(FWorldContext& Context);
 	FLoadingScreen& GetLoadingScreen() { return LoadingScreen; }
 	// 컨텍스트와 게임 인스턴스는 두고 월드만 씬 파일로 바꾼다. 읽기에 실패하면 지금 월드를 유지한다.
 	bool LoadMap(FWorldContext& Context, const FString& MapPath);
