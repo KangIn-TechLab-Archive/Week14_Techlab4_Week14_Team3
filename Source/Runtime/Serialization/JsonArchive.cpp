@@ -140,6 +140,7 @@ bool FJsonArchive::SaveWorldToBytes(UWorld* World, TArray<uint8>& OutBytes)
 		return false;
 
 	FMemoryWriter Writer(OutBytes);
+	Writer.SetPortFlags(EPropertyPortFlags::PPF_SceneJson);
 	Writer.SetIsPersistent(true);   // 파일에는 Transient를 쓰지 않는다
 	{
 		// 선언 순서 = 소멸 역순: Ar(Close) → Formatter(dump → Writer)
@@ -163,6 +164,7 @@ bool FJsonArchive::LoadWorldFromBytes(UWorld* World, const TArray<uint8>& Bytes)
 		return false;
 
 	FMemoryReader Reader(Bytes, true);
+	Reader.SetPortFlags(EPropertyPortFlags::PPF_SceneJson);
 	FJsonArchiveInputFormatter Formatter(Reader);   
 	if (Reader.IsError())
 	{

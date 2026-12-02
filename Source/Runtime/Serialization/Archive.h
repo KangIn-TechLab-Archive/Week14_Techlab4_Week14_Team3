@@ -10,6 +10,7 @@ enum class EPropertyPortFlags : uint32
 	PPF_None = 0,
 	PPF_Duplicate = 1 << 0,   // 객체 복제 중
 	PPF_DuplicateForPIE = 1 << 1,   // PIE 월드 복제 중
+	PPF_SceneJson = 1 << 2,
 };
 DEFINE_ENUM_OPERATORS(EPropertyPortFlags)
 

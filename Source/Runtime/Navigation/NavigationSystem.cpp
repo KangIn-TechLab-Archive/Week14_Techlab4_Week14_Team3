@@ -1164,7 +1164,7 @@ namespace
 		Config.maxEdgeLen = static_cast<int>(12.0f / Config.cs);
 		Config.maxSimplificationError = 1.4f;
 		Config.minRegionArea = 8 * 8;
-		Config.mergeRegionArea = 20 * 20;
+		Config.mergeRegionArea = 8 * 8;
 		Config.maxVertsPerPoly = DT_VERTS_PER_POLYGON;
 		Config.detailSampleDist = 6.0f * Config.cs;
 		Config.detailSampleMaxError = Config.ch;

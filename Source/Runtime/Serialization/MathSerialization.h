@@ -42,20 +42,28 @@ inline void operator<<(FStructuredArchiveSlot Slot, FTransform& T)
 	FStructuredArchiveRecord Record = Slot.EnterRecord();
 	FArchive& Archive = Record.GetUnderlyingArchive();
 	Record << SA_VALUE("Location", T.Location);
-	if (Archive.HasAnyPortFlags(EPropertyPortFlags::PPF_DuplicateForPIE))
+	FStructuredArchiveRecord Rotation = Record.EnterRecord("Rotation");
+	const bool bSceneJson = Archive.HasAnyPortFlags(EPropertyPortFlags::PPF_SceneJson);
+	const bool bWriteSceneQuaternion = bSceneJson && Archive.IsSaving();
+	const bool bDuplicateForPIE = Archive.HasAnyPortFlags(EPropertyPortFlags::PPF_DuplicateForPIE);
+	// Older scene files store Pitch/Yaw/Roll in the same record.
+	auto QuaternionX = bSceneJson && Archive.IsLoading()
+		? Rotation.TryEnterField("X", false) : TOptional<FStructuredArchiveSlot>{};
+	if (bWriteSceneQuaternion || bDuplicateForPIE || QuaternionX)
 	{
-		// PIE 월드의 행렬이 원본과 같도록 회전 변환 없이 쿼터니언을 복제한다.
-		FStructuredArchiveRecord Rotation = Record.EnterRecord("Rotation");
-		Rotation << SA_VALUE("X", T.Rotation.X) << SA_VALUE("Y", T.Rotation.Y)
+		if (QuaternionX)
+			QuaternionX.GetValue() << T.Rotation.X;
+		else
+			Rotation << SA_VALUE("X", T.Rotation.X);
+		Rotation << SA_VALUE("Y", T.Rotation.Y)
 			<< SA_VALUE("Z", T.Rotation.Z) << SA_VALUE("W", T.Rotation.W);
 	}
 	else
 	{
-		// 씬 파일에서는 기존 Pitch/Yaw/Roll 형식을 사용한다.
-		FRotator Rotation = T.Rotation.ToFRotator();
-		Record << SA_VALUE("Rotation", Rotation);
+		FRotator Euler = T.Rotation.ToFRotator();
+		Rotation << SA_VALUE("Pitch", Euler.Pitch) << SA_VALUE("Yaw", Euler.Yaw) << SA_VALUE("Roll", Euler.Roll);
 		if (Archive.IsLoading())
-			T.Rotation = Rotation.Quaternion();
+			T.Rotation = Euler.Quaternion();
 	}
 	Record << SA_VALUE("Scale", T.Scale);
 }
