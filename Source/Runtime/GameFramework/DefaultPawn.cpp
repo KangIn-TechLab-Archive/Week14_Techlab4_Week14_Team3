@@ -18,7 +18,7 @@ ADefaultPawn::ADefaultPawn()
 	CameraComponent->SetRelativeLocation({0.0f, 0.0f, 0.0f});
 	CameraComponent->SetRelativeRotation({0.0f, 0.0f, 0.0f});
 	CameraComponent->SetExternalInputManaged(true);
-	CameraComponent->bEnableDepthOfField = true;
+	CameraComponent->bEnableDepthOfField = false;
 	CameraComponent->FocalDistance = 5.0f;
 	CameraComponent->ApertureFStop = 20.0f;
 	CameraComponent->MinimumFStop = 1.2f;
