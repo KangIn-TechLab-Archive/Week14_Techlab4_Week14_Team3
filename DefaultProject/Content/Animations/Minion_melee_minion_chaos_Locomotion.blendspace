@@ -1,0 +1,23 @@
+{
+  "Properties": {},
+  "Version": 1,
+  "PreviewMesh": "FBX/melee_minion_chaos/melee_minion_chaos.fbx.bin",
+  "Samples": [
+    {
+      "Animation": "FBX/melee_minion_chaos/melee_minion_chaos_Skeleton_Idle1.anim.bin",
+      "SampleValue": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0
+      }
+    },
+    {
+      "Animation": "FBX/melee_minion_chaos/melee_minion_chaos_Skeleton_Run.anim.bin",
+      "SampleValue": {
+        "X": 325.0,
+        "Y": 0.0,
+        "Z": 0.0
+      }
+    }
+  ]
+}
