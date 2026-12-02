@@ -4,7 +4,7 @@
   "PreviewMeshPath": "FBX/blitzcrank/blitzcrank.fbx.bin",
   "RootMotionMode": 0,
   "RootGraphId": 1,
-  "NextId": 54,
+  "NextId": 65,
   "Variables": [
     {
       "Name": "GroundSpeed",
@@ -50,6 +50,12 @@
     },
     {
       "Name": "IsDead",
+      "Type": 1,
+      "DefaultFloat": 0.0,
+      "bDefaultBool": false
+    },
+    {
+      "Name": "IsChanneling",
       "Type": 1,
       "DefaultFloat": 0.0,
       "bDefaultBool": false
@@ -231,6 +237,49 @@
             "EventName": "",
             "Assignments": []
           }
+        },
+        {
+          "Id": 54,
+          "Type": 6,
+          "Name": "Channel",
+          "InputPosePinId": -1,
+          "SecondInputPosePinId": -1,
+          "OutputPosePinId": -1,
+          "TransitionInputPinId": 55,
+          "TransitionOutputPinId": 56,
+          "SequencePath": "",
+          "BlendSpacePath": "",
+          "AimOffsetPath": "",
+          "SlotName": "UpperBody",
+          "StartBoneName": "spine_01",
+          "bLooping": true,
+          "bResetOnEntry": true,
+          "bMeshSpaceRotationBlend": true,
+          "bSyncByNormalizedTime": false,
+          "PlayRate": 1.0,
+          "ChildGraphId": 57,
+          "Position": {
+            "X": 470.0,
+            "Y": 220.0
+          },
+          "FloatInput": {
+            "bUseVariable": false,
+            "Variable": "GroundSpeed",
+            "Constant": 0.0
+          },
+          "SecondFloatInput": {
+            "bUseVariable": false,
+            "Variable": "Direction",
+            "Constant": 0.0
+          },
+          "OnEnter": {
+            "EventName": "",
+            "Assignments": []
+          },
+          "OnExit": {
+            "EventName": "",
+            "Assignments": []
+          }
         }
       ],
       "Links": [
@@ -242,7 +291,36 @@
           "ToPinId": 13
         }
       ],
-      "Transitions": []
+      "Transitions": [
+        {
+          "Id": 63,
+          "FromStateId": 12,
+          "ToStateId": 54,
+          "FromPinId": 14,
+          "ToPinId": 55,
+          "Rule": 1,
+          "Variable": "IsChanneling",
+          "bExpected": true,
+          "Compare": 2,
+          "Value": 0.0,
+          "CrossfadeDuration": 0.15,
+          "Priority": 0
+        },
+        {
+          "Id": 64,
+          "FromStateId": 54,
+          "ToStateId": 12,
+          "FromPinId": 56,
+          "ToPinId": 13,
+          "Rule": 1,
+          "Variable": "IsChanneling",
+          "bExpected": false,
+          "Compare": 2,
+          "Value": 0.0,
+          "CrossfadeDuration": 0.15,
+          "Priority": 1
+        }
+      ]
     },
     {
       "Id": 15,
@@ -330,6 +408,96 @@
           "FromPinId": 19,
           "ToNodeId": 16,
           "ToPinId": 17
+        }
+      ],
+      "Transitions": []
+    },
+    {
+      "Id": 57,
+      "Name": "Channel",
+      "Type": 0,
+      "ParentGraphId": 2,
+      "OwnerNodeId": 54,
+      "EditorSettings": "",
+      "Nodes": [
+        {
+          "Id": 58,
+          "Type": 1,
+          "Name": "blitzcrank_Skeleton_Channel.anim",
+          "InputPosePinId": -1,
+          "SecondInputPosePinId": -1,
+          "OutputPosePinId": 59,
+          "TransitionInputPinId": -1,
+          "TransitionOutputPinId": -1,
+          "SequencePath": "FBX/blitzcrank/blitzcrank_Skeleton_Channel.anim.bin",
+          "BlendSpacePath": "",
+          "AimOffsetPath": "",
+          "SlotName": "UpperBody",
+          "StartBoneName": "spine_01",
+          "bLooping": true,
+          "bResetOnEntry": true,
+          "bMeshSpaceRotationBlend": true,
+          "bSyncByNormalizedTime": false,
+          "PlayRate": 1.0,
+          "ChildGraphId": -1,
+          "Position": {
+            "X": 100.0,
+            "Y": 120.0
+          },
+          "FloatInput": {
+            "bUseVariable": false,
+            "Variable": "GroundSpeed",
+            "Constant": 0.0
+          },
+          "SecondFloatInput": {
+            "bUseVariable": false,
+            "Variable": "Direction",
+            "Constant": 0.0
+          }
+        },
+        {
+          "Id": 60,
+          "Type": 7,
+          "Name": "Output Animation Pose",
+          "InputPosePinId": 61,
+          "SecondInputPosePinId": -1,
+          "OutputPosePinId": -1,
+          "TransitionInputPinId": -1,
+          "TransitionOutputPinId": -1,
+          "SequencePath": "",
+          "BlendSpacePath": "",
+          "AimOffsetPath": "",
+          "SlotName": "UpperBody",
+          "StartBoneName": "spine_01",
+          "bLooping": true,
+          "bResetOnEntry": true,
+          "bMeshSpaceRotationBlend": true,
+          "bSyncByNormalizedTime": false,
+          "PlayRate": 1.0,
+          "ChildGraphId": -1,
+          "Position": {
+            "X": 420.0,
+            "Y": 120.0
+          },
+          "FloatInput": {
+            "bUseVariable": false,
+            "Variable": "GroundSpeed",
+            "Constant": 0.0
+          },
+          "SecondFloatInput": {
+            "bUseVariable": false,
+            "Variable": "Direction",
+            "Constant": 0.0
+          }
+        }
+      ],
+      "Links": [
+        {
+          "Id": 62,
+          "FromNodeId": 58,
+          "FromPinId": 59,
+          "ToNodeId": 60,
+          "ToPinId": 61
         }
       ],
       "Transitions": []

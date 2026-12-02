@@ -422,6 +422,10 @@ namespace LuaBindingsDetail
 			"IsValid", [](const FLuaComponentRef& R) { return R.Get() != nullptr; },
 			"Name", sol::property([](const FLuaComponentRef& R) { return Deref(R).GetName(); }),
 			"Owner", sol::property([](const FLuaComponentRef& R) { return FLuaActorRef::Make(Deref(R).GetOwner()); }),
+			// 파티클처럼 bAutoActivate가 꺼진 컴포넌트를 스크립트에서 켜고 끈다. bReset이면 처음부터 다시 시작한다
+			"Activate", [](const FLuaComponentRef& R, sol::optional<bool> bReset) { Deref(R).Activate(bReset.value_or(false)); },
+			"Deactivate", [](const FLuaComponentRef& R) { Deref(R).Deactivate(); },
+			"IsActive", sol::property([](const FLuaComponentRef& R) { return Deref(R).IsActive(); }),
 			"Location", sol::property(
 				// Getter
 				[](const FLuaComponentRef& Ref)

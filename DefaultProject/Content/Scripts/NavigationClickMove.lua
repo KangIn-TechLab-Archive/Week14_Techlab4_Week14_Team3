@@ -1,4 +1,4 @@
-local MAX_GROUND_TRACE_DISTANCE = 100.0
+local MAX_GROUND_TRACE_DISTANCE = 2000.0
 
 local function ConfigureMouse()
     if not SetPlayerMouseMode(PlayerMouseMode.RightDragLook) then
