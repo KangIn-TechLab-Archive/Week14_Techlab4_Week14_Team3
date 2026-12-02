@@ -87,7 +87,7 @@ public:
 	UPROPERTY(EditAnywhere)
 	float LODDistributionSetting = 3.0f;   // LOD1 이후 화면 크기가 이 배수만큼 줄 때마다 LOD 
 	UPROPERTY(EditAnywhere)
-	bool bDebugLODColor = false;
+	bool bDebugLODColor = false; // 섹션 경로: 섹션 LOD 색, CDLOD: 쿼드트리 레벨 색
 	UPROPERTY(EditAnywhere)
 	bool bDebugSplat = false;
 	UPROPERTY(EditAnywhere)
@@ -132,8 +132,6 @@ public:
 	float CDLODLOD0Range = 0.0f;
 	UPROPERTY(EditAnywhere, meta=(ClampMin=0.5, ClampMax=0.95, Delta=0.01))
 	float CDLODMorphStartRatio = 0.7f;
-	UPROPERTY(EditAnywhere)
-	bool bCDLODDebugLevelColor = false;
 	UPROPERTY(EditAnywhere)
 	bool bCDLODFreezeSelection = false;
 

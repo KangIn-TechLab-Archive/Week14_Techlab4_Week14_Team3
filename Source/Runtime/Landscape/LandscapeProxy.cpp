@@ -430,7 +430,6 @@ void ALandscapeProxy::PostEditChangeProperty(const FProperty& Property)
 		Name == "LODDistributionSetting" ||
 		Name == "CDLODLOD0Range" ||
 		Name == "CDLODMorphStartRatio" ||
-		Name == "bCDLODDebugLevelColor" ||
 		Name == "LandscapeMaterial")
 	{
 		RecreateLandscapeRenderState();

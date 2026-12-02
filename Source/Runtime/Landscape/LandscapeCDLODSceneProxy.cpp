@@ -24,7 +24,6 @@ FLandscapeCDLODSceneProxy::FLandscapeCDLODSceneProxy(ULandscapeCDLODComponent* I
 	HeightmapSize = Landscape->GetHeightmapSize();
 	LOD0Range = Landscape->CDLODLOD0Range;
 	MorphStartRatio = std::clamp(Landscape->CDLODMorphStartRatio, 0.5f, 0.95f);
-	bDebugLevelColor = Landscape->bCDLODDebugLevelColor;
 
 	GridQuads = std::max(ComponentSizeQuads / 2, 1);
 	SharedBuffers = FLandscapeSharedBuffers::GetOrCreate(GridQuads + 1);
@@ -58,7 +57,7 @@ void FLandscapeCDLODSceneProxy::UpdateRenderState()
 {
 	RenderState.reset();
 	UpdateCommonFlags();
-	// bDebugSplat·LayerTileSize·레이어 매핑, 레이어 이름/디버그 색 (ALandscapeProxy::RefreshLayerRenderState)
+	// bDebugLODColor·bDebugSplat·LayerTileSize·레이어 매핑, 레이어 이름/디버그 색 (ALandscapeProxy::RefreshLayerRenderState)
 	UpdateLayerParams(true);
 }
 
@@ -83,6 +82,9 @@ void FLandscapeCDLODSceneProxy::UpdateLayerParams(bool bForce) const
 	const TArray<FWeightmapLayerAllocationInfo>& Allocations = Landscape->GetCDLODWeightmapAllocations();
 	FLandscapeCDLODParams& P = CachedLayerParams;
 	LandscapeRender::BuildLayerMasks(Allocations, Material, P.LayerMasks0, P.LayerMasks1, P.ChannelDebugColors);
+
+	// 레벨 디버그 색: 섹션 경로와 같은 플래그. 셰이더 상수만 바뀌므로 프록시를 다시 만들지 않는다
+	P.Flags[3] = Landscape->bDebugLODColor ? 1.0f : 0.0f;
 
 	P.LayerFlags[0] = Landscape->bDebugSplat ? 1 : 0;
 	P.LayerFlags[1] = std::min((Allocations.Num() + 3) / 4, static_cast<int32>(Landscape->GetCDLODWeightmaps().Num()));
@@ -218,7 +220,7 @@ void FLandscapeCDLODSceneProxy::GetDynamicMeshElements(const FViewContext& View,
 	Params.NormalMatrix = GetWorldToLocal().GetTransposed();
 	Params.Flags[0] = bReceiveShadow ? 1.0f : 0.0f;
 	Params.Flags[1] = bReceivesDecals ? 1.0f : 0.0f;
-	Params.Flags[3] = bDebugLevelColor ? 1.0f : 0.0f;
+	// Flags[3](레벨 디버그 색)은 UpdateLayerParams가 CachedLayerParams에 채워 둔 값을 그대로 쓴다
 	Params.HeightmapSize[0] = HeightmapSize.X;
 	Params.HeightmapSize[1] = HeightmapSize.Y;
 	Params.GridParams[0] = static_cast<float>(GridQuads);

@@ -87,5 +87,4 @@ private:
 	uint32 MaxNodes = 0;
 	float LOD0Range = 0.0f;
 	float MorphStartRatio = 0.7f;
-	bool bDebugLevelColor = false;
 };
