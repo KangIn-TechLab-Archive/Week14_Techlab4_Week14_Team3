@@ -1477,37 +1477,116 @@ namespace
 			dtStatusDetail(Status, DT_BUFFER_TOO_SMALL);
 	}
 
-	FNavProjection ProjectNavPoint(
-		const dtNavMeshQuery& Query,
-		const dtQueryFilter& Filter,
-		const FVector& WorldPoint,
-		float Horizontal,
-		float Vertical)
+	constexpr float FloorEdgeTolerance = 0.02f;
+
+	struct FFloorCandidate
 	{
-		FNavProjection Projection;
+		dtPolyRef Ref = 0;
+		const dtMeshTile* Tile = nullptr;
+		const dtPoly* Poly = nullptr;
+		std::array<float, 3> Point{};
+		float HeightError = 0.0f;
+		float HorizontalErrorSquared = 0.0f;
+		bool bOverPolygon = false;
 
+		bool IsConnectedSurface(const FFloorCandidate& Other, float HeightTolerance) const
+		{
+			if (std::abs(Point[1] - Other.Point[1]) > HeightTolerance)
+				return false;
+
+			for (auto Index = Poly->firstLink; Index != DT_NULL_LINK; Index = Tile->links[Index].next)
+			{
+				if (Tile->links[Index].ref == Other.Ref)
+					return true;
+			}
+			return false;
+		}
+	};
+
+	bool SampleFloorCandidate(
+		const dtNavMeshQuery& Query, const float* Feet, float HorizontalTolerance,
+		float VerticalTolerance, FFloorCandidate& Candidate)
+	{
+		if (Candidate.Poly->getType() != DT_POLYTYPE_GROUND)
+			return false;
+
+		if (dtStatusFailed(Query.closestPointOnPoly(
+			Candidate.Ref, Feet, Candidate.Point.data(), &Candidate.bOverPolygon)))
+		{
+			return false;
+		}
+
+		Candidate.HeightError = std::abs(Candidate.Point[1] - Feet[1]);
+		const float X = Candidate.Point[0] - Feet[0];
+		const float Z = Candidate.Point[2] - Feet[2];
+		Candidate.HorizontalErrorSquared = X * X + Z * Z;
+		return Candidate.HeightError <= VerticalTolerance &&
+			Candidate.HorizontalErrorSquared <= HorizontalTolerance * HorizontalTolerance;
+	}
+
+	class FNavSurfaceQuery final : public dtPolyQuery
+	{
+	public:
+		FNavSurfaceQuery(const dtNavMeshQuery& InQuery, const float* InPoint,
+			float InHorizontalTolerance, float InVerticalTolerance)
+			: Query(InQuery), Point(InPoint), HorizontalTolerance(InHorizontalTolerance),
+			  VerticalTolerance(InVerticalTolerance)
+		{
+		}
+
+		void process(const dtMeshTile* Tile, dtPoly** Polys, dtPolyRef* Refs, int Count) override
+		{
+			for (int Index = 0; Index < Count; ++Index)
+			{
+				FFloorCandidate Candidate{Refs[Index], Tile, Polys[Index]};
+				if (SampleFloorCandidate(Query, Point, HorizontalTolerance, VerticalTolerance, Candidate))
+					Candidates.Add(Candidate);
+			}
+		}
+
+		TArray<FFloorCandidate> Candidates;
+
+	private:
+		const dtNavMeshQuery& Query;
+		const float* Point;
+		float HorizontalTolerance;
+		float VerticalTolerance;
+	};
+
+	FNavProjection ProjectNavPoint(
+		const dtNavMeshQuery& Query, const dtQueryFilter& Filter,
+		const FVector& WorldPoint, float Horizontal, float Vertical)
+	{
 		const FVector RecastPoint = Navigation::ToRecast(WorldPoint);
-		const float Center[] = { RecastPoint.X, RecastPoint.Y, RecastPoint.Z };
-		const float Extents[] = { Horizontal, Vertical, Horizontal };
-
-		Projection.Status = Query.findNearestPoly(
-			Center, Extents, &Filter, &Projection.Ref, Projection.Point);
-
-		if (HasDetourQueryError(Projection.Status) || Projection.Ref == 0)
-		{
+		const float Center[] = {RecastPoint.X, RecastPoint.Y, RecastPoint.Z};
+		const float Extents[] = {Horizontal, Vertical, Horizontal};
+		FNavSurfaceQuery Surfaces(Query, Center, Horizontal, Vertical);
+		FNavProjection Projection;
+		Projection.Status = Query.queryPolygons(Center, Extents, &Filter, &Surfaces);
+		if (HasDetourQueryError(Projection.Status) || Surfaces.Candidates.IsEmpty())
 			return Projection;
-		}
 
-		const FVector Projected = Navigation::FromRecast(FVector(
-			Projection.Point[0], Projection.Point[1], Projection.Point[2]));
-		const FVector Delta = Projected - WorldPoint;
-
-		if (std::hypot(Delta.X, Delta.Y) <= Horizontal &&
-			std::abs(Delta.Z) <= Vertical)
+		// Keep Detour's climb preference, but resolve ties by the actual height
+		// error so overlapping floors do not depend on tile iteration order.
+		const auto Score = [](const FFloorCandidate& Candidate)
 		{
-			Projection.WorldPoint = Projected;
-		}
+			const float Height = Candidate.bOverPolygon
+				? std::max(0.0f, Candidate.HeightError - Candidate.Tile->header->walkableClimb)
+				: Candidate.HeightError;
+			return std::tuple{
+				Candidate.HorizontalErrorSquared + Height * Height, Candidate.HeightError};
+		};
+		const auto Best = std::min_element(
+			Surfaces.Candidates.begin(), Surfaces.Candidates.end(),
+			[&](const FFloorCandidate& A, const FFloorCandidate& B)
+			{
+				return Score(A) < Score(B);
+			});
 
+		Projection.Ref = Best->Ref;
+		std::copy(Best->Point.begin(), Best->Point.end(), Projection.Point);
+		Projection.WorldPoint = Navigation::FromRecast(FVector(
+			Projection.Point[0], Projection.Point[1], Projection.Point[2]));
 		return Projection;
 	}
 }
@@ -2461,10 +2540,11 @@ FPathFindingResult FNavigationSystem::FindPath(
 
 	float StraightPoints[CornerCapacity * 3];
 	uint8 StraightFlags[CornerCapacity];
+	dtPolyRef StraightRefs[CornerCapacity];
 	int CornerCount = 0;
 	const dtStatus StraightStatus = Query->findStraightPath(
 		Start.Point, Goal.Point, Corridor, CorridorCount,
-		StraightPoints, StraightFlags, nullptr, &CornerCount, CornerCapacity);
+		StraightPoints, StraightFlags, StraightRefs, &CornerCount, CornerCapacity);
 
 	if (HasDetourQueryError(StraightStatus) || CornerCount == 0)
 		return Result;
@@ -2478,15 +2558,121 @@ FPathFindingResult FNavigationSystem::FindPath(
 	if ((StraightFlags[CornerCount - 1] & DT_STRAIGHTPATH_END) == 0)
 		return Result;
 
+	Result.CorridorPolygons.Reserve(CorridorCount);
+	for (int Index = 0; Index < CorridorCount; ++Index)
+		Result.CorridorPolygons.Add(static_cast<uint64>(Corridor[Index]));
+
 	Result.Corners.Reserve(CornerCount);
+	Result.CornerCorridorIndices.Reserve(CornerCount);
+	Result.bHasStartCorner = (StraightFlags[0] & DT_STRAIGHTPATH_START) != 0;
 	for (int Index = 0; Index < CornerCount; ++Index)
 	{
+		// Detour reports ref zero for the end point.
+		const int32 CorridorIndex = (StraightFlags[Index] & DT_STRAIGHTPATH_END)
+			? CorridorCount - 1
+			: Result.CorridorPolygons.Find(static_cast<uint64>(StraightRefs[Index]));
+		if (CorridorIndex == INDEX_NONE)
+			return Result;
+
 		const float* Point = &StraightPoints[Index * 3];
 		Result.Corners.Add(Navigation::FromRecast(FVector(Point[0], Point[1], Point[2])));
+		Result.CornerCorridorIndices.Add(CorridorIndex);
 	}
 
 	Result.Status = ENavPathStatus::Success;
 	return Result;
+}
+
+std::optional<FNavPathFloor> FNavigationSystem::FindPathFloor(
+	const FNavDataHandle& Handle, const FVector& Feet, float AgentHeight,
+	uint64 PreviousPolygon, uint64 TargetPolygon, float TargetBoundaryTolerance) const
+{
+	if (!IsNavDataCurrent(Handle) || !IsFiniteNavPoint(Feet) ||
+		!std::isfinite(AgentHeight) || AgentHeight <= 0.0f)
+	{
+		return std::nullopt;
+	}
+
+	const auto* NavData = GetNavData(Handle.PresetId);
+	const auto* Query = NavData ? NavData->GetNavMeshQuery() : nullptr;
+	const auto* Bake = NavData ? NavData->GetBake() : nullptr;
+	if (!Query || !Bake)
+		return std::nullopt;
+
+	const float CellHeight = Bake->Settings.CellHeight;
+	// Allow voxel rounding and detail mesh error without searching through a floor's headroom.
+	const float VerticalTolerance = std::min(2.0f * CellHeight + 0.05f, 0.45f * AgentHeight);
+	const float SimilarHeightTolerance = std::min(std::max(0.05f, CellHeight), VerticalTolerance);
+	const float HeightTieTolerance = std::min(0.05f, 0.25f * CellHeight);
+	const FVector RecastFeet = Navigation::ToRecast(Feet);
+	const float Center[] = {RecastFeet.X, RecastFeet.Y, RecastFeet.Z};
+	const float Extents[] = {FloorEdgeTolerance, VerticalTolerance, FloorEdgeTolerance};
+
+	dtQueryFilter Filter;
+	Filter.setIncludeFlags(NavWalkableFlag);
+	// Identify the physical layer before checking which polygons the active path may use.
+	FNavSurfaceQuery FloorQuery(*Query, Center, FloorEdgeTolerance, VerticalTolerance);
+	if (HasDetourQueryError(Query->queryPolygons(Center, Extents, &Filter, &FloorQuery)) ||
+		FloorQuery.Candidates.IsEmpty())
+	{
+		return std::nullopt;
+	}
+
+	const auto* Closest = &*std::min_element(
+		FloorQuery.Candidates.begin(), FloorQuery.Candidates.end(),
+		[](const FFloorCandidate& A, const FFloorCandidate& B)
+		{
+			if (A.HeightError != B.HeightError)
+				return A.HeightError < B.HeightError;
+			return A.bOverPolygon && !B.bOverPolygon;
+		});
+	const float MaxTieError = Closest->HeightError + HeightTieTolerance;
+	if (!Closest->bOverPolygon)
+	{
+		for (const auto& Candidate : FloorQuery.Candidates)
+		{
+			if (Candidate.bOverPolygon && Candidate.HeightError <= MaxTieError &&
+				(!Closest->bOverPolygon || Candidate.HeightError < Closest->HeightError))
+			{
+				Closest = &Candidate;
+			}
+		}
+	}
+
+	const auto* Matched = Closest;
+	for (const auto& Candidate : FloorQuery.Candidates)
+	{
+		if (Candidate.Ref == Closest->Ref || Candidate.HeightError > MaxTieError)
+		{
+			continue;
+		}
+
+		if (!Closest->IsConnectedSurface(Candidate, SimilarHeightTolerance))
+		{
+			if (Candidate.bOverPolygon == Closest->bOverPolygon)
+				return std::nullopt;
+			continue;
+		}
+
+		if (Candidate.Ref == PreviousPolygon)
+			Matched = &Candidate;
+	}
+
+	FNavPathFloor Floor{static_cast<uint64>(Matched->Ref), Matched->Poly->getArea()};
+	if (TargetPolygon == Floor.Polygon)
+	{
+		Floor.bOnTargetSurface = true;
+	}
+	else if (TargetPolygon)
+	{
+		const auto* Mesh = Query->getAttachedNavMesh();
+		FFloorCandidate Target{static_cast<dtPolyRef>(TargetPolygon)};
+		Floor.bOnTargetSurface =
+			dtStatusSucceed(Mesh->getTileAndPolyByRef(Target.Ref, &Target.Tile, &Target.Poly)) &&
+			SampleFloorCandidate(*Query, Center, TargetBoundaryTolerance, VerticalTolerance, Target) &&
+			Matched->IsConnectedSurface(Target, SimilarHeightTolerance);
+	}
+	return Floor;
 }
 
 void FNavigationSystem::SetPathDebugData(FNavPathDebugData Data)

@@ -16,7 +16,6 @@ namespace
 {
 	constexpr float CornerTolerance = 0.10f;
 	constexpr float GoalHorizontalTolerance = 0.20f;
-	constexpr float HeightTolerance = 0.15f;
 	constexpr float RequiredProgress = 0.05f;
 	constexpr float BlockedTimeout = 0.75f;
 
@@ -25,12 +24,11 @@ namespace
 		return FVector(To.X - From.X, To.Y - From.Y, 0.0f);
 	}
 
-	bool IsWithinTolerance(
+	bool IsWithinHorizontalTolerance(
 		const FVector& Feet, const FVector& Target, float HorizontalTolerance)
 	{
 		return HorizontalOffset(Feet, Target).SizeSquared()
-			<= HorizontalTolerance * HorizontalTolerance
-			&& std::abs(Feet.Z - Target.Z) <= HeightTolerance;
+			<= HorizontalTolerance * HorizontalTolerance;
 	}
 
 	bool HasPassedCorner(
@@ -41,8 +39,7 @@ namespace
 		const FVector SegmentDirection =
 			HorizontalOffset(SegmentStart, Corner).GetSafeNormal();
 
-		if (SegmentDirection.SizeSquared() <= SMALL_NUMBER ||
-			std::abs(Feet.Z - Corner.Z) > HeightTolerance)
+		if (SegmentDirection.SizeSquared() <= SMALL_NUMBER)
 		{
 			return false;
 		}
@@ -83,30 +80,67 @@ float UPathFollowingComponent::FActivePath::GetRemainingHorizontalDistance(
 }
 
 void UPathFollowingComponent::FActivePath::AdvanceReachedCorners(
-	const FVector& Feet)
-{ 
-	const int32 PreviousCornerIndex = NextCornerIndex;
+	const FVector& Feet, int32 CorridorIndex)
+{
+	if (CorridorIndex == INDEX_NONE)
+		return;
+
 	const int32 LastCornerIndex = Corners.Num() - 1;
 
 	while (NextCornerIndex < LastCornerIndex)
 	{
 		const FVector& Corner = Corners[NextCornerIndex];
-		const bool bReached = IsWithinTolerance(Feet, Corner, CornerTolerance);
-		const bool bPassed = NextCornerIndex > 0 &&
+		const int32 EnteringPolygonIndex = CornerCorridorIndices[NextCornerIndex];
+		const bool bReached = IsWithinHorizontalTolerance(Feet, Corner, CornerTolerance);
+		// Both corridor polygons bordering the portal count when the feet reach its corner.
+		const bool bAtPortal = CorridorIndex == EnteringPolygonIndex ||
+			CorridorIndex == EnteringPolygonIndex - 1;
+		const bool bPassed = CorridorIndex == EnteringPolygonIndex && NextCornerIndex > 0 &&
 			HasPassedCorner(Feet, Corners[NextCornerIndex - 1], Corner);
-
-		if (!bReached && !bPassed)
+		if (CorridorIndex <= EnteringPolygonIndex && !(bAtPortal && bReached) && !bPassed)
 			break;
 
 		++NextCornerIndex;
 	}
+}
 
-	if (NextCornerIndex != PreviousCornerIndex)
+bool UPathFollowingComponent::FActivePath::UpdateLocation(
+	const FNavigationSystem& System, const FVector& Feet)
+{
+	const int32 LastCornerIndex = Corners.Num() - 1;
+	const bool bEnteringPath = bHasStartCorner && NextCornerIndex == 0 && LastCornerIndex > 0;
+	const bool bNearStart = bEnteringPath &&
+		IsWithinHorizontalTolerance(Feet, Corners[0], CornerTolerance);
+	const bool bNearGoal = !bEnteringPath &&
+		IsWithinHorizontalTolerance(Feet, ProjectedGoal, GoalHorizontalTolerance);
+	uint64 TargetPolygon = 0;
+	if (bNearStart)
+		TargetPolygon = CorridorPolygons[0];
+	else if (bNearGoal)
+		TargetPolygon = CorridorPolygons.Last();
+
+	const auto Floor = System.FindPathFloor(
+		NavData, Feet, CollisionAgent->AgentHeight, LastFloorPolygon,
+		TargetPolygon, bNearStart ? CornerTolerance : GoalHorizontalTolerance);
+	if (!Floor)
+		return false;
+
+	LastFloorPolygon = Floor->Polygon;
+	const bool bAllowedFloor = !(ExcludedAreaMask & (uint64{1} << Floor->Area));
+	const int32 CorridorIndex = bAllowedFloor ? CorridorPolygons.Find(Floor->Polygon) : INDEX_NONE;
+	const int32 PreviousCornerIndex = NextCornerIndex;
+	if (bEnteringPath && bNearStart && Floor->bOnTargetSurface && bAllowedFloor)
+		++NextCornerIndex;
+	if (!bEnteringPath || NextCornerIndex != PreviousCornerIndex)
+		AdvanceReachedCorners(Feet, CorridorIndex);
+	if (NextCornerIndex != PreviousCornerIndex || CorridorIndex > FarthestCorridorIndex)
 	{
-		ProgressReferenceDistance =
-			HorizontalOffset(Feet, GetCurrentTarget()).Size();
+		FarthestCorridorIndex = std::max(FarthestCorridorIndex, CorridorIndex);
+		ProgressReferenceDistance = HorizontalOffset(Feet, GetCurrentTarget()).Size();
 		NoProgressTime = 0.0f;
 	}
+
+	return bNearGoal && NextCornerIndex == LastCornerIndex && Floor->bOnTargetSurface && bAllowedFloor;
 }
 
 UCharacterMovementComponent*
@@ -196,7 +230,7 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FNavMoveRequest& Req
 	const auto Collision = Movement->GetNavigationAgentProperties();
 	const auto Selection = GetAgentSelection(Collision);
 	const auto Feet = Movement->GetNavigationFeetLocation();
-	if (!Feet)
+	if (!Feet || !Collision)
 		return ENavPathStatus::InvalidAgent;
 
 	auto& System = World->GetNavigationSystem();
@@ -207,7 +241,8 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FNavMoveRequest& Req
 
 	FPathFindingResult Result = System.FindPath(Query);
 	if (Result.Status == ENavPathStatus::Success &&
-		(!Result.ProjectedGoal || Result.Corners.IsEmpty()))
+		(!Result.ProjectedGoal || Result.Corners.IsEmpty() || Result.CorridorPolygons.IsEmpty() ||
+			Result.CornerCorridorIndices.Num() != Result.Corners.Num()))
 	{
 		Result.Status = ENavPathStatus::QueryFailed;
 	}
@@ -220,6 +255,9 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FNavMoveRequest& Req
 
 	FActivePath& Path = ActivePath.emplace();
 	Path.Corners = std::move(Result.Corners);
+	Path.CorridorPolygons = std::move(Result.CorridorPolygons);
+	Path.CornerCorridorIndices = std::move(Result.CornerCorridorIndices);
+	Path.bHasStartCorner = Result.bHasStartCorner;
 	Path.ProjectedGoal = *Result.ProjectedGoal;
 	Path.NavData = Result.NavData;
 	Path.Selection = Selection;
@@ -230,7 +268,6 @@ ENavPathStatus UPathFollowingComponent::RequestMoveTo(const FNavMoveRequest& Req
 	Path.QueryAssetRevision = System.GetQueryAssetRevision();
 	Path.NavRegistryRevision = System.GetRegistryRevision();
 	Path.RequestId = RequestId;
-	Path.AdvanceReachedCorners(*Feet);
 	Path.ProgressReferenceDistance =
 		HorizontalOffset(*Feet, Path.GetCurrentTarget()).Size();
 	MoveState = ENavMoveState::Following;
@@ -297,13 +334,11 @@ std::optional<FPathMoveIntent> UPathFollowingComponent::PrepareMove(
 	}
 
 	FActivePath& Path = *ActivePath;
-	if (IsWithinTolerance(*Feet, Path.ProjectedGoal, GoalHorizontalTolerance))
+	if (Path.UpdateLocation(System, *Feet))
 	{
 		FinishMove(ENavMoveState::Reached);
 		return std::nullopt;
 	}
-
-	Path.AdvanceReachedCorners(*Feet);
 
 	const FVector Offset = HorizontalOffset(*Feet, Path.GetCurrentTarget());
 	const float WalkSpeed = std::max(0.0f, Movement.MaxWalkSpeed * CmToWorld);
@@ -337,23 +372,24 @@ void UPathFollowingComponent::OnMovementUpdated(
 		return;
 	}
 
+	UWorld* World = GetWorld();
 	const auto Feet = Movement.GetNavigationFeetLocation();
-	if (!Feet)
+	if (!World || !Feet)
 	{
 		FinishMove(ENavMoveState::Cancelled);
 		return;
 	}
 
 	FActivePath& Path = *ActivePath;
-	if (IsWithinTolerance(*Feet, Path.ProjectedGoal, GoalHorizontalTolerance))
+	const int32 PreviousCorner = Path.NextCornerIndex;
+	const int32 PreviousCorridorIndex = Path.FarthestCorridorIndex;
+	if (Path.UpdateLocation(World->GetNavigationSystem(), *Feet))
 	{
 		FinishMove(ENavMoveState::Reached);
 		return;
 	}
 
-	const int32 PreviousCorner = Path.NextCornerIndex;
-	Path.AdvanceReachedCorners(*Feet);
-	if (Path.NextCornerIndex != PreviousCorner)
+	if (Path.NextCornerIndex != PreviousCorner || Path.FarthestCorridorIndex != PreviousCorridorIndex)
 		return;
 
 	const float Distance = HorizontalOffset(*Feet, Path.GetCurrentTarget()).Size();
@@ -369,9 +405,8 @@ void UPathFollowingComponent::OnMovementUpdated(
 	{
 		KRS_LOG(Info, "Navigation: blocked at ({}, {}, {})",
 			Feet->X, Feet->Y, Feet->Z);
-		if (UWorld* World = GetWorld())
-			World->GetNavigationSystem().MarkPathBlocked(
-				GetUUID(), Path.RequestId, *Feet);
+		World->GetNavigationSystem().MarkPathBlocked(
+			GetUUID(), Path.RequestId, *Feet);
 		FinishMove(ENavMoveState::Blocked);
 	}
 }

@@ -1,78 +1,111 @@
--- 롤 스타일 카메라: 캐릭터를 따라가지 않는 고정 각도 카메라.
--- 마우스 커서를 화면 가장자리로 옮기면 그 방향으로 카메라가 이동한다.
--- 소환사의 협곡(LOL.scene)용: AbyssCamera.lua와 같고 거리/속도/범위만 맵 스케일(약 11.5배)에 맞췄다.
--- 이 스크립트는 카메라 컴포넌트가 있는 액터(LOLCamera)에 붙인다.
+local TARGET_NAME = "Blitzcrank"
+local PAN_SPEED = 310.0
+local PAN_RESPONSE = 20.0
+local HEIGHT_RESPONSE = 8.0
+local STOP_SPEED = 1.0
 
-local TARGET_NAME = "Blitzcrank" -- 시작할 때 카메라를 맞출 액터
-local PITCH = 56.0               -- 카메라 컴포넌트의 Pitch와 같아야 한다 (+가 아래를 본다)
-local YAW = -90.0                -- 카메라 컴포넌트의 Yaw와 같아야 한다. 화면 위 = -Y, 오른쪽 = +X (블루 왼쪽 아래, 레드 오른쪽 위)
-local DISTANCE = 276.0           -- 초점에서 카메라까지 거리
-local EDGE_PIXELS = 16           -- 이 픽셀 안으로 들어오면 가장자리로 본다
-local PAN_SPEED = 370.0          -- 가장자리 이동 속도 (초당)
-local MAP_HALF_SIZE = 900.0      -- 초점이 나갈 수 없는 범위 (맵 중심 기준)
+local target, boundsMin, boundsMax
+local forwardX, forwardY
+local focusX, focusY, focusZ, groundZ
+local velocityX, velocityY
+local cameraLocked
+local ready = false
 
-local focus = nil
-
-local function clamp(v, lo, hi)
-    if v < lo then return lo end
-    if v > hi then return hi end
-    return v
+local function clamp(value, minimum, maximum)
+    return math.max(minimum, math.min(value, maximum))
 end
 
-local function applyCamera()
-    local p = math.rad(PITCH)
-    local y = math.rad(YAW)
-    -- 카메라 전방 = (cosP cosY, cosP sinY, -sinP). 카메라는 초점에서 전방 반대쪽으로 DISTANCE만큼 떨어진다
-    local back = FVector(-math.cos(p) * math.cos(y), -math.cos(p) * math.sin(y), math.sin(p))
-    obj.Location = focus + back * DISTANCE
+local function sampleGround()
+    local ground = RaycastGround(
+        FVector(focusX, focusY, boundsMax.z), FVector(0, 0, -1), boundsMax.z - boundsMin.z)
+    if ground then groundZ = ground.Position.z end
 end
 
-local target
-function BeginPlay()
-    SetCursorMode(CursorMode.Free)
+local function setFocus(x, y)
+    focusX = clamp(x, boundsMin.x, boundsMax.x)
+    focusY = clamp(y, boundsMin.y, boundsMax.y)
+end
 
-    target = GetActorByName(TARGET_NAME)
-    if target then
-        local t = target.Location
-        focus = FVector(t.x, t.y, t.z)
-    else
-        print("[LOLCamera] actor not found: " .. TARGET_NAME)
-        focus = FVector(0, 0, 0)
+local function getPanInput()
+    local right = (IsKeyDown("right") and 1 or 0) - (IsKeyDown("left") and 1 or 0)
+    local up = (IsKeyDown("up") and 1 or 0) - (IsKeyDown("down") and 1 or 0)
+    local x, y = GetMousePosition()
+    local width, height = GetViewportSize()
+
+    if x >= 0 and y >= 0 and x < width and y < height then
+        local edge = clamp(math.min(width, height) * 0.018, 8, 24)
+        local mouseRight = clamp((x - (width - 1 - edge)) / edge, 0, 1)
+            - clamp((edge - x) / edge, 0, 1)
+        local mouseUp = clamp((edge - y) / edge, 0, 1)
+            - clamp((y - (height - 1 - edge)) / edge, 0, 1)
+        right = clamp(right + mouseRight, -1, 1)
+        up = clamp(up + mouseUp, -1, 1)
     end
 
+    local scale = PAN_SPEED / math.max(1, math.sqrt(right * right + up * up))
+    -- 카메라의 수평 전방과 오른쪽을 기준으로 화면 방향을 월드 XY로 바꾼다.
+    return (forwardX * up - forwardY * right) * scale,
+        (forwardY * up + forwardX * right) * scale
+end
+
+function BeginPlay()
+    local camera = GetComponentByName("RiftCameraComponent")
+    local minimum = GetComponentByName("RiftPanBoundsMin")
+    local maximum = GetComponentByName("RiftPanBoundsMax")
+    if not (camera and minimum and maximum) then
+        print("[LoLCamera] Missing camera component or pan bounds.")
+        return
+    end
+
+    SetCursorMode(CursorMode.Free)
+    boundsMin, boundsMax = minimum.Location, maximum.Location
+    local yaw = math.rad(camera.Rotation.yaw)
+    forwardX, forwardY = math.cos(yaw), math.sin(yaw)
+    target = GetActorByName(TARGET_NAME)
+    cameraLocked = false
+    velocityX, velocityY = 0, 0
+
+    local start = obj.Location
+    local center = target and target.Location or start
+    setFocus(center.x, center.y)
+    groundZ = start.z
+    sampleGround()
+    focusZ = groundZ
+    obj.Location = FVector(focusX, focusY, focusZ)
     SetViewTargetWithBlend(obj, 0.0)
-    applyCamera()
+    ready = true
 end
 
 function OnReload()
-    SetCursorMode(CursorMode.Free)
-    SetViewTargetWithBlend(obj, 0.0)
+    BeginPlay()
 end
 
 function Tick(dt)
-    if not focus then return end
+    if not ready or dt <= 0 then return end
 
-    local x, y = GetMousePosition()
-    local w, h = GetViewportSize()
+    if IsKeyPressed("Y") then cameraLocked = not cameraLocked end
 
-    -- 화면 기준 이동 방향 (오른쪽 +, 위쪽 +). 커서가 창 밖에 있으면 움직이지 않는다
-    local right, up = 0, 0
-    if x >= 0 and y >= 0 and x < w and y < h then
-        if x < EDGE_PIXELS then right = -1 elseif x >= w - EDGE_PIXELS then right = 1 end
-        if y < EDGE_PIXELS then up = 1 elseif y >= h - EDGE_PIXELS then up = -1 end
+    local oldX, oldY = focusX, focusY
+    if target and target:IsValid() and (cameraLocked or IsKeyDown("space")) then
+        local center = target.Location
+        setFocus(center.x, center.y)
+        velocityX, velocityY = 0, 0
+    else
+        local inputX, inputY = getPanInput()
+        local alpha = 1 - math.exp(-PAN_RESPONSE * dt)
+        velocityX = velocityX + (inputX - velocityX) * alpha
+        velocityY = velocityY + (inputY - velocityY) * alpha
+        if inputX == 0 and math.abs(velocityX) < STOP_SPEED then velocityX = 0 end
+        if inputY == 0 and math.abs(velocityY) < STOP_SPEED then velocityY = 0 end
+        setFocus(focusX + velocityX * dt, focusY + velocityY * dt)
     end
-    if right == 0 and up == 0 then return end
 
-    -- 화면 위쪽 = 카메라 Yaw 방향의 수평 전방, 화면 오른쪽 = Yaw + 90도
-    local yaw = math.rad(YAW)
-    local fx, fy = math.cos(yaw), math.sin(yaw)
-    local rx, ry = -math.sin(yaw), math.cos(yaw)
-
-    local len = math.sqrt(right * right + up * up)
-    local step = PAN_SPEED * dt / len
-    focus = FVector(
-        clamp(focus.x + (fx * up + rx * right) * step, -MAP_HALF_SIZE, MAP_HALF_SIZE),
-        clamp(focus.y + (fy * up + ry * right) * step, -MAP_HALF_SIZE, MAP_HALF_SIZE),
-        focus.z)
-    applyCamera()
+    -- 지형의 높이 변화는 완만하게 따라가고, 지면을 못 찾으면 마지막 높이를 유지한다.
+    if oldX ~= focusX or oldY ~= focusY then sampleGround() end
+    local oldZ = focusZ
+    focusZ = focusZ + (groundZ - focusZ) * (1 - math.exp(-HEIGHT_RESPONSE * dt))
+    if math.abs(groundZ - focusZ) < 0.01 then focusZ = groundZ end
+    if oldX ~= focusX or oldY ~= focusY or oldZ ~= focusZ then
+        obj.Location = FVector(focusX, focusY, focusZ)
+    end
 end
