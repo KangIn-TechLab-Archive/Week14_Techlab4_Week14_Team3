@@ -96,6 +96,9 @@ private:
 	struct FActivePath
 	{
 		TArray<FVector> Corners;
+		TArray<uint64> CorridorPolygons;
+		TArray<int32> CornerCorridorIndices;
+		bool bHasStartCorner = false;
 		FVector ProjectedGoal = FVector::ZeroVector;
 		FNavMoveRequest Request;
 		FNavQueryFilterReference ComponentFilterAtLastCheck;
@@ -103,6 +106,8 @@ private:
 		uint64 QueryAssetRevision = 0;
 		uint64 NavRegistryRevision = 0;
 		int32 NextCornerIndex = 0;
+		int32 FarthestCorridorIndex = INDEX_NONE;
+		uint64 LastFloorPolygon = 0;
 		FNavDataHandle NavData;
 		FNavAgentSelection Selection;
 		std::optional<FNavAgentProperties> CollisionAgent;
@@ -111,7 +116,8 @@ private:
 		float NoProgressTime = 0.0f;
 
 		const FVector& GetCurrentTarget() const;
-		void AdvanceReachedCorners(const FVector& Feet);
+		void AdvanceReachedCorners(const FVector& Feet, int32 CorridorIndex);
+		bool UpdateLocation(const FNavigationSystem& System, const FVector& Feet);
 		float GetRemainingHorizontalDistance(const FVector& Feet) const;
 	};
 

@@ -86,6 +86,9 @@ struct FPathFindingResult
 	std::optional<FVector> ProjectedStart;
 	std::optional<FVector> ProjectedGoal;
 	TArray<FVector> Corners;
+	TArray<uint64> CorridorPolygons;
+	TArray<int32> CornerCorridorIndices;
+	bool bHasStartCorner = false;
 
 	FString EffectiveFilter;
 	FString FilterError;
@@ -93,6 +96,13 @@ struct FPathFindingResult
 	std::optional<uint8> StartArea;
 	std::optional<uint8> GoalArea;
 	TArray<uint8> CorridorAreas;
+};
+
+struct FNavPathFloor
+{
+	uint64 Polygon = 0;
+	uint8 Area = 0;
+	bool bOnTargetSurface = false;
 };
 
 struct FNavResolvedQueryFilter
@@ -148,6 +158,9 @@ public:
 
 	FNavDataResolution ResolveNavData(const FNavAgentSelection& Selection) const;
 	FPathFindingResult FindPath(const FPathFindingQuery& Request) const;
+	std::optional<FNavPathFloor> FindPathFloor(
+		const FNavDataHandle& Handle, const FVector& Feet, float AgentHeight,
+		uint64 PreviousPolygon, uint64 TargetPolygon, float TargetBoundaryTolerance) const;
 	void SetPathDebugData(FNavPathDebugData Data);
 	const FNavPathDebugData* GetPathDebugData(const FGuid& PresetId) const;
 	void MarkPathBlocked(uint32 FollowerId, uint64 MoveRequestId, const FVector& Position);
